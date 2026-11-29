@@ -562,16 +562,23 @@ class _Judge:
         for node in _walk(root):
             if node.type == "declaration_command" and node.start_byte in declared:
                 holds, scope = _straight_line(node)
+                span = None if scope is None else (scope.start_byte, scope.end_byte)
+                found = []  # every word is expanded before `export` sets any of them
                 for name, words in declared[node.start_byte].items():
                     if name in poisoned:
                         continue
                     if not holds:
                         poisoned.add(name)
                         continue
-                    parts = [_value(w, env) for w in words]
-                    value = None if None in parts else "".join(parts).partition("=")[2]
-                    span = None if scope is None else (scope.start_byte, scope.end_byte)
-                    env.setdefault(name, []).append((node.start_byte, value, span))
+                    if len(words) != 1 or words[0].type not in ("string", "raw_string"):
+                        # `export X\=$B`, `export "A"={x,/}`: split and brace-expanded as bash does; not read here
+                        self.flag("ask", "eval.runtime", "`export` sets a value written in a form this guard does not read")
+                        poisoned.add(name)
+                        continue
+                    value = _value(words[0], env)  # `"K=$K"`, `'X=/'`: one quoted word, taken as it is
+                    found.append((name, words[0].start_byte, None if value is None else value.partition("=")[2]))
+                for name, at, value in found:
+                    env.setdefault(name, []).append((at, value, span))
                 continue
             if node.type != "variable_assignment":
                 continue
@@ -585,6 +592,8 @@ class _Judge:
             value = "" if value_node is None else _value(value_node, env)
             span = None if scope is None else (scope.start_byte, scope.end_byte)
             env.setdefault(name, []).append((node.start_byte, value, span))
+        for entries in env.values():  # `export A=x "A=y"`: the later word wins, though read first above
+            entries.sort(key=lambda e: e[0])
         if "IFS" in poisoned:
             return {}  # `for IFS in /`, `printf -v IFS /`: words split differently, as for `IFS=`
         for name in poisoned:
@@ -702,7 +711,7 @@ class _Judge:
                    if r.type == "file_redirect" and r.child_by_field_name("destination") is not None
                    and "".join(c.text.decode() for c in r.children if not c.is_named) in ("<", "<>", "<&")
                    and (r.child_by_field_name("descriptor") is None or r.child_by_field_name("descriptor").text == b"0")]
-        return bool(sources) and all(s in self.rules.harmless_devices for s in sources)
+        return bool(sources) and all(s == "/dev/null" for s in sources)  # `< /dev/stderr` may be a file
 
     def _cmd_line(self, code: str, depth: int) -> None:
         """Code cmd runs. A plain `program args` is judged as that program; a cmd command that
@@ -722,24 +731,24 @@ class _Judge:
             if _CMD_META.search(line) or first in ("call", "for", "if", "goto") or first.endswith((".bat", ".cmd")):
                 self._scan_code("cmd", code)  # operators, loops, a batch file: not read here
                 return
+            if re.match(r"(?i)@?(?:cd|chdir|pushd|popd)(?![A-Za-z0-9_])|@?[A-Za-z]:\s*$", line):
+                moved = True  # `cd ..`, `cd..`, `cd\`, `pushd x`, `D:`: the folder changes (or `cd` shows it)
+                continue
             builtin = re.match(r"@?([A-Za-z]+)(?=[/,;=]|$)", words[0]) if words else None
             if builtin and builtin.group(1).lower() in _CMD_CHANGES | _CMD_QUIET:
-                # cmd's own commands also split at `,;=` and take a switch glued on: `rd/s/q`, `rd,/s,C:\x`
+                # cmd's own commands also split at `,;=` and take a switch glued on: `rd/s/q`, `rd,/s,C:\x`;
+                # quoted pieces written on to a word are one word with the quotes taken off (`C":\x"`)
                 first = builtin.group(1).lower()
                 words = [first]
-                for w in re.findall(r'"[^"]*"|[^\s,;="]+', line[builtin.end():]):
-                    if w.startswith('"'):
-                        words.append(w[1:-1])
-                    elif w.startswith("/"):  # `/s/q`: two switches
+                for w in re.findall(r'(?:"[^"]*"?|[^\s,;="])+', line[builtin.end():]):
+                    if w.startswith("/"):  # `/s/q`: two switches
                         words += ["/" + s for s in w.split("/") if s]
                     else:
-                        words.append(w)
-            if first in ("cd", "chdir", "pushd") and len(words) > 1:
-                moved = True
-                continue
+                        words.append(w.replace('"', ""))
             if first in _CMD_CHANGES:
                 paths = [w for w in words[1:] if not w.startswith("/")]
-                if self._windows and not moved and paths and first in _CMD_AS_BASH:
+                if (self._windows and not moved and paths and first in _CMD_AS_BASH
+                        and all(_cmd_plain_path(p) for p in paths)):
                     # `rd /s /q build`: judged as the same change made by bash (`rm -rf build`)
                     self._judge(_CMD_AS_BASH[first][0], _CMD_AS_BASH[first][1:] + paths, depth + 1)
                 else:
@@ -788,6 +797,8 @@ class _Judge:
         # nested in `bash -c` keeps what the line around it set.
         self.cdpaths = (self.cdpaths if depth else self._cdpaths_around()) + self._cdpaths_on(root)
         moved: list[Node] = []  # the `&&` chains a cd has run in, so far
+        # `OLDPWD=/ && cd -`, `read OLDPWD`, `export $X`: the folder `cd -` goes to may be set by the line
+        sets_oldpwd = bool(_SETS_OLDPWD.search(re.sub(rb"[\"'\\]", b"", root.text)))
         for node in _walk(root):
             if node.type != "command":
                 continue
@@ -809,7 +820,7 @@ class _Judge:
                     i += 1
                 # `cd sub && make && cd -`: after a cd that ran in the same `&&` chain, the folder
                 # before is one already counted here. Elsewhere (`cd /nope; cd -`) it is not known.
-                back = operands[-1:] in (["-"], ["~-"]) and any(
+                back = operands[-1:] in (["-"], ["~-"]) and not sets_oldpwd and any(
                     scope.start_byte <= node.start_byte < scope.end_byte for scope in moved)
                 holds, scope = _straight_line(node)
                 if holds and scope is not None:
@@ -2552,6 +2563,8 @@ _BASH_BUILTINS = frozenset({
 _NOT_STRAIGHT = (False, None)
 # IFS set by a redirect (`{IFS}>f`, `{IFS}<<<x`) or an option (`wait -p IFS`), not an assignment
 _SETS_IFS = re.compile(rb"\{IFS\}|-\w*p\s*IFS\b")
+_SETS_OLDPWD = re.compile(rb"PWD|\b(?:read|mapfile|readarray|printf|declare|typeset|local|export|readonly|eval|"
+                          rb"source|let|unset)\b|(?:^|[;&|(]\s*)\.\s")
 
 
 def _straight_line(assignment: Node) -> tuple[bool, Optional[Node]]:
@@ -3110,6 +3123,15 @@ _CMD_CHANGES = frozenset({
 # Those judged on Windows as bash's same change, with the paths written after them.
 _CMD_AS_BASH = {"rd": ["rm", "-rf"], "rmdir": ["rm", "-rf"], "del": ["rm", "-rf"], "erase": ["rm", "-rf"],
                 "md": ["mkdir", "-p"], "mkdir": ["mkdir", "-p"]}
+def _cmd_plain_path(path: str) -> bool:
+    """A path cmd and bash read alike: `C:\\x`, `\\x`, `\\\\srv\\x`, `sub\\x`, `..\\x`. Not one bash reads
+    otherwise: drive-relative `C:..` / `D:data`, `-x` (an option to rm), a name ending in a space or dot
+    (`.. `, `x.`: Windows drops those)."""
+    if not path or path.startswith("-") or re.match(r"^[A-Za-z]:(?![\\/])", path):
+        return False
+    return all(c in ("", ".", "..") or not c.endswith((" ", ".")) for c in re.split(r"[\\/]", path))
+
+
 # cmd's own commands that only show something, or change only this cmd.
 _CMD_QUIET = frozenset({"ver", "dir", "echo", "echo.", "cd", "chdir", "cls", "title", "vol", "where", "whoami",
                         "hostname", "set", "rem", "pause", "exit", "pushd", "popd", "path", "prompt", "color"})

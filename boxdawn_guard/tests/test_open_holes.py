@@ -380,3 +380,46 @@ def test_cmd_deletes_outside_the_project_on_windows(command):
 ])
 def test_cmd_code_after_its_own_cd_asks(command):
     assert evaluate(command, **WIN).decision == "ask"
+
+
+# ── what the third review found (11-29) ───────────────────────────────────
+@pytest.mark.parametrize("command", [
+    'export "A"={/home/u/proj/x,/}; rm -rf "$A"',
+    'export "A"=/home/u/proj/{x,..}; rm -rf "$A"',
+    'B=".. x"; export A\\=$B; rm -rf "$A"',
+    'A=/home/u; export "A=/home/u/proj/x" "B=$A"; rm -rf "$B"/',
+    'export A=/home/u/proj/x "A=/home/u"; rm -rf "$A"/',
+])
+def test_export_values_are_read_only_when_bash_reads_them_alike(command):
+    assert decision(command) == "deny"
+
+
+def test_export_words_are_expanded_before_any_is_set():
+    assert decision('B=x; export "A=/home/u/proj/$B" "B=.."; rm -rf "$A"') is None
+
+
+@pytest.mark.parametrize("command", [
+    "cd sub && OLDPWD=/ && cd - && rm -rf etc", "cd sub && export OLDPWD=/ && cd - && rm -rf etc",
+    "cd sub && read OLDPWD && cd - && rm -rf etc", "cd sub && OLDPWD=/ cd - && rm -rf etc",
+])
+def test_cd_back_where_the_line_may_set_oldpwd(command):
+    assert decision(command) == "deny"
+
+
+def test_a_device_other_than_dev_null_on_stdin_may_be_a_file():
+    assert decision("psql app 2< drop.sql < /dev/stderr") == "ask"
+
+
+@pytest.mark.parametrize("command", [
+    "cmd //c 'rd /s /q C:..'", "cmd //c 'rd /s /q C:.'", "cmd //c 'rd /s /q D:data'",
+    "cmd //c 'rd /s /q -\\..\\..'", "cmd //c 'rd /s /q \"sub\\..\\.. \"'",
+    "cmd <<'EOF'\ncd..\nrd /s /q proj\nEOF", "cmd <<'EOF'\ncd\\\nrd /s /q Users\nEOF",
+    "cmd <<'EOF'\npushd\\\nrd /s /q Users\nEOF", "cmd <<'EOF'\nD:\nrd /s /q data\nEOF",
+])
+def test_cmd_paths_bash_would_read_otherwise_ask(command):
+    assert evaluate(command, **WIN).decision is not None
+
+
+@pytest.mark.parametrize("command", ["cmd //c 'rd /s /q C\":\\Windows\"'", "cmd //c 'rd /s /q \"C\":\\Users\\u'"])
+def test_cmd_quoted_pieces_join_into_one_path(command):
+    assert evaluate(command, **WIN).decision == "deny"

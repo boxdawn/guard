@@ -41,6 +41,8 @@ _TABLE = (
     ("`eval` runs text known only at run time", "`eval`: 실행해야만 알 수 있는 내용을 실행합니다"),
     ("`{}` sets a name known only at run time", "`{0}`: 실행해야만 알 수 있는 이름에 값을 넣습니다"),
     ("`export` changes how words are split (`IFS`)", "`export`: 낱말을 나누는 기준(`IFS`)을 바꿉니다"),
+    ("`export` sets a value written in a form this guard does not read",
+     "`export`: 이 차단기가 읽지 못하는 꼴로 값을 넣습니다"),
     ("`cmd` code runs a program after moving to another folder",
      "`cmd`: 코드가 다른 폴더로 옮겨 간 뒤 프로그램을 실행합니다"),
     ("`su -c` runs text known only at run time", "`su -c`: 실행해야만 알 수 있는 내용을 실행합니다"),
