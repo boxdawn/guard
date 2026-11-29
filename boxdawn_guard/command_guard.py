@@ -25,6 +25,7 @@ import os
 import posixpath
 import re
 import shlex
+import sys
 import time
 from dataclasses import dataclass, field
 from glob import escape as glob_escape, iglob
@@ -368,6 +369,8 @@ class _Judge:
     at: Optional[Node] = None
     point_at_part: bool = False
     places: list = field(default_factory=list)
+    cdpaths: list = field(default_factory=list)  # (value CDPATH may have, set on the line); None: unknown
+    pipe_text: dict = field(default_factory=dict)  # a piped command's id: what the stage before writes, when known
 
     def __post_init__(self) -> None:
         self._windows = bool(re.match(r"^([A-Za-z]:|\\\\)", self.cwd))
@@ -410,7 +413,8 @@ class _Judge:
             self.flag("ask", "parse.unreadable", "the shell syntax could not be read")
         if depth == 0:
             self.point_at_part = sum(n.type == "command" for n in _walk(root)) > 1
-        outer = (self.env, self.workdirs, self.piped, self.loops_ok)
+        outer = (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text)
+        self.pipe_text = {}
         self.env = self._collect_env(root)
         self._collect_workdirs(root, depth)
         self.piped = _piped_commands(root)
@@ -422,7 +426,7 @@ class _Judge:
         try:
             self._judge_tree(root, depth, 1)
         finally:
-            self.env, self.workdirs, self.piped, self.loops_ok = outer
+            self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text = outer
 
     def _judge_tree(self, start: Node, depth: int, runs: int) -> None:
         """`runs`: how many times this part is judged already, inside loops over listed values."""
@@ -475,6 +479,7 @@ class _Judge:
         if _SETS_IFS.search(root.text):
             return {}  # `{IFS}>f` and `wait -p IFS` put a number in IFS: words split differently
         poisoned: set[str] = set()
+        unseen = False  # a declaration set a name known only at run time
         named_by_variable: list[Node] = []  # `$S/python.exe`: read once the values are known (below)
         for node in _walk(root):
             kind = node.type
@@ -499,8 +504,27 @@ class _Judge:
             elif kind in ("binary_expression", "unary_expression", "postfix_expression",
                           "arithmetic_expansion"):
                 poisoned.update(c.text.decode() for c in _walk(node) if c.type == "variable_name")
-            elif kind == "declaration_command" and node.children and node.children[0].type != "export":
-                poisoned.update(c.text.decode() for c in _walk(node) if c.type == "variable_name")
+            elif kind == "declaration_command" and node.children:
+                if node.children[0].type != "export":
+                    poisoned.update(c.text.decode() for c in _walk(node) if c.type == "variable_name")
+                # `export "X=/"`, `export X\=/`, `declare 'X'=/` set X too, though the grammar reads
+                # no assignment there.
+                names = _declared_names(node)
+                if names is None:  # `export $A`, `local "$v"`, `declare -n R=X`: any name may change
+                    keyword = node.children[0].text.decode()
+                    self.flag("ask", "eval.runtime", f"`{keyword}` sets a name known only at run time")
+                    unseen = True
+                    continue
+                if "IFS" in names:  # `export "IFS= "`: words are split differently from here on
+                    self.flag("ask", "eval.runtime", "`export` changes how words are split (`IFS`)")
+                    return {}
+                later = root.text[node.end_byte - root.start_byte:]
+                if node.children[0].type == "export" and any(
+                        re.search(rb"\$\{?" + n.encode() + rb"\b", later) for n in names):
+                    # `export "K=$K"; curl -T $K`: the value is not read here (brace expansion, word
+                    # splitting and order make it easy to get wrong), and the line uses it
+                    self.flag("ask", "eval.runtime", "`export` sets a value written in a form this guard does not read")
+                poisoned.update(names)  # `declare "X=/"`, `local …`: may not hold for the rest of the line
             elif kind == "command":
                 name_node = node.child_by_field_name("name")
                 word = _value(name_node.named_children[0]) if name_node is not None and name_node.named_children else ""
@@ -552,6 +576,8 @@ class _Judge:
             return {}  # `for IFS in /`, `printf -v IFS /`: words split differently, as for `IFS=`
         for name in poisoned:
             env.pop(name, None)
+        if unseen:  # what the line set may have changed; HOME and the hook's own values are kept
+            env = {k: kept for k, v in env.items() if (kept := [e for e in v if e[0] == -1])}
         # A command named through a variable may itself be `eval`, `read` …, which could change
         # any of these values unseen. It is not when its name, read from values set before it,
         # is a file path (a program, not a shell builtin) or a known name that reassigns nothing.
@@ -654,6 +680,71 @@ class _Judge:
                 return True
         return False
 
+    def _stdin_is_device(self, node: Node) -> bool:
+        """`psql app < /dev/null`: the file on stdin holds nothing to run."""
+        redirects = list(node.children_by_field_name("redirect"))
+        if node.parent is not None and node.parent.type == "redirected_statement":
+            redirects += node.parent.children_by_field_name("redirect")
+        sources = [_value(r.child_by_field_name("destination"), self.env) for r in redirects
+                   if r.type == "file_redirect" and r.child_by_field_name("destination") is not None
+                   and "".join(c.text.decode() for c in r.children if not c.is_named) in ("<", "<>", "<&")
+                   and (r.child_by_field_name("descriptor") is None or r.child_by_field_name("descriptor").text == b"0")]
+        return bool(sources) and all(s == "/dev/null" for s in sources)  # `< /dev/stderr` may be a file
+
+    def _cmd_line(self, code: str, depth: int) -> None:
+        """Code cmd runs. A plain `program args` is judged as that program; a cmd command that
+        changes files or the system asks; anything with cmd's own operators asks unread."""
+        for text in secret_files.literals_in_code(code):
+            if self._is_secret(text):
+                self.flag("ask", "secret.read", f"`cmd` code names the secret file `{text}`", self._where(text))
+                return
+        lines = [line.strip() for line in code.splitlines() if line.strip()]
+        if not lines:
+            return
+        moved = False  # a `cd` in this code: relative paths after it point elsewhere
+        for line in lines:
+            words = [w[1:-1] if len(w) > 1 and w[0] == w[-1] == '"' else w
+                     for w in re.findall(r'"[^"]*"|[^\s"]+', line)]
+            first = (self._program(words[0].lstrip("@")) or "").lower() if words else ""
+            if _CMD_META.search(line) or first in ("call", "for", "if", "goto") or first.endswith((".bat", ".cmd")):
+                self._scan_code("cmd", code)  # operators, loops, a batch file: not read here
+                return
+            if re.match(r"(?i)@?(?:cd|chdir|pushd|popd)(?![A-Za-z0-9_])|@?[A-Za-z]:\s*$", line):
+                moved = True  # `cd ..`, `cd..`, `cd\`, `pushd x`, `D:`: the folder changes (or `cd` shows it)
+                continue
+            builtin = re.match(r"@?([A-Za-z]+)(?=[/,;=]|$)", words[0]) if words else None
+            if builtin and builtin.group(1).lower() in _CMD_CHANGES | _CMD_QUIET:
+                # cmd's own commands also split at `,;=` and take a switch glued on: `rd/s/q`, `rd,/s,C:\x`;
+                # quoted pieces written on to a word are one word with the quotes taken off (`C":\x"`)
+                first = builtin.group(1).lower()
+                words = [first]
+                for w in re.findall(r'(?:"[^"]*"?|[^\s,;="])+', line[builtin.end():]):
+                    if w.startswith("/"):  # `/s/q`: two switches
+                        words += ["/" + s for s in w.split("/") if s]
+                    else:
+                        words.append(w.replace('"', ""))
+            if first in _CMD_CHANGES:
+                self.flag("ask", "code.inline_risky", "`cmd` code deletes files, runs other programs or rewrites data")
+                continue  # the lines after it are read too
+            if first == "start":
+                rest = [w for w in words[1:] if not w.startswith("/")]
+                target = next((w for w in rest if w), None)  # `start "" x`: the first quoted word is a title
+                if target is None or not (re.match(r"^[a-z][a-z0-9+.-]*://", target, re.I) or _DOCUMENT.search(target)):
+                    self._scan_code("cmd", code)
+                    return
+                continue
+            if first in _CMD_QUIET:
+                continue
+            if first == "type":
+                for w in words[1:]:
+                    if self._is_secret(w):
+                        self._flag_secret("type", w)
+                continue
+            if moved:  # `cd \Users` then `rm -rf u`: its paths point where this guard does not follow
+                self.flag("ask", "code.inline_risky", "`cmd` code runs a program after moving to another folder")
+                continue
+            self._judge(first, words[1:], depth + 1)
+
     def _scan_code(self, name: str, code: str) -> None:
         for text in secret_files.literals_in_code(code):
             if self._is_secret(text):
@@ -674,20 +765,95 @@ class _Judge:
         relative path is judged against every directory the line may be in.
         Code nested in `bash -c` or `eval` starts where the line around it is."""
         self.workdirs = list(dict.fromkeys(self.workdirs)) if depth and self.workdirs else [self.cwd]
+        # With CDPATH set, `cd etc` may go to a folder named in it rather than one here. A line
+        # nested in `bash -c` keeps what the line around it set.
+        self.cdpaths = (self.cdpaths if depth else self._cdpaths_around()) + self._cdpaths_on(root)
+        moved: list[Node] = []  # the `&&` chains a cd has run in, so far
+        # `OLDPWD=/ && cd -`, `read OLDPWD`, `export $X`: the folder `cd -` goes to may be set by the line
+        sets_oldpwd = bool(_SETS_OLDPWD.search(re.sub(rb"[\"'\\]", b"", root.text)))
         for node in _walk(root):
             if node.type != "command":
                 continue
-            name, args = self._name_args(node)
+            name0, args0 = self._name_args(node)
+            if name0 == "command" and any(a in ("-v", "-V") for a in args0[:2]):
+                continue  # `command -v cd` looks cd up; it does not run it
+            name, args = self._final(name0, args0)  # `command cd ..`, `builtin cd ..`
             if name in ("cd", "pushd"):
-                if not args:
-                    self.workdirs.append(self.home)
-                else:
-                    target = args[-1]
-                    if target is None or re.search(r"[*?\[]", target):
+                operands, i = [], 0
+                while i < len(args):
+                    a = args[i]
+                    if a == "--":
+                        operands += args[i + 1:]
+                        break
+                    if a is not None and re.fullmatch(r"[+-]\d+", a):
+                        operands.append(None)  # `pushd +1`: a folder from the stack
+                    elif a is None or a == "-" or not a.startswith("-"):
+                        operands.append(a)
+                    i += 1
+                # `cd sub && make && cd -`: after a cd that ran in the same `&&` chain, the folder
+                # before is one already counted here. Elsewhere (`cd /nope; cd -`) it is not known.
+                back = operands[-1:] in (["-"], ["~-"]) and not sets_oldpwd and any(
+                    scope.start_byte <= node.start_byte < scope.end_byte for scope in moved)
+                holds, scope = _straight_line(node)
+                if holds and scope is not None:
+                    moved.append(scope)
+                if back:
+                    continue
+                if not operands:
+                    self.workdirs.append(self.home)  # `cd`, `cd -P`, `cd --`: home
+                    continue
+                target = operands[-1]
+                if target is None or re.search(r"[*?\[]", target) or target == "-" or (
+                        # `cd ~-` is the folder before; `~user` someone's home
+                        target.startswith("~") and target != "~" and not target.startswith("~/")):
+                    self.workdirs.append(None)
+                    continue
+                self.workdirs += [self._absolute(target, self.cwd),
+                                  self._absolute(target, self.workdirs[-1] or self.cwd)]
+                if target.startswith(("/", "./", "../", "~")) or target in (".", "..") or re.match(r"^[A-Za-z]:", target):
+                    continue
+                for value, on_line in self.cdpaths:
+                    if value is None:
                         self.workdirs.append(None)
-                    else:
-                        self.workdirs += [self._absolute(target, self.cwd),
-                                          self._absolute(target, self.workdirs[-1] or self.cwd)]
+                        break
+                    if on_line:  # `mkdir -p /x/etc; CDPATH=/x; cd etc`: not looked up on disk
+                        self.workdirs += [self._absolute(target, self._absolute(e, self.cwd))
+                                          for e in value.split(":") if e not in ("", ".")]
+                        continue
+                    where = self._cdpath_folder(value, target)
+                    if where is not None:
+                        self.workdirs.append(where)
+
+    def _cdpaths_around(self) -> list[Value]:
+        """CDPATH as this command starts, when it is set."""
+        return [(v, False) for v in (self.known_env.get("CDPATH"), os.environ.get("CDPATH")) if v]
+
+    def _cdpaths_on(self, root: Node) -> list[Value]:
+        """CDPATH as this line sets it: its value when it is known, else None."""
+        plain = re.sub(rb"[\"'\\]", b"", root.text)  # `CD"PATH"=`, `CD\PATH=`
+        if not re.search(rb"CDPATH\s*\+?=", plain):
+            return []
+        values = [v for _, v, _ in self.env.get("CDPATH", [])]
+        return [(values[0], True)] if len(values) == 1 and values[0] is not None else [(None, True)]
+
+    def _cdpath_folder(self, value: str, target: str) -> Optional[str]:
+        """Where `cd target` goes with this CDPATH, as bash looks: the first entry holding a
+        folder of that name; None when it is the folder here (an empty or `.` entry) or none is."""
+        for entry in value.split(":"):
+            if entry in ("", "."):
+                try:
+                    if os.path.isdir(self._native(self._absolute(target, self.cwd))):
+                        return None
+                except (OSError, ValueError):
+                    return None
+                continue
+            where = self._absolute(target, self._absolute(entry, self.cwd))
+            try:
+                if os.path.isdir(self._native(where)):
+                    return where
+            except (OSError, ValueError):
+                return where
+        return None
 
     def _joined(self, target: str, base: str) -> str:
         if target == "~" or target.startswith("~/"):
@@ -852,11 +1018,11 @@ class _Judge:
     def _final(self, name: Value, args: list[Value]) -> tuple[Value, list[Value]]:
         """The command behind `sudo`, `env`, `timeout` and the like."""
         r = self.rules
-        while name is not None and (name in r.wrappers or name in r.privilege):
-            rest = _unwrap(name, args)
+        while name is not None and (name in r.wrappers or name in r.privilege or name in _MULTICALL):
+            rest = _multicall_rest(name, args) if name in _MULTICALL else _unwrap(name, args)
             if not rest:
                 break
-            name, args = rest[0], rest[1:]
+            name, args = self._program(rest[0]), rest[1:]
         return name, args
 
     def _sends(self, node: Node) -> bool:
@@ -879,6 +1045,19 @@ class _Judge:
             self._flag_secret(name, path)
 
     # commands ───────────────────────────────────────────────────────────
+    def _program(self, word: Value) -> Value:
+        """The program a word runs, as it is looked up: no folder, no `.exe`, and on
+        Windows and macOS, where the disk ignores letter case, in small letters (Git
+        Bash runs /usr/bin/rm for `RM`). Also for the word after `env`, `sudo`, `busybox`."""
+        if word is None:
+            return None
+        name = posixpath.basename(word.replace("\\", "/"))
+        if name.lower().endswith(".exe"):
+            name = name[:-4]
+        if self._windows or sys.platform in ("win32", "darwin"):
+            name = name.lower()
+        return name
+
     def _name_args(self, node: Node) -> tuple[Value, list[Value]]:
         name_node = node.child_by_field_name("name")
         if name_node is None:
@@ -888,10 +1067,7 @@ class _Judge:
         extra: list[Value] = []
         if name is not None and inner.type not in ("string", "raw_string"):
             name, *extra = _braces(name)
-        if name is not None:
-            name = posixpath.basename(name.replace("\\", "/"))
-            if name.lower().endswith(".exe"):
-                name = name[:-4]
+        name = self._program(name)
         args = extra
         for a in _arguments(node):
             value = _value(a, self.env)
@@ -916,6 +1092,13 @@ class _Judge:
             self._fetch_command(node, name, args)
         except Exception:  # noqa: BLE001 - it only adds an ask; the judgement below does not wait on it
             pass
+        if not fed and self._stdin_from_file(node) and not self._stdin_is_device(node):
+            first, rest = self._final(name, args)
+            r = self.rules
+            if first in r.db_clients and not any(a in r.db_code_flags or a in r.db_file_flags for a in rest):
+                self.flag("ask", "db.file", f"`{first}` runs statements from a file")
+            elif first == "cmd" and _cmd_code(rest) is False:
+                self.flag("ask", "code.inline_unknown_language", "`cmd` runs inline code this guard has no rules for")
         outer_stdin = self.stdin_now
         substituted = not fed and self._stdin_is_output(node)
         if substituted:
@@ -931,7 +1114,7 @@ class _Judge:
                 first, rest = self._final(name, args)
                 if first in self.rules.interpreters and not _code_or_file(first, rest, self.rules):
                     self.flag("ask", "pipe.into_interpreter", f"output of another command is run as `{first}` code")
-        self.stdin_now = ("fed", text) if fed else ("pipe", None) if piped else self.stdin_base
+        self.stdin_now = ("fed", text) if fed else ("pipe", self.pipe_text.get(node.id)) if piped else self.stdin_base
         outer_raw = self.raw_args
         self.raw_args = [a.text.decode("utf-8", "replace") for a in _arguments(node)]
         try:
@@ -963,8 +1146,49 @@ class _Judge:
         if name is None:
             self.flag("ask", "name.runtime", "the command name is only known at run time")
             return
+        name = self._program(name)  # `env /bin/rm`, `sudo /usr/bin/rm`, `nohup RM`
         if r.custom:
             self._custom(name, args)
+
+        if name in _MULTICALL:  # `busybox rm -rf /`: its first word is the program it runs
+            rest = _multicall_rest(name, args)
+            if rest:
+                self._judge(rest[0], rest[1:], depth, stdin_fed=stdin_fed, stdin_text=stdin_text)
+            return
+
+        if name in ("start", "cmd"):  # `start .env`, `cmd //c find /v "" .env`: a secret named there is read
+            self._secret_args(name, args)
+
+        if name == "start":  # Git Bash's `start` (cmd's start): opens a page or a file, or runs a program
+            i = 0  # start's own switches (`/b`, `/wait`), up to the program: its words stay as they are
+            while i < len(args) and args[i] is not None and args[i].startswith(("/", "-")):
+                i += 1
+            words = args[i:]
+            if words and words[0] is not None and (words[0] in (".", "..") or words[0].endswith(("/", "\\"))
+                                                   or re.match(r"^[a-z][a-z0-9+.-]*://", words[0], re.I)
+                                                   or _DOCUMENT.search(words[0])):
+                return
+            if words:
+                self._judge(words[0], words[1:], depth)
+            return
+
+        if name == "cmd":  # `cmd //c 'rd /s /q C:\Users'` from Git Bash
+            code = _cmd_code(args)
+            if code is None:
+                self.flag("ask", "code.runtime", "`cmd` runs code known only at run time")
+            elif code is not False:
+                self._cmd_line(code, depth)
+            else:  # no /c: cmd reads its code from stdin (`echo 'rd /s /q x' | cmd`, `cmd <<EOF`)
+                how, text = self.stdin_now
+                if stdin_fed or how == "fed":
+                    text = stdin_text if stdin_fed else text
+                    if text is None:
+                        self.flag("ask", "code.stdin_runtime", "text known only at run time is fed into `cmd` as code")
+                    else:
+                        self._cmd_line(text, depth)
+                elif how == "pipe":
+                    self.flag("ask", "pipe.into_interpreter", "output of another command is run as `cmd` code")
+            return
 
         if name in r.privilege:
             self.flag("ask", "privilege.elevated", f"`{name}` runs a command with more rights")
@@ -1050,8 +1274,11 @@ class _Judge:
             handler(self, name, args, depth)
         elif name in r.db_clients:
             self._db(name, args)
-            if stdin_fed and stdin_text and not any(a in r.db_code_flags or a in r.db_file_flags for a in args):
-                self._db_text(name, stdin_text)  # `psql <<< 'DROP TABLE t'`, `mysql <<EOF … EOF`
+            if stdin_fed and not any(a in r.db_code_flags or a in r.db_file_flags for a in args):
+                if stdin_text is None:  # `psql <<EOF … $DB … EOF`
+                    self.flag("ask", "db.runtime", f"`{name}` runs a statement known only at run time")
+                else:
+                    self._db_text(name, stdin_text)  # `psql <<< 'DROP TABLE t'`, `mysql <<EOF … EOF`
 
     def _env(self, args: list[Value], rest: list[Value], depth: int, fed: bool, text: Value) -> None:
         """`env -C dir` moves the one command it runs, so the rest of the line stays."""
@@ -1191,10 +1418,12 @@ class _Judge:
         raws: Optional[list] = self._arg_raws(node)
         rest = args
         r = self.rules
-        while name is not None and (name in r.wrappers or name in r.privilege):  # as `_judge` goes through them
-            if name == "su":
+        while name is not None and (name in r.wrappers or name in r.privilege or name in _MULTICALL):
+            if name == "su":  # as `_judge` goes through them
                 return  # `su -c` text is judged as its own line
-            if name in r.privilege:
+            if name in _MULTICALL:
+                rest = _multicall_rest(name, rest)  # `busybox sh x.sh`
+            elif name in r.privilege:
                 rest = _strip_options(rest, takes_value={"-u", "-g", "-U", "-C", "-h", "-p", "--user", "--group",
                                                          "--other-user", "--chdir", "--host", "--prompt"})
             else:
@@ -1203,8 +1432,7 @@ class _Judge:
                 return
             word = name = rest[0]
             rest = rest[1:]
-            if name is not None:
-                name = posixpath.basename(name.replace("\\", "/"))
+            name = self._program(name)
         keep = len(rest)
         raws = raws[len(raws) - keep:] if keep <= len(args) and args[len(args) - keep:] == rest else None
         if name == "tee" and self._may_look() and self._fed_by_a_download(node):  # `curl … | tee x.sh`
@@ -1431,8 +1659,17 @@ class _Judge:
 
     def _pipeline(self, node: Node) -> None:
         stages = [c for c in node.named_children]
+        # After a heredoc start (`cat <<EOF | bash`) the grammar puts what
+        # follows the `|` in a pipeline of its own: the command that holds the
+        # heredoc is its first stage, outside it.
+        owner = None
+        if node.parent is not None and node.parent.type == "heredoc_redirect":
+            holder = node.parent.parent
+            body = holder.child_by_field_name("body") if holder is not None else None
+            if body is not None:
+                owner = body  # `find …`, `{ find …; }`, `( cat .env )`
         fed_a_secret = listed_a_secret = False
-        for stage in stages:
+        for stage in ([owner] if owner is not None else []) + stages:
             if fed_a_secret and self._sends(stage):
                 self.flag("deny", "secret.send", "a secret file is sent out through a pipe")
             for n in _walk(stage):
@@ -1447,17 +1684,42 @@ class _Judge:
                 fed_a_secret = fed_a_secret or bool(self._named_secrets(name, args))
             redirects = [n for n in _walk(stage) if n.type == "file_redirect"]
             fed_a_secret = fed_a_secret or any(self._redirect_reads_secret(n) for n in redirects)
-        # After a heredoc start (`cat <<EOF | bash`) the grammar puts what
-        # follows the `|` in a pipeline of its own: its first stage is fed too.
-        fed = stages if node.parent is not None and node.parent.type == "heredoc_redirect" else stages[1:]
-        for stage in fed:
-            command = stage if stage.type == "command" else next(
-                (c for c in stage.named_children if c.type == "command"), None)
+        # The first stage after a heredoc start is fed too.
+        heredoc = node.parent is not None and node.parent.type == "heredoc_redirect"
+        fed = stages if heredoc else stages[1:]
+        r = self.rules
+        for i, stage in enumerate(fed):
+            command = _stage_command(stage)
             if command is None:
                 continue
             name, args = self._final(*self._name_args(command))
-            if name in self.rules.interpreters and not _code_or_file(name, args, self.rules):
+            before = owner if heredoc and i == 0 else _stage_command(fed[i - 1] if heredoc else stages[i])
+            text = self._output_text(before)
+            if text is not None:
+                self.pipe_text[command.id] = text  # `echo 'DROP TABLE t' | ssh db psql`
+            if name in r.interpreters and not _code_or_file(name, args, r):
                 self.flag("ask", "pipe.into_interpreter", f"output of another command is run as `{name}` code")
+            elif name in r.db_clients and not any(a in r.db_code_flags or a in r.db_file_flags for a in args):
+                # `cat <<EOF | psql`, `echo 'DROP TABLE t' | psql`: the statements are on the line
+                if text is None:
+                    self.flag("ask", "db.runtime", f"`{name}` runs a statement known only at run time")
+                else:
+                    self._db_text(name, text)
+
+    def _output_text(self, node: Optional[Node]) -> Value:
+        """What a `cat` fed by a heredoc or herestring, or an `echo` of known words, writes."""
+        if node is None or node.type != "command":
+            return None
+        name, args = self._final(*self._name_args(node))
+        if name == "cat" and all(a is not None and a.startswith("-") for a in args):
+            fed, text = self._stdin(node)
+            return text if fed else None
+        if name in ("echo", "printf"):  # printf: its format and arguments, enough to see a DROP
+            words = list(args)
+            while name == "echo" and words and words[0] in ("-n", "-e", "-E", "-ne", "-en"):
+                words = words[1:]
+            return None if any(w is None for w in words) else " ".join(words)
+        return None
 
     # handlers ───────────────────────────────────────────────────────────
     def _rm(self, name: str, args: list[Value], depth: int) -> None:
@@ -1957,6 +2219,13 @@ class _Judge:
                     a in r.db_code_flags or a in r.db_file_flags for a in args):
                 inner._db_text(name0, text)  # `ssh host psql <<< 'DROP TABLE t'`
                 continue
+            if name0 in r.db_clients and not any(a in r.db_code_flags or a in r.db_file_flags for a in args):
+                if how == "pipe" and text is not None:  # `echo 'DROP TABLE t' | ssh db psql`: written on the line
+                    inner._db_text(name0, text)
+                    continue
+                if how == "fed" and text is None:  # `ssh db psql <<EOF … $T … EOF`
+                    inner.flag("ask", "db.runtime", f"`{name0}` runs a statement known only at run time")
+                    continue
             if name0 is None or name0 not in self.rules.interpreters or _code_or_file(name0, args, self.rules):
                 continue
             key = "sh" if name0 in self.rules.shells else name0
@@ -2210,6 +2479,19 @@ class _Judge:
                 self.flag("ask", "device.app_data", "`adb shell` deletes or wipes data on the device")
 
 
+_MULTICALL = frozenset({"busybox", "toybox", "winpty"})  # `busybox rm …` runs its rm; `winpty rm …` runs rm
+
+
+def _multicall_rest(name: str, args: list[Value]) -> list[Value]:
+    """What `busybox rm …`, `winpty -Xallow-non-tty rm …` run; empty for `busybox --list`."""
+    rest = list(args)
+    if name == "winpty":
+        while rest and rest[0] is not None and rest[0].startswith("-"):
+            rest = rest[1:]
+    if rest and rest[0] is not None and rest[0].startswith("-"):
+        return []
+    return rest
+
 _HANDLERS = {
     "rm": _Judge._rm, "rmdir": _Judge._rm, "unlink": _Judge._rm, "ln": _Judge._ln,
     "find": _Judge._find, "dd": _Judge._dd, "truncate": _Judge._truncate,
@@ -2253,6 +2535,8 @@ _BASH_BUILTINS = frozenset({
 _NOT_STRAIGHT = (False, None)
 # IFS set by a redirect (`{IFS}>f`, `{IFS}<<<x`) or an option (`wait -p IFS`), not an assignment
 _SETS_IFS = re.compile(rb"\{IFS\}|-\w*p\s*IFS\b")
+_SETS_OLDPWD = re.compile(rb"PWD|\b(?:read|mapfile|readarray|printf|declare|typeset|local|export|readonly|eval|"
+                          rb"source|let|unset)\b|(?:^|[;&|(]\s*)\.\s")
 
 
 def _straight_line(assignment: Node) -> tuple[bool, Optional[Node]]:
@@ -2749,6 +3033,87 @@ def _powershell_option(arg: str) -> Optional[str]:
     if "command".startswith(given):
         return "command"
     return "switch"
+
+
+def _declared_names(node: Node) -> Optional[set]:
+    """Names a declaration (`export`, `declare`, `local` …) sets through a word the grammar
+    reads as no assignment: `"X=/"`, `X\\=/`, `X''=/`, `{X,Y}=/`. A word with no `=`
+    (`readonly "K"`) changes no value and is left out. None when a name is known only at
+    run time (`export $A`, `export "${P}_X=1"`, too many brace words), or `-n` makes a name
+    a reference."""
+    keyword = node.children[0].text.decode() if node.children else ""
+    groups: list[list[Node]] = []
+    for child in node.named_children:  # words written with no space between are one word
+        if groups and child.start_byte == groups[-1][-1].end_byte:
+            groups[-1].append(child)
+        else:
+            groups.append([child])
+    names: set = set()
+    for group in groups:
+        if len(group) == 1 and group[0].type in ("variable_assignment", "variable_name"):
+            continue  # read as an assignment, or a name with no value
+        raw = node.text[group[0].start_byte - node.start_byte:group[-1].end_byte - node.start_byte].decode(
+            "utf-8", "replace")
+        if raw.startswith(("-", "+")) and len(group) == 1:
+            if keyword in ("declare", "typeset", "local") and "n" in raw[1:]:
+                return None  # a nameref: a later `R=…` sets the name it points at
+            continue
+        head, eq, _ = raw.partition("=")
+        if re.search(r"[$`]", head):
+            return None
+        head = re.sub(r"[\"'\\]", "", head)
+        if not eq:
+            if re.fullmatch(r"[A-Za-z_]\w*", head):
+                continue  # `export "X"`, `readonly "K"`: no value changes
+            return None
+        for name in (_braces(head) if "{" in head else [head]):
+            m = None if name is None else re.fullmatch(r"([A-Za-z_]\w*)(\[.*\])?\+?", name)
+            if m is None:
+                return None  # too many brace words, or no name
+            names.add(m.group(1))
+    return names
+
+
+def _stage_command(stage: Node) -> Optional[Node]:
+    """The command of one stage of a pipeline (`a 2>/dev/null | b`: inside its redirect)."""
+    return stage if stage.type == "command" else next(
+        (c for c in stage.named_children if c.type == "command"), None)
+
+
+# `/c`, `/k`, `/r`, after other switches written on to it (`/s/c`, `/d/q/c`, checked on cmd.exe 10.0.26200),
+# with the code glued on (`/Crd x`). `//c`: Git Bash's way to keep `/c` from becoming a path.
+_CMD_SWITCH = re.compile(r"(?i)^/+(?:[a-z](?::[^/\s]*)?/+)*?([ckr])")
+_CMD_META = re.compile(r"[&|<>^%()!]")  # cmd's own operators and expansions: a line not read word by word
+# cmd's own commands (and programs every Windows has) that change files or the system.
+_CMD_CHANGES = frozenset({
+    "rd", "rmdir", "del", "erase", "format", "move", "ren", "rename", "copy", "xcopy", "robocopy", "mklink",
+    "attrib", "icacls", "cacls", "takeown", "cipher", "reg", "sc", "schtasks", "taskkill", "shutdown", "bcdedit",
+    "diskpart", "vssadmin", "wmic", "setx", "assoc", "ftype", "date", "time", "label", "md", "mkdir", "replace",
+    "compact", "fsutil", "net", "netsh", "powercfg", "wevtutil", "runas", "subst",
+})
+# cmd's own commands that only show something, or change only this cmd.
+_CMD_QUIET = frozenset({"ver", "dir", "echo", "echo.", "cd", "chdir", "cls", "title", "vol", "where", "whoami",
+                        "hostname", "set", "rem", "pause", "exit", "pushd", "popd", "path", "prompt", "color"})
+
+
+def _cmd_code(args: list[Value]) -> Value | bool:
+    """The line `cmd /c …` runs, as cmd gets it: one word is the line (cmd takes off the
+    quotes around it); more words are joined, a word with a space in quotes, as Git Bash
+    passes them. None when a word up to the end is known only at run time, False when
+    there is no such switch (cmd reads its code from stdin)."""
+    for i, a in enumerate(args):
+        if a is None:
+            return None  # it may be the switch
+        m = _CMD_SWITCH.match(a)
+        if m is None:
+            continue
+        rest = ([a[m.end():]] if a[m.end():] else []) + args[i + 1:]
+        if any(r is None for r in rest):
+            return None
+        if len(rest) == 1:
+            return rest[0]
+        return " ".join(f'"{r}"' if re.search(r"\s", r) and not r.startswith('"') else r for r in rest)
+    return False
 
 
 def _first_word_of_code(name: str, args: list[Value]) -> Value:

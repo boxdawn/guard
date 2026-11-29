@@ -66,10 +66,14 @@ def test_on_another_machine_it_asks(command):
     "psql <<< 'SELECT * FROM users'",
     "ssh host psql <<< 'SELECT 1'",
     "mysql app <<EOF\nSELECT 1;\nEOF\n",
-    "psql <<EOF\nDROP TABLE $T;\nEOF\n",   # text known only at run time: as before
 ])
 def test_these_get_no_decision(command):
     assert bash(command).decision is None
+
+
+def test_statements_known_only_at_run_time_ask_as_with_c():
+    # as `psql -c "DROP TABLE $T"` does (11-28; before, this got no decision)
+    assert seen(bash("psql <<EOF\nDROP TABLE $T;\nEOF\n")) == ("ask", ["db.runtime"])
 
 
 def test_a_file_flag_keeps_its_own_ask():
