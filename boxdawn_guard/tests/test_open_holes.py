@@ -132,7 +132,11 @@ def test_cdpath_from_the_environment_is_looked_up_as_bash_does(tmp_path, monkeyp
     proj, other = tmp_path / "proj", tmp_path / "projects"
     (proj / "src").mkdir(parents=True)
     (other / "lib").mkdir(parents=True)
-    monkeypatch.setenv("CDPATH", f".:{other.as_posix()}")
+    # Git Bash writes C:\x as /c/x here: `:` splits CDPATH, so C:/x would be two entries
+    entry = other.as_posix()
+    if sys.platform == "win32":
+        entry = "/" + entry[0].lower() + entry[2:]
+    monkeypatch.setenv("CDPATH", f".:{entry}")
     # pytest's tmp_path sits under a temp root, which counts as inside
     kw = dict(cwd=str(proj), home=str(tmp_path / "home"),
               rules=dataclasses.replace(default_command_rules(), scratch_dirs=()))
