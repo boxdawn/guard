@@ -39,6 +39,7 @@ _TABLE = (
     ("`{}` code deletes files, runs other programs or rewrites data",
      "`{0}`: 코드가 파일을 지우거나 다른 프로그램을 실행하거나 데이터를 고칩니다"),
     ("`eval` runs text known only at run time", "`eval`: 실행해야만 알 수 있는 내용을 실행합니다"),
+    ("`{}` sets a name known only at run time", "`{0}`: 실행해야만 알 수 있는 이름에 값을 넣습니다"),
     ("`su -c` runs text known only at run time", "`su -c`: 실행해야만 알 수 있는 내용을 실행합니다"),
     ("`{}` runs text known only at run time", "`{0}`: 실행해야만 알 수 있는 내용을 실행합니다"),
     ("`{}` runs code known only at run time", "`{0}`: 실행할 코드에 미리 알 수 없는 값이 들어 있습니다"),

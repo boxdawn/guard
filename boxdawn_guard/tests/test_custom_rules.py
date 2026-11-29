@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import sys
 
 import pytest
 
@@ -32,7 +33,9 @@ def judge(command, rules=RULES, unattended=False):
 @pytest.mark.parametrize("command, decision, rules", [
     ("terraform apply -auto-approve", "deny", ["custom.r1", "iac.auto_approve"]),
     ("terraform apply -auto-approve=true", "deny", ["custom.r1"]),
-    ("TERRAFORM.EXE apply -auto-approve", "deny", ["custom.r1"]),
+    # Windows and macOS run `terraform` for `TERRAFORM.EXE`: our own rule meets it there too
+    ("TERRAFORM.EXE apply -auto-approve", "deny",
+     ["custom.r1", "iac.auto_approve"] if sys.platform in ("win32", "darwin") else ["custom.r1"]),
     ("terraform -chdir=infra apply -auto-approve", "deny", ["custom.r1", "iac.auto_approve"]),
     ("terraform apply", None, []),
     ("terraform plan -auto-approve", None, []),

@@ -27,7 +27,7 @@ from typing import Callable, Optional
 
 from boxdawn_guard import secret_files
 from boxdawn_guard.command_guard import (
-    CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _Judge, _OutOfTime, _code_or_file,
+    CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _Judge, _OutOfTime, _cmd_code, _code_or_file,
     _powershell_option,
 )
 
@@ -581,12 +581,19 @@ class _PowerShell:
             self._powershell_exe(args, fed, text, depth, name)
             return
         if name == "cmd":
-            code = _after(args, ("/c", "/k", "/r"))
+            code = _cmd_code(args)  # `/c`, `/s/c`, `/Crd x`
             if code is not False:
                 if code is None:
                     j.flag("ask", "code.runtime", "`cmd` runs code known only at run time")
                 else:
                     j._scan_code("cmd", code)
+            elif fed:  # `'rd /s /q C:\Users' | cmd`: cmd reads its code from the pipe
+                if c.get("pipe_from_text") is False:
+                    j.flag("ask", "pipe.into_interpreter", "output of another command is run as `cmd` code")
+                elif text is None:
+                    j.flag("ask", "code.stdin_runtime", "text known only at run time is fed into `cmd` as code")
+                else:
+                    j._scan_code("cmd", text)
             return
         if fed and name in j.rules.interpreters and not _code_or_file(name, args, j.rules):
             if c.get("pipe_from_text") is False:
