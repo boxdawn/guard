@@ -481,6 +481,7 @@ class _Judge:
         poisoned: set[str] = set()
         unseen = False  # a declaration set a name known only at run time
         named_by_variable: list[Node] = []  # `$S/python.exe`: read once the values are known (below)
+        exported: list[tuple[Node, dict]] = []  # `export "X=/"`: the names each sets, with its words
         for node in _walk(root):
             kind = node.type
             if kind == "variable_assignment":
@@ -515,9 +516,14 @@ class _Judge:
                     self.flag("ask", "eval.runtime", f"`{keyword}` sets a name known only at run time")
                     unseen = True
                     continue
-                if "IFS" in names:
-                    return {}  # words are split differently from here on
-                poisoned.update(names)
+                if "IFS" in names:  # `export "IFS= "`: words are split differently from here on
+                    self.flag("ask", "eval.runtime", "`export` changes how words are split (`IFS`)")
+                    return {}
+                if node.children[0].type == "export":  # `export "K=$K"`: set here, read in order (below)
+                    poisoned.update(n for n, words in names.items() if words is None)
+                    exported.append((node, {n: w for n, w in names.items() if w is not None}))
+                else:  # `declare "X=/"`, `local …`: may not hold for the rest of the line
+                    poisoned.update(names)
             elif kind == "command":
                 name_node = node.child_by_field_name("name")
                 word = _value(name_node.named_children[0]) if name_node is not None and name_node.named_children else ""
@@ -552,7 +558,21 @@ class _Judge:
         env: dict = {"HOME": [(-1, self.home, None)]}
         for name, value in self.known_env.items():
             env[name] = [(-1, value, None)]
+        declared = {decl.start_byte: names for decl, names in exported}
         for node in _walk(root):
+            if node.type == "declaration_command" and node.start_byte in declared:
+                holds, scope = _straight_line(node)
+                for name, words in declared[node.start_byte].items():
+                    if name in poisoned:
+                        continue
+                    if not holds:
+                        poisoned.add(name)
+                        continue
+                    parts = [_value(w, env) for w in words]
+                    value = None if None in parts else "".join(parts).partition("=")[2]
+                    span = None if scope is None else (scope.start_byte, scope.end_byte)
+                    env.setdefault(name, []).append((node.start_byte, value, span))
+                continue
             if node.type != "variable_assignment":
                 continue
             holds, scope = _straight_line(node)
@@ -673,6 +693,17 @@ class _Judge:
                 return True
         return False
 
+    def _stdin_is_device(self, node: Node) -> bool:
+        """`psql app < /dev/null`: the file on stdin holds nothing to run."""
+        redirects = list(node.children_by_field_name("redirect"))
+        if node.parent is not None and node.parent.type == "redirected_statement":
+            redirects += node.parent.children_by_field_name("redirect")
+        sources = [_value(r.child_by_field_name("destination"), self.env) for r in redirects
+                   if r.type == "file_redirect" and r.child_by_field_name("destination") is not None
+                   and "".join(c.text.decode() for c in r.children if not c.is_named) in ("<", "<>", "<&")
+                   and (r.child_by_field_name("descriptor") is None or r.child_by_field_name("descriptor").text == b"0")]
+        return bool(sources) and all(s in self.rules.harmless_devices for s in sources)
+
     def _cmd_line(self, code: str, depth: int) -> None:
         """Code cmd runs. A plain `program args` is judged as that program; a cmd command that
         changes files or the system asks; anything with cmd's own operators asks unread."""
@@ -683,6 +714,7 @@ class _Judge:
         lines = [line.strip() for line in code.splitlines() if line.strip()]
         if not lines:
             return
+        moved = False  # a `cd` in this code: relative paths after it point elsewhere
         for line in lines:
             words = [w[1:-1] if len(w) > 1 and w[0] == w[-1] == '"' else w
                      for w in re.findall(r'"[^"]*"|[^\s"]+', line)]
@@ -690,9 +722,29 @@ class _Judge:
             if _CMD_META.search(line) or first in ("call", "for", "if", "goto") or first.endswith((".bat", ".cmd")):
                 self._scan_code("cmd", code)  # operators, loops, a batch file: not read here
                 return
+            builtin = re.match(r"@?([A-Za-z]+)(?=[/,;=]|$)", words[0]) if words else None
+            if builtin and builtin.group(1).lower() in _CMD_CHANGES | _CMD_QUIET:
+                # cmd's own commands also split at `,;=` and take a switch glued on: `rd/s/q`, `rd,/s,C:\x`
+                first = builtin.group(1).lower()
+                words = [first]
+                for w in re.findall(r'"[^"]*"|[^\s,;="]+', line[builtin.end():]):
+                    if w.startswith('"'):
+                        words.append(w[1:-1])
+                    elif w.startswith("/"):  # `/s/q`: two switches
+                        words += ["/" + s for s in w.split("/") if s]
+                    else:
+                        words.append(w)
+            if first in ("cd", "chdir", "pushd") and len(words) > 1:
+                moved = True
+                continue
             if first in _CMD_CHANGES:
-                self.flag("ask", "code.inline_risky", "`cmd` code deletes files, runs other programs or rewrites data")
-                return
+                paths = [w for w in words[1:] if not w.startswith("/")]
+                if self._windows and not moved and paths and first in _CMD_AS_BASH:
+                    # `rd /s /q build`: judged as the same change made by bash (`rm -rf build`)
+                    self._judge(_CMD_AS_BASH[first][0], _CMD_AS_BASH[first][1:] + paths, depth + 1)
+                else:
+                    self.flag("ask", "code.inline_risky", "`cmd` code deletes files, runs other programs or rewrites data")
+                continue
             if first == "start":
                 rest = [w for w in words[1:] if not w.startswith("/")]
                 target = next((w for w in rest if w), None)  # `start "" x`: the first quoted word is a title
@@ -706,6 +758,9 @@ class _Judge:
                 for w in words[1:]:
                     if self._is_secret(w):
                         self._flag_secret("type", w)
+                continue
+            if moved:  # `cd \Users` then `rm -rf u`: its paths point where this guard does not follow
+                self.flag("ask", "code.inline_risky", "`cmd` code runs a program after moving to another folder")
                 continue
             self._judge(first, words[1:], depth + 1)
 
@@ -732,6 +787,7 @@ class _Judge:
         # With CDPATH set, `cd etc` may go to a folder named in it rather than one here. A line
         # nested in `bash -c` keeps what the line around it set.
         self.cdpaths = (self.cdpaths if depth else self._cdpaths_around()) + self._cdpaths_on(root)
+        moved: list[Node] = []  # the `&&` chains a cd has run in, so far
         for node in _walk(root):
             if node.type != "command":
                 continue
@@ -751,6 +807,15 @@ class _Judge:
                     elif a is None or a == "-" or not a.startswith("-"):
                         operands.append(a)
                     i += 1
+                # `cd sub && make && cd -`: after a cd that ran in the same `&&` chain, the folder
+                # before is one already counted here. Elsewhere (`cd /nope; cd -`) it is not known.
+                back = operands[-1:] in (["-"], ["~-"]) and any(
+                    scope.start_byte <= node.start_byte < scope.end_byte for scope in moved)
+                holds, scope = _straight_line(node)
+                if holds and scope is not None:
+                    moved.append(scope)
+                if back:
+                    continue
                 if not operands:
                     self.workdirs.append(self.home)  # `cd`, `cd -P`, `cd --`: home
                     continue
@@ -1044,7 +1109,7 @@ class _Judge:
             self._fetch_command(node, name, args)
         except Exception:  # noqa: BLE001 - it only adds an ask; the judgement below does not wait on it
             pass
-        if not fed and self._stdin_from_file(node):
+        if not fed and self._stdin_from_file(node) and not self._stdin_is_device(node):
             first, rest = self._final(name, args)
             r = self.rules
             if first in r.db_clients and not any(a in r.db_code_flags or a in r.db_file_flags for a in rest):
@@ -1107,6 +1172,9 @@ class _Judge:
             if rest:
                 self._judge(rest[0], rest[1:], depth, stdin_fed=stdin_fed, stdin_text=stdin_text)
             return
+
+        if name in ("start", "cmd"):  # `start .env`, `cmd //c find /v "" .env`: a secret named there is read
+            self._secret_args(name, args)
 
         if name == "start":  # Git Bash's `start` (cmd's start): opens a page or a file, or runs a program
             i = 0  # start's own switches (`/b`, `/wait`), up to the program: its words stay as they are
@@ -2982,10 +3050,13 @@ def _powershell_option(arg: str) -> Optional[str]:
     return "switch"
 
 
-def _declared_names(node: Node) -> Optional[set]:
+def _declared_names(node: Node) -> Optional[dict]:
     """Names a declaration (`export`, `declare`, `local` …) sets through a word the grammar
-    reads as no assignment: `"X=/"`, `X\\=/`, `X''=/`, `{X,Y}=/`. None when a name is known
-    only at run time (`export $A`, `export "${P}_X=1"`), or `-n` makes a name a reference."""
+    reads as no assignment: `"X=/"`, `X\\=/`, `X''=/`, `{X,Y}=/`, each with the words that
+    write it (their value, after the first `=`, is the name's new value), or None for
+    `X+=…` and `X[0]=…`, whose value is not that. A word with no `=` (`readonly "K"`)
+    changes no value and is left out. None when a name is known only at run time
+    (`export $A`, `export "${P}_X=1"`), or `-n` makes a name a reference."""
     keyword = node.children[0].text.decode() if node.children else ""
     groups: list[list[Node]] = []
     for child in node.named_children:  # words written with no space between are one word
@@ -2993,7 +3064,7 @@ def _declared_names(node: Node) -> Optional[set]:
             groups[-1].append(child)
         else:
             groups.append([child])
-    names: set = set()
+    names: dict = {}
     for group in groups:
         if len(group) == 1 and group[0].type in ("variable_assignment", "variable_name"):
             continue  # read as an assignment, or a name with no value
@@ -3007,13 +3078,15 @@ def _declared_names(node: Node) -> Optional[set]:
         if re.search(r"[$`]", head):
             return None
         head = re.sub(r"[\"'\\]", "", head)
-        if not eq and keyword == "export":
-            continue  # `export "X"`: no value changes
+        if not eq:
+            if re.fullmatch(r"[A-Za-z_]\w*", head):
+                continue  # `export "X"`, `readonly "K"`: no value changes
+            return None
         for name in (_braces(head) if "{" in head else [head]):
-            m = re.fullmatch(r"([A-Za-z_]\w*)(\[.*\])?\+?", name)
+            m = None if name is None else re.fullmatch(r"([A-Za-z_]\w*)(\[.*\])?(\+?)", name)
             if m is None:
-                return None
-            names.add(m.group(1))
+                return None  # too many brace words, or no name
+            names[m.group(1)] = None if (m.group(2) or m.group(3) or m.group(1) in names) else group
     return names
 
 
@@ -3034,6 +3107,9 @@ _CMD_CHANGES = frozenset({
     "diskpart", "vssadmin", "wmic", "setx", "assoc", "ftype", "date", "time", "label", "md", "mkdir", "replace",
     "compact", "fsutil", "net", "netsh", "powercfg", "wevtutil", "runas", "subst",
 })
+# Those judged on Windows as bash's same change, with the paths written after them.
+_CMD_AS_BASH = {"rd": ["rm", "-rf"], "rmdir": ["rm", "-rf"], "del": ["rm", "-rf"], "erase": ["rm", "-rf"],
+                "md": ["mkdir", "-p"], "mkdir": ["mkdir", "-p"]}
 # cmd's own commands that only show something, or change only this cmd.
 _CMD_QUIET = frozenset({"ver", "dir", "echo", "echo.", "cd", "chdir", "cls", "title", "vol", "where", "whoami",
                         "hostname", "set", "rem", "pause", "exit", "pushd", "popd", "path", "prompt", "color"})
