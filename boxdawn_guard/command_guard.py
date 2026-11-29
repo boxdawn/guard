@@ -481,7 +481,6 @@ class _Judge:
         poisoned: set[str] = set()
         unseen = False  # a declaration set a name known only at run time
         named_by_variable: list[Node] = []  # `$S/python.exe`: read once the values are known (below)
-        exported: list[tuple[Node, dict]] = []  # `export "X=/"`: the names each sets, with its words
         for node in _walk(root):
             kind = node.type
             if kind == "variable_assignment":
@@ -519,11 +518,13 @@ class _Judge:
                 if "IFS" in names:  # `export "IFS= "`: words are split differently from here on
                     self.flag("ask", "eval.runtime", "`export` changes how words are split (`IFS`)")
                     return {}
-                if node.children[0].type == "export":  # `export "K=$K"`: set here, read in order (below)
-                    poisoned.update(n for n, words in names.items() if words is None)
-                    exported.append((node, {n: w for n, w in names.items() if w is not None}))
-                else:  # `declare "X=/"`, `local …`: may not hold for the rest of the line
-                    poisoned.update(names)
+                later = root.text[node.end_byte - root.start_byte:]
+                if node.children[0].type == "export" and any(
+                        re.search(rb"\$\{?" + n.encode() + rb"\b", later) for n in names):
+                    # `export "K=$K"; curl -T $K`: the value is not read here (brace expansion, word
+                    # splitting and order make it easy to get wrong), and the line uses it
+                    self.flag("ask", "eval.runtime", "`export` sets a value written in a form this guard does not read")
+                poisoned.update(names)  # `declare "X=/"`, `local …`: may not hold for the rest of the line
             elif kind == "command":
                 name_node = node.child_by_field_name("name")
                 word = _value(name_node.named_children[0]) if name_node is not None and name_node.named_children else ""
@@ -558,28 +559,7 @@ class _Judge:
         env: dict = {"HOME": [(-1, self.home, None)]}
         for name, value in self.known_env.items():
             env[name] = [(-1, value, None)]
-        declared = {decl.start_byte: names for decl, names in exported}
         for node in _walk(root):
-            if node.type == "declaration_command" and node.start_byte in declared:
-                holds, scope = _straight_line(node)
-                span = None if scope is None else (scope.start_byte, scope.end_byte)
-                found = []  # every word is expanded before `export` sets any of them
-                for name, words in declared[node.start_byte].items():
-                    if name in poisoned:
-                        continue
-                    if not holds:
-                        poisoned.add(name)
-                        continue
-                    if len(words) != 1 or words[0].type not in ("string", "raw_string"):
-                        # `export X\=$B`, `export "A"={x,/}`: split and brace-expanded as bash does; not read here
-                        self.flag("ask", "eval.runtime", "`export` sets a value written in a form this guard does not read")
-                        poisoned.add(name)
-                        continue
-                    value = _value(words[0], env)  # `"K=$K"`, `'X=/'`: one quoted word, taken as it is
-                    found.append((name, words[0].start_byte, None if value is None else value.partition("=")[2]))
-                for name, at, value in found:
-                    env.setdefault(name, []).append((at, value, span))
-                continue
             if node.type != "variable_assignment":
                 continue
             holds, scope = _straight_line(node)
@@ -592,8 +572,6 @@ class _Judge:
             value = "" if value_node is None else _value(value_node, env)
             span = None if scope is None else (scope.start_byte, scope.end_byte)
             env.setdefault(name, []).append((node.start_byte, value, span))
-        for entries in env.values():  # `export A=x "A=y"`: the later word wins, though read first above
-            entries.sort(key=lambda e: e[0])
         if "IFS" in poisoned:
             return {}  # `for IFS in /`, `printf -v IFS /`: words split differently, as for `IFS=`
         for name in poisoned:
@@ -746,14 +724,8 @@ class _Judge:
                     else:
                         words.append(w.replace('"', ""))
             if first in _CMD_CHANGES:
-                paths = [w for w in words[1:] if not w.startswith("/")]
-                if (self._windows and not moved and paths and first in _CMD_AS_BASH
-                        and all(_cmd_plain_path(p) for p in paths)):
-                    # `rd /s /q build`: judged as the same change made by bash (`rm -rf build`)
-                    self._judge(_CMD_AS_BASH[first][0], _CMD_AS_BASH[first][1:] + paths, depth + 1)
-                else:
-                    self.flag("ask", "code.inline_risky", "`cmd` code deletes files, runs other programs or rewrites data")
-                continue
+                self.flag("ask", "code.inline_risky", "`cmd` code deletes files, runs other programs or rewrites data")
+                continue  # the lines after it are read too
             if first == "start":
                 rest = [w for w in words[1:] if not w.startswith("/")]
                 target = next((w for w in rest if w), None)  # `start "" x`: the first quoted word is a title
@@ -3063,13 +3035,12 @@ def _powershell_option(arg: str) -> Optional[str]:
     return "switch"
 
 
-def _declared_names(node: Node) -> Optional[dict]:
+def _declared_names(node: Node) -> Optional[set]:
     """Names a declaration (`export`, `declare`, `local` …) sets through a word the grammar
-    reads as no assignment: `"X=/"`, `X\\=/`, `X''=/`, `{X,Y}=/`, each with the words that
-    write it (their value, after the first `=`, is the name's new value), or None for
-    `X+=…` and `X[0]=…`, whose value is not that. A word with no `=` (`readonly "K"`)
-    changes no value and is left out. None when a name is known only at run time
-    (`export $A`, `export "${P}_X=1"`), or `-n` makes a name a reference."""
+    reads as no assignment: `"X=/"`, `X\\=/`, `X''=/`, `{X,Y}=/`. A word with no `=`
+    (`readonly "K"`) changes no value and is left out. None when a name is known only at
+    run time (`export $A`, `export "${P}_X=1"`, too many brace words), or `-n` makes a name
+    a reference."""
     keyword = node.children[0].text.decode() if node.children else ""
     groups: list[list[Node]] = []
     for child in node.named_children:  # words written with no space between are one word
@@ -3077,7 +3048,7 @@ def _declared_names(node: Node) -> Optional[dict]:
             groups[-1].append(child)
         else:
             groups.append([child])
-    names: dict = {}
+    names: set = set()
     for group in groups:
         if len(group) == 1 and group[0].type in ("variable_assignment", "variable_name"):
             continue  # read as an assignment, or a name with no value
@@ -3096,10 +3067,10 @@ def _declared_names(node: Node) -> Optional[dict]:
                 continue  # `export "X"`, `readonly "K"`: no value changes
             return None
         for name in (_braces(head) if "{" in head else [head]):
-            m = None if name is None else re.fullmatch(r"([A-Za-z_]\w*)(\[.*\])?(\+?)", name)
+            m = None if name is None else re.fullmatch(r"([A-Za-z_]\w*)(\[.*\])?\+?", name)
             if m is None:
                 return None  # too many brace words, or no name
-            names[m.group(1)] = None if (m.group(2) or m.group(3) or m.group(1) in names) else group
+            names.add(m.group(1))
     return names
 
 
@@ -3120,18 +3091,6 @@ _CMD_CHANGES = frozenset({
     "diskpart", "vssadmin", "wmic", "setx", "assoc", "ftype", "date", "time", "label", "md", "mkdir", "replace",
     "compact", "fsutil", "net", "netsh", "powercfg", "wevtutil", "runas", "subst",
 })
-# Those judged on Windows as bash's same change, with the paths written after them.
-_CMD_AS_BASH = {"rd": ["rm", "-rf"], "rmdir": ["rm", "-rf"], "del": ["rm", "-rf"], "erase": ["rm", "-rf"],
-                "md": ["mkdir", "-p"], "mkdir": ["mkdir", "-p"]}
-def _cmd_plain_path(path: str) -> bool:
-    """A path cmd and bash read alike: `C:\\x`, `\\x`, `\\\\srv\\x`, `sub\\x`, `..\\x`. Not one bash reads
-    otherwise: drive-relative `C:..` / `D:data`, `-x` (an option to rm), a name ending in a space or dot
-    (`.. `, `x.`: Windows drops those)."""
-    if not path or path.startswith("-") or re.match(r"^[A-Za-z]:(?![\\/])", path):
-        return False
-    return all(c in ("", ".", "..") or not c.endswith((" ", ".")) for c in re.split(r"[\\/]", path))
-
-
 # cmd's own commands that only show something, or change only this cmd.
 _CMD_QUIET = frozenset({"ver", "dir", "echo", "echo.", "cd", "chdir", "cls", "title", "vol", "where", "whoami",
                         "hostname", "set", "rem", "pause", "exit", "pushd", "popd", "path", "prompt", "color"})
