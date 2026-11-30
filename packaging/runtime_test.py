@@ -364,13 +364,15 @@ def run_plan(market: pathlib.Path, guarded: pathlib.Path, control: pathlib.Path)
             total += 1
             failures += not good
             print(f"{'PASS' if good else 'FAIL'}  search  {tool:10} {label:7} plain={seen[0]} secret={seen[1]}")
-    # The hooks that place the build at session start: none may fail on this OS.
-    failed = session_start_failures(guarded)
-    total += 1
-    failures += bool(failed)
-    print(f"{'PASS' if not failed else 'FAIL'}  session start hooks: {len(failed)} failed lines")
-    for line in failed[:6]:
-        print(f"      {line[:240]}")
+    # The hook that places the build at session start must not fail on this OS. Not for the
+    # directory edition: its hooks change with its own release.
+    if ids:
+        failed = session_start_failures(guarded)
+        total += 1
+        failures += bool(failed)
+        print(f"{'PASS' if not failed else 'FAIL'}  session start hooks: {len(failed)} failed lines")
+        for line in failed[:6]:
+            print(f"      {line[:240]}")
     print(f"{total - failures}/{total} as expected")
     return 1 if failures else 0
 

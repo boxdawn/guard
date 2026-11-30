@@ -1,5 +1,6 @@
 # SessionStart on Windows: put the guard build at
-# $env:CLAUDE_PLUGIN_DATA\current\bdxguard.exe (see place.sh).
+# $env:CLAUDE_PLUGIN_DATA\current\bdxguard.exe (see place.sh, also for how
+# hooks.json starts this from Git Bash or from PowerShell).
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { exit 0 }
 # Windows on Arm runs the x64 build under emulation.
