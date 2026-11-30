@@ -2664,16 +2664,36 @@ def _literal_loop(node: Node) -> Optional[tuple[str, list[str]]]:
     return name, values
 
 
+def _redirects_of(node: Node) -> list[Node]:
+    """The redirects bash gives to this command: its own, and the ones the grammar hangs on
+    the statement, chain or pipeline the command ends (`a && b 2>/dev/null`, `a | b > f`)."""
+    redirects = list(node.children_by_field_name("redirect"))
+    # `.parent` walks down from the root each time: ask it once per level.
+    up, parent = node, node.parent
+    while parent is not None and parent.type in ("list", "pipeline"):
+        last = parent.named_child(parent.named_child_count - 1)
+        if last is None or last.id != up.id:
+            break
+        up, parent = parent, parent.parent
+    if parent is not None and parent.type == "redirected_statement":
+        redirects += parent.children_by_field_name("redirect")
+    return redirects
+
+
 def _arguments(node: Node) -> list[Node]:
     """A command's arguments. The grammar reads the `0` of `0<`, `0<<<`, `0<&` as an argument
     (`3<` and `2>` it reads as descriptors); a `0` that touches the redirect after it is
-    that redirect's descriptor, stdin, and is left out."""
+    that redirect's descriptor, stdin, and is left out. A word after a redirect's target is
+    an argument too (`rm -rf b 2>/dev/null ~` removes `~`): the grammar files it as one more
+    destination of that redirect."""
     args = node.children_by_field_name("argument")
-    redirects = list(node.children_by_field_name("redirect"))
-    if node.parent is not None and node.parent.type == "redirected_statement":
-        redirects += node.parent.children_by_field_name("redirect")
+    redirects = _redirects_of(node)
     starts = {r.start_byte for r in redirects}
-    return [a for a in args if not (a.type == "number" and a.text == b"0" and a.end_byte in starts)]
+    args = [a for a in args if not (a.type == "number" and a.text == b"0" and a.end_byte in starts)]
+    for r in redirects:
+        if r.type == "file_redirect":
+            args += r.children_by_field_name("destination")[1:]
+    return sorted(args, key=lambda a: a.start_byte)
 
 
 _RSYNC_VALUES = frozenset({"-e", "--rsh", "--exclude", "--include", "--filter", "-f", "--files-from",
