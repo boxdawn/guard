@@ -21,6 +21,7 @@ error or unreadable name is "ask", not a guess.
 """
 from __future__ import annotations
 
+import fnmatch
 import os
 import posixpath
 import re
@@ -167,6 +168,7 @@ RULE_IDS = frozenset({
     "device.app_data", "device.wipe", "device.flash", "wsl.unregister",
     "db.reset", "git.discard_changes", "git.stash_drop", "git.stash", "git.alias", "git.config_command", "rm.history", "iac.auto_approve",
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused",
+    "claude.plugin_off", "claude.settings",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -913,6 +915,7 @@ class _Judge:
             return "unknown"
         if self._windows:
             target = target.replace("\\", "/")
+        named = target
         keep_last = removes_link and not re.search(r"[*?\[]", target) and not target.endswith("/")
         if target.startswith("~") and not (target == "~" or target.startswith("~/")):
             return "outside"  # ~user
@@ -950,6 +953,11 @@ class _Judge:
                     self.flag("ask", "link.same_command", f"`{target}` goes through a link this command makes", "unknown")
             if order[where] > order[worst]:
                 worst = where
+        # Every caller here writes, removes or moves what it names (a secret file's place aside).
+        if _claude_settings(named) and not any(f.rule == "claude.settings" for f in self.findings):
+            self.flag("ask", "claude.settings",
+                      f"`{named}` is a Claude Code settings file: a change there can turn hooks, plugins and this guard off",
+                      worst)
         return worst
 
     def _relation(self, path: str, on_disk: bool = False) -> str:
@@ -2420,6 +2428,26 @@ class _Judge:
                 or w.upper() in ("-XDELETE", "--METHOD=DELETE") for i, w in enumerate(words)):
             self.flag("ask", "gh.delete", "`gh api` sends a DELETE")
 
+    def _claude(self, name: str, args: list[Value], depth: int) -> None:
+        """Claude Code's own CLI. A plugin turned off stays off in the sessions after
+        this one, and this guard is a plugin. Help, listings and installs change nothing here."""
+        words = [a for a in args if a is not None]
+        if any(w in ("-h", "--help") for w in words):
+            return
+        plain = [w.lower() for w in words if not w.startswith("-")]
+        at = next((i for i, w in enumerate(plain) if w in ("plugin", "plugins")), None)
+        if at is None:
+            return
+        op = plain[at + 1:at + 3]
+        if op[:1] in (["disable"], ["uninstall"], ["remove"]):
+            what = f"plugin {op[0]}"
+        elif op[:1] == ["marketplace"] and op[1:2] in (["remove"], ["rm"]):
+            what = f"plugin marketplace {op[1]}"
+        else:
+            return
+        self.flag("ask", "claude.plugin_off",
+                  f"`claude {what}` turns a Claude Code plugin off in the sessions after this one; this guard is one")
+
     def _firebase(self, name: str, args: list[Value], depth: int) -> None:
         op = next((a for a in args if a is not None and not a.startswith("-")), "")
         if re.fullmatch(r"(hosting:disable|firestore:delete|database:remove|functions:delete|"
@@ -2507,8 +2535,21 @@ _HANDLERS = {
     "wsl": _Judge._wsl, "docker-compose": _Judge._infra,
     "podman": _Judge._infra, "podman-compose": _Judge._infra,
     "robocopy": _Judge._mirror, "lftp": _Judge._mirror, "gh": _Judge._gh, "firebase": _Judge._firebase,
-    "ssh": _Judge._ssh, "sshpass": _Judge._sshpass,
+    "ssh": _Judge._ssh, "sshpass": _Judge._sshpass, "claude": _Judge._claude,
 }
+
+_CLAUDE_SETTINGS = ("settings.json", "settings.local.json")
+
+
+def _claude_settings(path: str) -> bool:
+    """A Claude Code settings file (`.claude/settings.json`, `settings.local.json`), a glob
+    that may name one, or the `.claude` folder itself: what turns hooks and plugins, this
+    guard among them, on and off. Compared without letter case."""
+    parts = [p for p in path.lower().split("/") if p not in ("", ".")]
+    if parts and parts[-1] == ".claude":
+        return True
+    return len(parts) >= 2 and parts[-2] == ".claude" and any(
+        fnmatch.fnmatchcase(n, parts[-1]) for n in _CLAUDE_SETTINGS)
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
