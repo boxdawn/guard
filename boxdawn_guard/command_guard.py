@@ -3355,14 +3355,18 @@ def _unwrap(name: str, args: list[Value]) -> list[Value]:
 
 # Tools that wipe a database by design. Matched on the words of the line when
 # it starts with one of these names (directly, or through npx / pnpm / sail …),
-# so `git commit -m "prisma migrate reset"` is not a match.
+# so `git commit -m "prisma migrate reset"` is not a match. `prisma@6` is prisma
+# pinned to a version. Up to Prisma 6, `migrate diff` resets the database given as
+# `--shadow-database-url` before it applies the migrations there (Prisma 7 dropped
+# the flag and takes that address from its config file, which is not read here).
 _DB_RESET_NAMES = frozenset({
     "npx", "pnpx", "bunx", "pnpm", "yarn", "npm", "bun", "prisma", "drizzle-kit", "php", "artisan", "sail",
     "supabase", "alembic", "python", "python3", "rails", "rake", "console", "symfony", "knex", "sequelize",
     "typeorm", "dropdb",
 })
 _DB_RESETS = (
-    r"\bprisma\s+migrate\s+reset\b", r"\bprisma\s+db\s+push\b.*--(force-reset|accept-data-loss)\b",
+    r"\bprisma(@\S*)?\s+migrate\s+reset\b", r"\bprisma(@\S*)?\s+db\s+push\b.*--(force-reset|accept-data-loss)\b",
+    r"\bprisma(@\S*)?\s+migrate\s+diff\b.*--shadow-database-url\b",
     r"\bdrizzle-kit\s+(push\b.*--force\b|drop\b)",
     r"\bartisan\s+(migrate:(fresh|reset|refresh)|db:wipe)\b",
     r"\bsupabase\s+db\s+reset\b",
