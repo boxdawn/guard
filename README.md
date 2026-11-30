@@ -41,6 +41,8 @@ The same rules judge the commands Copilot runs with its `powershell` and `bash` 
 
 When the guard fails, Copilot refuses the command. When a hook runs past Copilot's time limit, Copilot lets the command through, so the guard refuses on its own after 10 seconds. Tested with Copilot CLI 1.0.106 on Windows; the macOS and Linux builds are the same as the Claude Code plugin's but have not been run under Copilot.
 
+Using the guard? Tell us in one line: [github.com/boxdawn/guard/discussions/141](https://github.com/boxdawn/guard/discussions/141).
+
 ## Bring back files
 
 In Claude Code, before each Bash or PowerShell command, the guard saves a copy of the files in your project folder, `.env` and other ignored files too, on your machine. When a command deletes or breaks files there, type:
