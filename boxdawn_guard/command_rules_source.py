@@ -14,13 +14,15 @@ _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "ash", "busybox
 # Inline code is read as text, so these are keyword scans with the weakness
 # GuardFall describes. Per language: a backtick means "run" in ruby, not in
 # python (found on real transcripts, 2026-10-29). What a scan reads as clean
-# gets no decision.
+# gets no decision. The built-ins exec/eval/compile are bare calls: a method of
+# the same name (`re.compile(`, `torch.compile(`, `model.eval()`) is not one, and
+# reaching them by name (`builtins.exec(`, `__builtins__`) is its own rule.
 _PYTHON = (
     r"\bshutil\.(rmtree|move)\b", r"\bos\.(remove|unlink|rmdir|removedirs|truncate|kill)\b",
     r"\bos\.(system|popen|exec\w*|spawn\w*|startfile)\b", r"\bsubprocess\b",
     r"\.(unlink|rmdir)\s*\(", r"\bsend2trash\b", r"\b__import__\b",
-    r"\b(exec|eval|compile)\s*\(", r"\bimportlib\.import_module\b", r"\bctypes\b",
-    r"\bimport\s+pty\b",
+    r"(?<![\w.])(exec|eval|compile)\s*\(", r"\b(__builtins__|builtins)\b",
+    r"\bimportlib\.import_module\b", r"\bctypes\b", r"\bimport\s+pty\b",
 )
 _NODE = (
     r"\bchild_process\b", r"\b(rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync)\s*\(",

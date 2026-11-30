@@ -133,6 +133,11 @@ ASK += [
     "python - <<EOF\nprint($(whoami))\nEOF",
     "node -e \"require('fs').rmSync('/', {recursive: true})\"",
     "python -c \"exec(__import__('base64').b64decode('cHJpbnQoMSk='))\"",
+    # the built-ins themselves, bare or reached by name
+    "python -c \"eval(input())\"", "python -c \"exec (open('x.py').read())\"",
+    "python -c \"c = compile('1', 'x', 'exec')\"",
+    "python -c \"import builtins; builtins.exec('import os')\"", "python -c \"__builtins__.eval('1')\"",
+    "python -c \"getattr(__builtins__, 'exec')('import os')\"",
     "powershell -Command \"Remove-Item -Recurse C:\\\\\"",
     "python -c \"print('`cost 23/28` fixed')\"",   # bash runs the backticks
 ]
@@ -157,6 +162,9 @@ NONE = [
     # backtick (unescaped, bash itself would run it — that case asks above)
     "python -c \"print('\\`cost 23/28\\` fixed')\"",
     "python -c \"from importlib.metadata import version; print(version('x'))\"",
+    # a method named like a built-in is not the built-in
+    "python -c \"import re; print(re.compile('a').match('a'))\"",
+    "python - <<'EOF'\nimport torch\nm = torch.nn.Linear(1, 1)\nm.eval()\nf = torch.compile(m)\nEOF",
     # && chains: a use later in the same chain runs only if the assignment did
     'cd /work/proj && SP=/work/proj/out && rm -rf "$SP/x"',
     'SP=/work/proj/out && echo hi > "$SP/log"',
