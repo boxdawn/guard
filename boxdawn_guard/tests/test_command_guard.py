@@ -138,7 +138,7 @@ ASK += [
     "python -c \"c = compile('1', 'x', 'exec')\"",
     "python -c \"import builtins; builtins.exec('import os')\"", "python -c \"__builtins__.eval('1')\"",
     "python -c \"getattr(__builtins__, 'exec')('import os')\"",
-    "powershell -Command \"Remove-Item -Recurse C:\\\\\"",
+    # `powershell -Command …` asks here only without the PowerShell reader: test_bypass_forms.py
     "python -c \"print('`cost 23/28` fixed')\"",   # bash runs the backticks
 ]
 

@@ -72,7 +72,11 @@ CASES = [
     (r"""powershell -NoProfile -Command "Remove-Item C:\x -Recurse -Force" """, "deny", ["rm.outside"]),
     # Remove-Item C:\x -Recurse -Force, as UTF-16LE base64
     ("pwsh -enc UgBlAG0AbwB2AGUALQBJAHQAZQBtACAAQwA6AFwAeAAgAC0AUgBlAGMAdQByAHMAZQAgAC0ARgBvAHIAYwBlAA==",
-     "deny", ["rm.outside"]),
+     "deny", ["code.encoded", "rm.outside"]),
+    # Get-Date, as UTF-16LE base64: code kept from whoever approves it asks whatever it holds
+    ("pwsh -ec RwBlAHQALQBEAGEAdABlAA==", "ask", ["code.encoded"]),
+    # PowerShell takes an en dash as an option's dash
+    ("pwsh \u2013Command 'Remove-Item C:\\x -Recurse -Force'", "deny", ["rm.outside"]),
     (r"pwsh -c 'Get-Date'", None, []),
     (r"pwsh -File .\build.ps1", None, []),
     (r"cmd /c rd /s /q C:\x", "ask", ["code.inline_unknown_language"]),

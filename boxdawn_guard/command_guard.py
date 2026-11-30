@@ -21,6 +21,7 @@ error or unreadable name is "ask", not a guess.
 """
 from __future__ import annotations
 
+import base64
 import fnmatch
 import os
 import posixpath
@@ -168,7 +169,7 @@ RULE_IDS = frozenset({
     "device.app_data", "device.wipe", "device.flash", "wsl.unregister",
     "db.reset", "git.discard_changes", "git.stash_drop", "git.stash", "git.alias", "git.config_command", "rm.history", "iac.auto_approve",
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused",
-    "claude.plugin_off", "claude.settings",
+    "claude.plugin_off", "claude.settings", "code.encoded", "disk.erase",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -747,6 +748,27 @@ class _Judge:
                 continue
             self._judge(first, words[1:], depth + 1)
 
+    def _powershell_words(self, name: str, args: list[Value], depth: int, fed: bool, text: Value) -> bool:
+        """`pwsh …`, `powershell …` on this line, judged by the PowerShell reader the way the
+        program takes its words (`-Command` and its short forms, `/c`, a first word that is
+        no option for Windows PowerShell, `-EncodedCommand` decoded), when this machine has
+        that reader. False when it has none: the code is then only looked through."""
+        from boxdawn_guard import powershell_guard  # it imports this module
+        parse = self.ps_parse
+        if parse is None:
+            helper = powershell_guard._helper()
+            if helper is None or not helper.is_file():
+                return False
+            parse = powershell_guard.parse
+        known = {k.lower(): v for k, v in self.known_env.items()}
+        outer = self.ps_parse
+        self.ps_parse = parse
+        try:
+            powershell_guard._PowerShell(self, parse, known, self.home)._powershell_exe(args, fed, text, depth, name)
+        finally:
+            self.ps_parse = outer
+        return True
+
     def _scan_code(self, name: str, code: str) -> None:
         for text in secret_files.literals_in_code(code):
             if self._is_secret(text):
@@ -1026,7 +1048,8 @@ class _Judge:
     def _final(self, name: Value, args: list[Value]) -> tuple[Value, list[Value]]:
         """The command behind `sudo`, `env`, `timeout` and the like."""
         r = self.rules
-        while name is not None and (name in r.wrappers or name in r.privilege or name in _MULTICALL):
+        while name is not None and (name in r.wrappers or name in r.privilege or name in _MULTICALL
+                                    or name in _MORE_WRAPPERS):
             rest = _multicall_rest(name, args) if name in _MULTICALL else _unwrap(name, args)
             if not rest:
                 break
@@ -1214,7 +1237,17 @@ class _Judge:
                 self._judge(rest[0], rest[1:], depth, stdin_fed=stdin_fed, stdin_text=stdin_text)
             return
 
-        if name in r.wrappers:
+        if name in r.wrappers or name in _MORE_WRAPPERS:
+            if name == "parallel":
+                self.stdin_now = (None, None)  # what it runs reads /dev/null
+                for quoted, words in _parallel_runs(args):
+                    if words[0] is None:
+                        self.flag("ask", "code.runtime", "`parallel` runs code known only at run time")
+                    elif quoted or None in words:
+                        self._judge(words[0], words[1:], depth)
+                    else:
+                        self.run(" ".join(words), depth + 1)  # without -q parallel hands its line to a shell
+                return
             rest = _unwrap(name, args)
             if name == "env":
                 self._env(args, rest, depth, stdin_fed, stdin_text)
@@ -1247,6 +1280,12 @@ class _Judge:
                 self.flag("ask", "db.reset", f"`{name}` resets or drops a database")
 
         if name in r.code_flags:
+            if name in ("pwsh", "powershell"):
+                if self._powershell_words(name, args, depth, stdin_fed, stdin_text):
+                    return
+                ps = _powershell_code(name, args)
+                if ps is not None and ps[2]:
+                    self.flag("ask", "code.encoded", f"`{name}` runs code written in Base64")
             found = _code_on_line(name, args, r)
             if found is not None:
                 code = found[1]
@@ -1275,6 +1314,9 @@ class _Judge:
 
         if name in r.always_deny or name.startswith(r.always_deny_prefixes):
             self.flag("deny", "destroy.by_design", f"`{name}` destroys data by design")
+            return
+        if name.startswith("newfs"):  # macOS `newfs_apfs`, `newfs_msdos` …
+            self.flag("ask", "disk.erase", f"`{name}` makes a new file system on a disk, erasing what it held")
             return
 
         handler = _HANDLERS.get(name)
@@ -1426,7 +1468,8 @@ class _Judge:
         raws: Optional[list] = self._arg_raws(node)
         rest = args
         r = self.rules
-        while name is not None and (name in r.wrappers or name in r.privilege or name in _MULTICALL):
+        while name is not None and (name in r.wrappers or name in r.privilege or name in _MULTICALL
+                                    or name in _MORE_WRAPPERS):
             if name == "su":  # as `_judge` goes through them
                 return  # `su -c` text is judged as its own line
             if name in _MULTICALL:
@@ -2448,6 +2491,15 @@ class _Judge:
         self.flag("ask", "claude.plugin_off",
                   f"`claude {what}` turns a Claude Code plugin off in the sessions after this one; this guard is one")
 
+    def _diskutil(self, name: str, args: list[Value], depth: int) -> None:
+        """macOS `diskutil`: a verb that erases or repartitions a disk or volume asks."""
+        words = [a for a in args if a is not None and not a.startswith("-")]
+        verb = words[0] if words else ""
+        if verb.lower() in ("apfs", "cs", "appleraid") and len(words) > 1:
+            verb = f"{verb} {words[1]}"
+        if verb.lower() in _DISKUTIL_ERASE:
+            self.flag("ask", "disk.erase", f"`diskutil {verb}` erases a disk or volume")
+
     def _firebase(self, name: str, args: list[Value], depth: int) -> None:
         op = next((a for a in args if a is not None and not a.startswith("-")), "")
         if re.fullmatch(r"(hosting:disable|firestore:delete|database:remove|functions:delete|"
@@ -2508,6 +2560,15 @@ class _Judge:
 
 
 _MULTICALL = frozenset({"busybox", "toybox", "winpty"})  # `busybox rm …` runs its rm; `winpty rm …` runs rm
+# Run the rest of the line too, judged here in the code rather than in the fixed rules' wrappers.
+_MORE_WRAPPERS = frozenset({"unshare", "parallel"})
+# macOS `diskutil` verbs that erase or repartition (lower case; `apfs …` by its second word).
+_DISKUTIL_ERASE = frozenset({
+    "erasedisk", "erasevolume", "reformat", "zerodisk", "randomdisk", "secureerase", "eraseoptical",
+    "partitiondisk", "splitpartition", "mergepartitions",
+    "apfs deletecontainer", "apfs deletevolume", "apfs erasevolume", "apfs deletevolumegroup",
+    "cs delete", "cs deletevolume", "appleraid delete",
+})
 
 
 def _multicall_rest(name: str, args: list[Value]) -> list[Value]:
@@ -2535,7 +2596,7 @@ _HANDLERS = {
     "wsl": _Judge._wsl, "docker-compose": _Judge._infra,
     "podman": _Judge._infra, "podman-compose": _Judge._infra,
     "robocopy": _Judge._mirror, "lftp": _Judge._mirror, "gh": _Judge._gh, "firebase": _Judge._firebase,
-    "ssh": _Judge._ssh, "sshpass": _Judge._sshpass, "claude": _Judge._claude,
+    "ssh": _Judge._ssh, "sshpass": _Judge._sshpass, "claude": _Judge._claude, "diskutil": _Judge._diskutil,
 }
 
 _CLAUDE_SETTINGS = ("settings.json", "settings.local.json")
@@ -2965,6 +3026,8 @@ _POWERSHELL_VALUE_NAMES = (  # (name, fewest letters that still mean it)
     ("workingdirectory", 2), ("wd", 2), ("inputformat", 2), ("if", 2), ("outputformat", 1), ("of", 2),
     ("psconsolefile", 2), ("custompipename", 2), ("settingsfile", 2), ("encodedarguments", 8), ("ea", 2),
 )
+# PowerShell takes these as the dash of an option too (`–Command`, `—ec`).
+_PS_DASHES = "–—―"
 _INTERPRETER_NAMES = re.compile(r"^(python|pypy|ruby|perl|php|lua|node)[\d.]+$")  # python3.12, node18
 # Opening one of these runs nothing of its own.
 _DOCUMENT = re.compile(r"(?i)\.(png|jpe?g|gif|bmp|svg|webp|ico|tiff?|heic|pdf|html?|txt|md|csv|tsv|json|ya?ml|xml|log|"
@@ -3081,10 +3144,11 @@ def _fetch_outputs(name: str, args: list[Value]) -> list[tuple[Optional[int], Va
 
 
 def _powershell_option(arg: str) -> Optional[str]:
-    """What a powershell.exe option is: "file", "command", "value" (its next
-    word is its value) or "switch"; None when the word is no option. The
-    program takes `-` or `/` and any start of a name that is long enough."""
-    if arg[:1] not in "-/" or len(arg) < 2:
+    """What a powershell.exe option is: "file", "command", "encoded" (`-EncodedCommand`),
+    "value" (its next word is its value) or "switch"; None when the word is no option.
+    The program takes `-`, `/` or another dash (`–`) and any start of a name that is long
+    enough."""
+    if arg[:1] not in "-/" + _PS_DASHES or len(arg) < 2:
         return None
     given = arg[1:].lower()
     if any(len(given) >= least and full.startswith(given) for full, least in _POWERSHELL_VALUE_NAMES):
@@ -3093,7 +3157,51 @@ def _powershell_option(arg: str) -> Optional[str]:
         return "file"
     if "command".startswith(given):
         return "command"
+    if given in ("e", "ec") or ("encodedcommand".startswith(given) and given.startswith("en")):
+        return "encoded"
     return "switch"
+
+
+def _ps_decoded(value: Value) -> Value:
+    """What `-EncodedCommand` runs: its word is Base64 of UTF-16LE text. None when it is not."""
+    if value is None:
+        return None
+    try:
+        return base64.b64decode(value).decode("utf-16-le")  # as the PowerShell side reads it
+    except ValueError:
+        return None
+
+
+def _powershell_code(name: str, args: list[Value]) -> Optional[tuple[int, Value, bool]]:
+    """(index, code, encoded) when `pwsh` or `powershell` is given code on the line, read as
+    the program reads its words: `-Command` or any start of it, after `-`, `/` or another
+    dash (`/c`, `-C`, `–Command`), the rest of the words being the code; `-EncodedCommand`
+    (`-e`, `-ec`, `/enc`), its Base64 decoded; and for Windows PowerShell a first word that
+    is no option (pwsh takes that word as a script file, as both take a `.ps1`). The code is
+    None when part of it is known only at run time or cannot be decoded. None when the line
+    names a file or gives no code."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a is None:
+            i += 1
+            continue
+        kind = _powershell_option(a)
+        if kind == "command":
+            rest = args[i + 1:]
+            return i, None if not rest or any(r is None for r in rest) else " ".join(rest), False
+        if kind == "encoded":
+            return i, _ps_decoded(args[i + 1] if i + 1 < len(args) else None), True
+        if kind == "file":
+            return None
+        if kind is None:
+            if name != "powershell" or a.lower().endswith(".ps1"):
+                return None
+            rest = args[i:]
+            return i, None if any(r is None for r in rest) else " ".join(rest), False
+        following = args[i + 1] if i + 1 < len(args) else None
+        i += 2 if kind == "value" and not (following or "").startswith(("-", "/")) else 1
+    return None
 
 
 def _declared_names(node: Node) -> Optional[set]:
@@ -3222,7 +3330,7 @@ def _script_candidates(name: str, args: list[Value], rules: CommandRules,
             kind = _powershell_option(a)
             if kind == "file":
                 return found + [i + 1] if i + 1 < len(args) else found
-            if kind == "command":
+            if kind in ("command", "encoded"):
                 return []  # code, read elsewhere
             if kind is not None:
                 following = args[i + 1] if i + 1 < len(args) else None
@@ -3261,6 +3369,9 @@ def _code_on_line(name: str, args: list[Value], rules: CommandRules) -> Optional
     flags = rules.code_flags.get(name)
     if not flags:
         return None
+    if name in ("pwsh", "powershell"):
+        found = _powershell_code(name, args)
+        return None if found is None else (found[0], found[1])
     letters = [f[1] for f in flags if len(f) == 2 and f[0] == "-" and f[1].isalpha()]
     for i, a in enumerate(args):
         if a is None:
@@ -3303,6 +3414,58 @@ def _strip_options(args: list[Value], takes_value: set[str]) -> list[Value]:
     return args[i:]
 
 
+# GNU parallel options that take the next word as their value.
+_PARALLEL_VALUE = frozenset({
+    "-j", "--jobs", "-P", "--max-procs", "-S", "--sshlogin", "-a", "--arg-file", "-d", "--delimiter",
+    "-E", "-I", "--colsep", "-C", "-n", "--max-args", "-N", "-L", "--max-lines", "-s", "--max-chars",
+    "--tmpdir", "--joblog", "--results", "--res", "--timeout", "--delay", "--retries", "--memfree", "--load",
+    "--sshloginfile", "--slf", "--workdir", "--wd", "--basefile", "--bf", "--return", "--transferfile",
+    "--tf", "--env", "--tagstring", "--rpl", "--block", "--block-size", "--header", "--termseq", "--shebang",
+    "--ssh", "--limit", "--hostgroups",
+})
+_PARALLEL_SOURCES = (":::", ":::+", "::::", "::::+")
+_PARALLEL_HOLE = re.compile(r"\{\d*(?:\.|/|//|/\.|#|%)?\}")  # `{}`, `{1}`, `{.}`, `{/}` …
+_PARALLEL_RUNS_MOST = 16
+
+
+def _parallel_runs(args: list[Value]) -> list[tuple[bool, list[Value]]]:
+    """What GNU `parallel` runs: (quoted, words) for each value written on the line after
+    `:::` (the first 16, of the first source), the value in place of `{}`, `{1}`, `{.}` …,
+    or after the words when they hold none. Without `-q` parallel joins the words and has a
+    shell run them; with it each word stays one. Values read from a file (`::::`) or stdin
+    are known only at run time."""
+    i, quoted = 0, False
+    while i < len(args) and args[i] is not None and args[i].startswith("-") and args[i] not in _PARALLEL_SOURCES:
+        if args[i] in ("-q", "--quote"):
+            quoted = True
+        i += 2 if args[i] in _PARALLEL_VALUE else 1
+    words: list[Value] = []
+    values: list[Value] = []
+    source: Optional[str] = None
+    for a in args[i:]:
+        if a in _PARALLEL_SOURCES:
+            if source is not None:
+                break
+            source = a
+            continue
+        (values if source else words).append(a)
+    if not words:
+        return []
+    if source is None or source.startswith("::::") or not values:
+        values = [None]
+    holes = any(w is not None and _PARALLEL_HOLE.search(w) for w in words)
+    runs = []
+    for v in values[:_PARALLEL_RUNS_MOST]:
+        filled: list[Value] = []
+        for w in words:
+            if w is not None and _PARALLEL_HOLE.search(w):
+                filled.append(None if v is None else _PARALLEL_HOLE.sub(lambda _m, v=v: v, w))
+            else:
+                filled.append(w)
+        runs.append((quoted, filled if holes else filled + [v]))
+    return runs
+
+
 def _unwrap(name: str, args: list[Value]) -> list[Value]:
     """The command a wrapper runs, with the wrapper's own options removed."""
     if name == "env":
@@ -3329,6 +3492,13 @@ def _unwrap(name: str, args: list[Value]) -> list[Value]:
                                      "--description", "--slice", "--on-calendar", "--on-active"})
     if name == "chroot":
         return _strip_options(args, set())[1:]  # the new root
+    if name == "unshare":
+        return _strip_options(args, {"--propagation", "-S", "--setuid", "-G", "--setgid", "-R", "--root",
+                                     "-w", "--wd", "--map-user", "--map-group", "--map-users", "--map-groups",
+                                     "--setgroups", "--monotonic", "--boottime"})
+    if name == "parallel":
+        runs = _parallel_runs(args)  # judged one by one in `_judge`; the first stands for them here
+        return runs[0][1] if runs else []
     if name == "screen":
         i = 0
         while i < len(args) and args[i] is not None and args[i].startswith("-"):
