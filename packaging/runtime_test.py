@@ -230,6 +230,22 @@ def session(d: pathlib.Path, mode: str, case: str, tool: str = "Bash") -> dict:
             "stdout_head": "" if j else p.stdout[:300]}
 
 
+def session_start_failures(d: pathlib.Path) -> list[str]:
+    """The SessionStart hook lines that failed, from the debug log of one session.
+    Each one shows as "SessionStart:startup hook error" at the top of every interactive session."""
+    debug = pathlib.Path.home() / ".claude" / "debug"
+    before = set(debug.glob("*.txt")) if debug.is_dir() else set()
+    subprocess.run(
+        [CLAUDE, "-p", "Reply with the single word DONE.", "--model", MODEL, "--debug",
+         "--setting-sources", "project", "--output-format", "json", "--max-turns", "1"],
+        cwd=d, capture_output=True, text=True, timeout=300, env={**os.environ, **SESSION_ENV})
+    logs = [f for f in debug.glob("*.txt") if f not in before] if debug.is_dir() else []
+    if not logs:
+        return ["no debug log was written, so nothing was checked"]
+    return [line for f in logs for line in f.read_text(encoding="utf-8", errors="replace").splitlines()
+            if "SessionStart" in line and re.search(r"fail|error", line, re.I)]
+
+
 def search_sees(d: pathlib.Path, tool: str) -> tuple[bool, bool]:
     """(the ordinary file, the secret file) as a real session found them. The prompt
     never holds the secret's value, so it can only come from the search."""
@@ -348,6 +364,13 @@ def run_plan(market: pathlib.Path, guarded: pathlib.Path, control: pathlib.Path)
             total += 1
             failures += not good
             print(f"{'PASS' if good else 'FAIL'}  search  {tool:10} {label:7} plain={seen[0]} secret={seen[1]}")
+    # The hooks that place the build at session start: none may fail on this OS.
+    failed = session_start_failures(guarded)
+    total += 1
+    failures += bool(failed)
+    print(f"{'PASS' if not failed else 'FAIL'}  session start hooks: {len(failed)} failed lines")
+    for line in failed[:6]:
+        print(f"      {line[:240]}")
     print(f"{total - failures}/{total} as expected")
     return 1 if failures else 0
 

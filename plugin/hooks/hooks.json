@@ -5,8 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/place.sh"]
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/place.sh\""
           },
           {
             "type": "command",
