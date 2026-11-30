@@ -152,6 +152,9 @@ CASES = [
     (r"Remove-Item C:\Users\me\.claude\projects\p\memory -Recurse -Force", "deny", ["rm.outside"]),
     # Windows PowerShell 5.1 has no `&&`: unreadable, and still judged.
     (r"git status && Remove-Item C:\x", "ask", ["parse.unreadable", "rm.outside"]),
+    # Up to Prisma 6, `migrate diff` resets the database at `--shadow-database-url`.
+    (r"npx prisma@6 migrate diff --from-migrations prisma\migrations --to-url $env:PROD --shadow-database-url $env:PROD",
+     "ask", ["db.reset"]),
 ]
 
 

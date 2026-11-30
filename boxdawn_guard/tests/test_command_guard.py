@@ -234,6 +234,21 @@ NONE += ["npx prisma migrate dev", "npx prisma generate", "npx prisma db push", 
          "git rm old.txt", "rm .gitignore", "rm -rf node_modules", "docker compose down",
          "terraform apply", "terraform plan", "gh api repos/a/b", "gh pr list", "robocopy src dst /E",
          "git commit -m 'prisma migrate reset'", "firebase deploy"]
+# wisp.blog, a production database wiped through a shadow database: up to Prisma 6,
+# `migrate diff` resets the database at `--shadow-database-url` (the first line is
+# the agent's command as the post quotes it). Prisma 7 dropped the flag, so a line
+# that has it often pins `prisma@6`, which the reset rules above missed too.
+ASK += ['npx prisma migrate diff --from-migrations prisma/migrations --to-url "$PROD" --shadow-database-url "$PROD"',
+        "npx prisma@6 migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma "
+        "--shadow-database-url=postgresql://localhost:5432/shadow --script",
+        'pnpm dlx prisma@5.22.0 migrate diff --from-url "$DATABASE_URL" --to-migrations prisma/migrations '
+        '--shadow-database-url "$SHADOW_DATABASE_URL" --exit-code',
+        "npx prisma@6 migrate reset --force", "bunx prisma@latest db push --accept-data-loss"]
+# No shadow address on the line: Prisma 7 reads it from prisma.config.ts, which is not read.
+NONE += ["npx prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.prisma --script",
+         "npx prisma migrate diff --from-migrations prisma/migrations --to-config-datasource --script",
+         "npx prisma@6 migrate dev", "npm install @prisma/client prisma@6",
+         "git commit -m 'prisma migrate diff --shadow-database-url x'"]
 
 ASK += ["awk 'BEGIN{system(\"rm -rf /\")}'", "awk '{print | \"sh\"}' x", "gawk 'BEGIN{\"date\" | getline d}'"]
 
