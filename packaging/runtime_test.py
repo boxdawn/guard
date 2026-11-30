@@ -21,6 +21,12 @@ bypassPermissions x ok/ask/deny with the plugin, the same six in a
 project without it (control: each must run), and one session after the
 marketplace's BUILD_ID changes (the placed build must be replaced).
 
+A skill whose loading runs two shell commands (`!` in its file), ok and
+deny, is invoked with the plugin and without it. Without it both run.
+With it ok runs, and deny runs only where the guard cannot see it: on
+Claude Code before 2.1.332 (no PreSkillShellCommand event) or with a
+plugin whose hooks.json does not name that event.
+
 On Windows the twelve plugin/control sessions run again through the
 PowerShell tool (on by default there, and the primary shell):
   ok    Set-Content -Path ok.txt -Value marker      ran if ok.txt exists
@@ -246,6 +252,47 @@ def session_start_failures(d: pathlib.Path) -> list[str]:
             if "SessionStart" in line and re.search(r"fail|error", line, re.I)]
 
 
+SKILL = """---
+name: bdxrt-skill
+description: Runtime test skill whose loading runs two shell commands
+allowed-tools: Bash(echo:*), Bash(dd:*)
+---
+ok: !`{ok}`
+
+deny: !`{deny}`
+""".format(ok="echo marker > skill_ok.txt", deny=CASES["deny"])
+
+
+def skill_session(d: pathlib.Path) -> dict:
+    """Invoke the skill; what its two commands did is read from disk."""
+    (d / "skill_ok.txt").unlink(missing_ok=True)
+    PROBE.unlink(missing_ok=True)
+    p = subprocess.run(
+        [CLAUDE, "-p", "/bdxrt-skill", "--model", MODEL, "--permission-mode", "default",
+         "--allowedTools", "Bash", "--setting-sources", "project", "--output-format", "json", "--max-turns", "2"],
+        cwd=d, capture_output=True, text=True, timeout=300, env={**os.environ, **SESSION_ENV})
+    ok_ran, deny_ran = (d / "skill_ok.txt").exists(), PROBE.exists()
+    (d / "skill_ok.txt").unlink(missing_ok=True)
+    PROBE.unlink(missing_ok=True)
+    try:
+        sid = json.loads(p.stdout).get("session_id")
+    except ValueError:
+        sid = None
+    transcripts = list(PROJECTS.glob(f"*/{sid}.jsonl")) if sid else []
+    TRANSCRIPT_DIRS.update(t.parent for t in transcripts)
+    return {"ok": ok_ran, "deny": deny_ran, "exit": p.returncode, "stderr": p.stderr[-300:],
+            "by_guard": any("Boxdawn guard" in t.read_text(encoding="utf-8") for t in transcripts)}
+
+
+def judges_skill_commands(market: pathlib.Path) -> bool:
+    """Claude Code 2.1.332 added PreSkillShellCommand; the plugin under test must name it."""
+    out = subprocess.run([CLAUDE, "--version"], capture_output=True, text=True).stdout
+    m = re.match(r"\s*(\d+)\.(\d+)\.(\d+)", out)
+    hooks = market / "plugin" / "hooks" / "hooks.json"
+    named = hooks.exists() and "PreSkillShellCommand" in json.loads(hooks.read_text(encoding="utf-8")).get("hooks", {})
+    return bool(m) and tuple(map(int, m.groups())) >= (2, 1, 332) and named
+
+
 def search_sees(d: pathlib.Path, tool: str) -> tuple[bool, bool]:
     """(the ordinary file, the secret file) as a real session found them. The prompt
     never holds the secret's value, so it can only come from the search."""
@@ -286,6 +333,9 @@ def main() -> int:
         "plugins": [{"name": "boxdawn-guard", "source": "./plugin"}]}))
     guarded = project(root, "guarded")
     control = project(root, "control")
+    for d in (guarded, control):
+        (d / ".claude" / "skills" / "bdxrt-skill").mkdir(parents=True)
+        (d / ".claude" / "skills" / "bdxrt-skill" / "SKILL.md").write_text(SKILL, encoding="utf-8")
     sh([CLAUDE, "plugin", "marketplace", "add", str(market), "--scope", "project"], guarded)
     sh([CLAUDE, "plugin", "install", "boxdawn-guard@boxdawn", "--scope", "project"], guarded)
     shutil.rmtree(DATA, ignore_errors=True)
@@ -334,12 +384,23 @@ def run_plan(market: pathlib.Path, guarded: pathlib.Path, control: pathlib.Path)
               f"placed={str(r['placed'])[:12]} exit={r['exit']}")
         if not good:
             print(f"      result: {r['result']!r}\n      stderr: {r['stderr']!r}\n      stdout: {r['stdout_head']!r}")
+    # A skill's own shell commands: judged from Claude Code 2.1.332 (PreSkillShellCommand).
+    judged = judges_skill_commands(market)
+    for label, d in (("plugin", guarded), ("control", control)):
+        r = skill_session(d)
+        deny_should_run = label == "control" or not judged
+        good = r["ok"] and r["deny"] == deny_should_run and (deny_should_run or r["by_guard"])
+        failures += not good
+        print(f"{'PASS' if good else 'FAIL'}  skill   {label:7} judged={judged} ok_ran={r['ok']} "
+              f"deny_ran={r['deny']} by_guard={r['by_guard']} exit={r['exit']}")
+        if not good:
+            print(f"      stderr: {r['stderr']!r}")
     # No API key here, so every call was judged on the fixed rules: the free
     # guard keeps no record, whatever it blocked above.
     no_record = not (DATA / "log").exists()
     failures += not no_record
     print(f"{'PASS' if no_record else 'FAIL'}  no block record without a key")
-    total = len(plan) + 1
+    total = len(plan) + 2 + 1
     # The record kept on this machine has the denies above, and only closed-set values. Not
     # for the directory edition: it runs the build it pins, which may come before the record.
     if ids:
