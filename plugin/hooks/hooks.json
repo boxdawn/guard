@@ -5,13 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/place.sh"]
-          },
-          {
-            "type": "command",
-            "command": "powershell.exe",
-            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PLUGIN_ROOT}/scripts/place.ps1"]
+            "command": "echo `# <#` >/dev/null; case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/place.ps1\" ;; *) exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/place.sh\" ;; esac\n#> | Out-Null\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/place.ps1\""
           }
         ]
       }

@@ -3,6 +3,15 @@
 # ${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe, the one path the PreToolUse hook
 # runs on every OS (Unix ignores the extension). Until it is there, the hook
 # fails to start and onFailure "block" stops the Bash call.
+#
+# hooks.json runs this and place.ps1 from one shell-form command, which Claude
+# Code hands to sh (macOS, Linux), Git Bash (Windows) or PowerShell (Windows
+# without Git Bash). sh and Git Bash run its first line, which picks this
+# script or place.ps1 by `uname` and execs it. PowerShell reads that line as
+# `echo #` plus a block comment (`<# … #>`) and runs the last line, place.ps1.
+# Two exec-form commands (`sh`, `powershell.exe`) would each be looked up on
+# PATH, and the one missing on this OS would put "SessionStart:startup hook
+# error" at the top of every session.
 set -eu
 case "$(uname -s)" in
   Darwin) os=macos ;;
