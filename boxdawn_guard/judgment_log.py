@@ -91,6 +91,8 @@ RULES = {
     "git.alias": "a git alias set to run a risky command",
     "git.config_command": "git config setting a command for git to run",
     "gh.delete": "gh repo delete",
+    "claude.plugin_off": "claude plugin disable, uninstall or marketplace remove",
+    "claude.settings": "a Claude Code settings file changed",
     "db.destructive": "a destructive database statement",
     "db.runtime": "a database statement known only when it runs",
     "db.file": "database statements run from a file",
