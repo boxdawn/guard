@@ -27,7 +27,7 @@ from typing import Callable, Optional
 
 from boxdawn_guard import secret_files
 from boxdawn_guard.command_guard import (
-    CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _Judge, _OutOfTime, _cmd_code, _code_or_file,
+    CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _Judge, _OutOfTime, _cmd_code, _code_or_file,
     _powershell_option,
 )
 
@@ -613,7 +613,8 @@ class _PowerShell:
 
     def _powershell_exe(self, args: list[Value], fed: bool, text: Value, depth: int, exe: str = "powershell") -> None:
         j = self.j
-        lowered = [a.lower() if a else a for a in args]
+        # PowerShell takes `–` and `—` as an option's dash too (`pwsh –Command …`).
+        lowered = ["-" + a[1:].lower() if a and a[0] in _PS_DASHES else a.lower() if a else a for a in args]
         value_next = False
         for i, a in enumerate(lowered):
             if value_next:  # `-ExecutionPolicy Bypass`: the option's value, not a script file
@@ -650,6 +651,9 @@ class _PowerShell:
                     decoded = None if code is None else base64.b64decode(code).decode("utf-16-le")
                 except ValueError:
                     decoded = None
+                # Code written in Base64 is kept from being read by whoever approves it: it asks
+                # whatever it holds, and what it holds is judged too.
+                j.flag("ask", "code.encoded", f"`{exe}` runs code written in Base64")
                 self._run_or_ask(decoded, depth)
                 return
             if flag in ("file", "f"):

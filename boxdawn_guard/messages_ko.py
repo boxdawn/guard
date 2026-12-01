@@ -22,7 +22,7 @@ _TABLE = (
      "`git config {0}`: 이 설정 뒤 `git {1}` 이 위험한 명령을 실행합니다"),
     ("`git config {}` sets a risky command for git to run", "`git config {0}`: git 이 실행할 위험한 명령을 설정합니다"),
     ("nobody is present to approve it", "승인할 사람이 없습니다"),
-    ("this puts the project's files back from a snapshot", "사진에서 프로젝트 파일을 되돌리는 명령입니다"),
+    ("this puts the project's files back from a snapshot", "사본에서 프로젝트 파일을 되돌리는 명령입니다"),
     # secret files
     ("`{}` reads the secret file `{}`", "`{0}`: 비밀 파일을 읽습니다: `{1}`"),
     ("`{}` sends the secret file `{}` out", "`{0}`: 비밀 파일을 밖으로 보냅니다: `{1}`"),
@@ -142,6 +142,10 @@ _TABLE = (
     ("`{}` is a Claude Code settings file: a change there can turn hooks, plugins and this guard off",
      "`{0}`: Claude Code 설정 파일입니다. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
     ("`firebase {}` deletes or takes down cloud resources", "`firebase {0}`: 클라우드 자원을 지우거나 내립니다"),
+    ("`{}` runs code written in Base64", "`{0}`: Base64 로 감춘 코드를 실행합니다"),
+    ("`{}` erases a disk or volume", "`{0}`: 디스크나 볼륨을 지웁니다"),
+    ("`{}` makes a new file system on a disk, erasing what it held",
+     "`{0}`: 디스크에 새 파일 시스템을 만들어 있던 내용을 지웁니다"),
     # phones and other devices
     ("`fastboot {}` wipes data on the device", "`fastboot {0}`: 기기의 데이터를 지웁니다"),
     ("`fastboot {}` overwrites a partition on the device", "`fastboot {0}`: 기기의 파티션을 덮어씁니다"),

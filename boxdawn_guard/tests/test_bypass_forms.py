@@ -1,0 +1,95 @@
+"""Lines that went around rules the guard already had (found among cc-safety-net's own test
+commands, 2026-12-01): PowerShell started from a Bash line in the other ways it takes code
+(`/c`, `-C`, `–Command`, a first word that is no option, `-EncodedCommand`), commands run
+through `unshare` or GNU `parallel`, and macOS disk erasing.
+
+With the PowerShell reader (BDX_PSPARSE, Windows) the code PowerShell is handed is judged as
+a PowerShell line; without it the code is only looked through, so the same lines ask.
+"""
+from __future__ import annotations
+
+import base64
+import os
+
+import pytest
+
+pytest.importorskip("tree_sitter_bash")
+
+from boxdawn_guard.command_guard import evaluate  # noqa: E402
+from boxdawn_guard.command_rules_source import default_command_rules  # noqa: E402
+
+CWD, HOME = "C:/work/proj", "C:/Users/me"
+_helper = os.environ.get("BDX_PSPARSE")
+READER = bool(_helper and os.path.isfile(_helper))
+
+
+def b64(code: str) -> str:
+    return base64.b64encode(code.encode("utf-16-le")).decode()
+
+
+def judge(command: str):
+    v = evaluate(command, cwd=CWD, home=HOME, rules=default_command_rules())
+    return v.decision, sorted({f.rule for f in v.findings})
+
+
+C_ROOT = "Remove-Item -Recurse -Force C:\\"
+ROOT_DENIED, ROOT_LOOKED_AT = ("deny", ["rm.outside"]), ("ask", ["code.inline_risky"])
+# (line, with the reader, without it)
+POWERSHELL = [
+    (f"pwsh /c '{C_ROOT}'", ROOT_DENIED, ROOT_LOOKED_AT),
+    (f"pwsh -C '{C_ROOT}'", ROOT_DENIED, ROOT_LOOKED_AT),
+    (f"PWSH -nop -noni -NoLogo -ep Bypass -C Remove-Item -Recurse -Force 'C:\\'", ROOT_DENIED, ROOT_LOOKED_AT),
+    (f"powershell -NoProfile '{C_ROOT}'", ROOT_DENIED, ROOT_LOOKED_AT),  # Windows PowerShell's default is -Command
+    (f"pwsh \u2013Command '{C_ROOT}'", ROOT_DENIED, ROOT_LOOKED_AT),  # an en dash
+    ("powershell -Command \"Remove-Item -Recurse C:\\\\\"", ROOT_DENIED, ROOT_LOOKED_AT),
+    ("pwsh -NoExit -c git reset --hard", ("ask", ["git.reset_hard"]), (None, [])),
+    (f"powershell -NoProfile -EncodedCommand {b64(C_ROOT)}", ("deny", ["code.encoded", "rm.outside"]),
+     ("ask", ["code.encoded", "code.inline_risky"])),
+    (f"pwsh /enc {b64('Get-Date')}", ("ask", ["code.encoded"]), ("ask", ["code.encoded"])),
+    (f"pwsh \u2014ec {b64('Get-Date')}", ("ask", ["code.encoded"]), ("ask", ["code.encoded"])),
+    ("pwsh -c 'Get-ChildItem'", (None, []), (None, [])),
+    ("pwsh -NoProfile -c Get-Date", (None, []), (None, [])),
+    ("pwsh -File ./scripts/run.ps1", (None, []), (None, [])),  # a script file, not code on the line
+    ("powershell -ExecutionPolicy Bypass -File build.ps1", (None, []), (None, [])),
+]
+
+
+@pytest.mark.parametrize("command,with_reader,without", POWERSHELL)
+def test_powershell_from_a_bash_line(command, with_reader, without):
+    assert judge(command) == (with_reader if READER else without)
+
+
+# The same with or without the reader.
+CASES = [
+    ("unshare -n sh -c 'rm -rf ~'", "deny", "rm.outside"),
+    ("unshare --map-root-user --mount rm -rf /", "deny", "rm.outside"),
+    ("parallel rm -rf {1} ::: /", "deny", "rm.outside"),
+    ("parallel rm -rf {} ::: build /", "deny", "rm.outside"),  # the second value
+    ("parallel -q bash -c -x 'rm -rf ~' ::: x", "deny", "rm.outside"),  # -q keeps each word one
+    ("diskutil eraseDisk JHFS+ Kiwi /dev/disk4", "ask", "disk.erase"),
+    ("diskutil eraseVolume apfs KiwiLV /dev/disk5s2", "ask", "disk.erase"),
+    ("diskutil apfs deleteVolume disk3s5", "ask", "disk.erase"),
+    ("diskutil secureErase 0 /dev/disk2", "ask", "disk.erase"),
+    ("sudo diskutil zeroDisk /dev/disk2", "ask", "disk.erase"),
+    ("newfs_msdos /dev/disk3", "ask", "disk.erase"),
+    ("newfs_apfs -v Data /dev/disk5s1", "ask", "disk.erase"),
+]
+
+
+@pytest.mark.parametrize("command,decision,rule", CASES)
+def test_caught(command, decision, rule):
+    got, rules = judge(command)
+    assert got == decision and rule in rules
+
+
+NONE = [
+    "parallel gzip ::: a.log b.log", "find . -name '*.log' | parallel gzip",
+    # without -q parallel loses the quotes: this runs `zsh -n +n -c rm -rf ~ x`, `rm` alone
+    "parallel zsh -n +n -c 'rm -rf ~' ::: x",
+    "unshare -r id", "diskutil list", "diskutil info disk0", "diskutil apfs list",
+]
+
+
+@pytest.mark.parametrize("command", NONE)
+def test_no_decision(command):
+    assert judge(command) == (None, [])
