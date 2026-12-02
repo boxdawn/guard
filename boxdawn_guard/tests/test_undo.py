@@ -190,6 +190,25 @@ def test_over_the_budget_the_command_goes_on_and_the_rest_runs_in_the_background
     assert store.acquire()  # the lock was given back
 
 
+@pytest.mark.skipif(os.name != "nt", reason="console windows are a Windows matter")
+def test_what_the_background_snapshot_starts_opens_no_window(tmp_path, monkeypatch):
+    # The background process starts git the way `_run` does. Started with no console at all,
+    # each such git got a new console window of its own: one window per git, per command.
+    out = tmp_path / "console.txt"
+    child = ("import ctypes, sys; k = ctypes.windll.kernel32; "
+             "open(sys.argv[1], 'w').write(str(k.GetConsoleWindow()))")
+    background = ("import subprocess, sys; "
+                  "subprocess.run([sys.executable, '-I', '-c', sys.argv[1], sys.argv[2]], "
+                  "capture_output=True, stdin=subprocess.DEVNULL, "
+                  "creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)")
+    monkeypatch.setattr(undo, "_own_command", lambda *a: [sys.executable, "-I", "-c", background, child, str(out)])
+    undo.start_in_background(str(tmp_path), "ls")
+    deadline = time.time() + 30
+    while not (out.exists() and out.read_text()) and time.time() < deadline:
+        time.sleep(0.1)
+    assert out.read_text() == "0"  # a console with no window
+
+
 def test_while_another_is_being_taken_the_command_does_not_wait(project):
     store = _store(project)
     assert store.acquire()

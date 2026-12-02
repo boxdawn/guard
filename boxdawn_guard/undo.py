@@ -1196,7 +1196,10 @@ def start_in_background(project: str, command: str = "") -> None:
     Its row names that command: rows written in between may stand between them in the list."""
     flags = 0
     if os.name == "nt":
-        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        # A console of its own with no window, which each git it starts shares. With no console
+        # at all (DETACHED_PROCESS, which also voids CREATE_NO_WINDOW) every git it started
+        # opened a console window of its own on the desktop.
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
     subprocess.Popen(_own_command("undo-start", project, "late", command[:200].replace("\0", "")),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, creationflags=flags, start_new_session=os.name != "nt",
