@@ -72,11 +72,69 @@ def _parse(text: str):
             break
         data = data[:spot] + b"/" + bytes([data[spot]]).lower() + data[spot + 2:]
         tree = _PARSER.parse(data)
+    # After a pipeline of three or more stages, when a later line has a redirect, a here-document,
+    # `&&` or `||`, the grammar reads the line break as a blank: the lines in between become words
+    # of the last stage (`a | b | c` ⏎ `rm -rf ~ 2>/dev/null` read as `c rm -rf ~`), with no ERROR
+    # (tree-sitter-bash #366, #347). Each such line break is read as the `;` it stands for. A comment
+    # right before it is blanked first, or the `;` would be part of it, and the line break is read on
+    # the next pass. Only blanked: the line break before the comment may be a `;` by then, and `;` ⏎
+    # `;` does not read. Same length, as above. Not in a tree with an ERROR: a `;` there changes how
+    # the grammar recovers from it, and what it finds.
+    if len(data) > _DRIVE_FIX_BYTES_MOST or tree.root_node.has_error:
+        return tree
+    return _unfold(data, tree)
+
+
+def _unfold(data: bytes, tree):
+    for _ in range(_FOLD_FIXES_MOST):
+        fixed = bytearray(data)
+        for before, at in _folds(tree.root_node):
+            if at is None:
+                continue
+            if before.type == "comment":
+                fixed[before.start_byte:before.end_byte] = b" " * (before.end_byte - before.start_byte)
+            elif not (before.type == "word" and before.text in _NO_SEMICOLON_AFTER):
+                # `else` ⏎ folded in: `;` after it does not read; with the `;` before it, it is a
+                # word of its own again on the next pass, and the line break after it reads
+                fixed[at] = ord(";")
+        if fixed == data:
+            break
+        other = _PARSER.parse(bytes(fixed))
+        if other.root_node.has_error:
+            # read with the `;` it does not parse (`[[ -d ~ ]]` after it, ...): the grammar would
+            # leave out what it cannot place. Kept as it was; `run` asks for the fold left.
+            break
+        data, tree = bytes(fixed), other
     return tree
 
 
 _DRIVE_FIXES_MOST = 32
 _DRIVE_FIX_BYTES_MOST = 32 * 1024  # a longer line is not parsed again: each pass costs as much as the first
+_FOLD_FIXES_MOST = 32
+_FOLD_NODES = frozenset({"command", "declaration_command", "unset_command"})
+_NO_SEMICOLON_AFTER = frozenset({b"then", b"else", b"do", b"if", b"elif", b"while", b"until", b"{"})
+
+
+def _folds(root) -> list:
+    """Line breaks the grammar read as blanks inside one command: (the child before, offset in
+    the text). The offset is None for a break that ends a line holding `<<`, whose here-document
+    starts right after it: that one is not read as `;`, and `run` asks."""
+    data, base = root.text, root.start_byte
+    spots = []
+    for node in _walk(root):
+        if node.type not in _FOLD_NODES:
+            continue
+        for a, b in zip(node.children, node.children[1:]):
+            gap = data[a.end_byte - base:b.start_byte - base]
+            at = gap.find(b"\n")
+            while at != -1 and gap[:at].endswith((b"\\", b"\\\r")):  # `\` ⏎ continues the line
+                at = gap.find(b"\n", at + 1)
+            if at == -1:
+                continue
+            at += a.end_byte - base
+            line = data[data.rfind(b"\n", 0, at) + 1:at]
+            spots.append((a, None if _HEREDOC.search(line.decode("utf-8", "replace")) else at + base))
+    return spots
 
 
 def _drive_letter(node, data: bytes) -> bool:
@@ -410,9 +468,9 @@ class _Judge:
             return
         tree = _parse(text)
         root = tree.root_node
-        if root.has_error or (_HEREDOC.search(text) and _LONE_EQ.search(text)):
+        if root.has_error or (_HEREDOC.search(text) and _LONE_EQ.search(text)) or _folds(root):
             # a lone `==` on a line with a here-document is read as written, and may have
-            # joined the next line to its command
+            # joined the next line to its command; a line break still read as a blank (see `_parse`)
             self.flag("ask", "parse.unreadable", "the shell syntax could not be read")
         if depth == 0:
             self.point_at_part = sum(n.type == "command" for n in _walk(root)) > 1
@@ -615,9 +673,7 @@ class _Judge:
     # stdin ──────────────────────────────────────────────────────────────
     def _stdin(self, node: Node) -> tuple[bool, Value]:
         """(fed by heredoc / herestring, the text if it is known)."""
-        redirects = list(node.children_by_field_name("redirect"))
-        if node.parent is not None and node.parent.type == "redirected_statement":
-            redirects += node.parent.children_by_field_name("redirect")
+        redirects = _statement_redirects(node)
         for r in redirects:
             if r.type == "herestring_redirect":
                 arg = r.named_children[-1] if r.named_children else None
@@ -633,9 +689,7 @@ class _Judge:
 
     def _stdin_is_output(self, node: Node) -> bool:
         """`bash < <(curl …)`: stdin is another command's output, as through a pipe."""
-        redirects = list(node.children_by_field_name("redirect"))
-        if node.parent is not None and node.parent.type == "redirected_statement":
-            redirects += node.parent.children_by_field_name("redirect")
+        redirects = _statement_redirects(node)
         for r in redirects:
             op = "".join(c.text.decode() for c in r.children if not c.is_named)
             source = r.child_by_field_name("destination")
@@ -653,9 +707,7 @@ class _Judge:
         first, _ = self._final(name, args)
         if first not in _STDIN_TO_REMOTE:
             return False, None
-        redirects = list(node.children_by_field_name("redirect"))
-        if node.parent is not None and node.parent.type == "redirected_statement":
-            redirects += node.parent.children_by_field_name("redirect")
+        redirects = _statement_redirects(node)
         for r in redirects:
             op = "".join(c.text.decode() for c in r.children if not c.is_named)
             descriptor = r.child_by_field_name("descriptor")
@@ -672,9 +724,7 @@ class _Judge:
 
     def _stdin_from_file(self, node: Node) -> bool:
         """`bash < a.sh`: this command's stdin is a file of its own."""
-        redirects = list(node.children_by_field_name("redirect"))
-        if node.parent is not None and node.parent.type == "redirected_statement":
-            redirects += node.parent.children_by_field_name("redirect")
+        redirects = _statement_redirects(node)
         for r in redirects:
             op = "".join(c.text.decode() for c in r.children if not c.is_named)
             descriptor = r.child_by_field_name("descriptor")
@@ -685,9 +735,7 @@ class _Judge:
 
     def _stdin_is_device(self, node: Node) -> bool:
         """`psql app < /dev/null`: the file on stdin holds nothing to run."""
-        redirects = list(node.children_by_field_name("redirect"))
-        if node.parent is not None and node.parent.type == "redirected_statement":
-            redirects += node.parent.children_by_field_name("redirect")
+        redirects = _statement_redirects(node)
         sources = [_value(r.child_by_field_name("destination"), self.env) for r in redirects
                    if r.type == "file_redirect" and r.child_by_field_name("destination") is not None
                    and "".join(c.text.decode() for c in r.children if not c.is_named) in ("<", "<>", "<&")
@@ -2772,11 +2820,23 @@ def _redirects_of(node: Node) -> list[Node]:
     redirects = list(node.children_by_field_name("redirect"))
     # `.parent` walks down from the root each time: ask it once per level.
     up, parent = node, node.parent
-    while parent is not None and parent.type in ("list", "pipeline"):
+    while parent is not None and parent.type in ("list", "pipeline", "negated_command"):
         last = parent.named_child(parent.named_child_count - 1)
         if last is None or last.id != up.id:
             break
         up, parent = parent, parent.parent
+    if parent is not None and parent.type == "redirected_statement":
+        redirects += parent.children_by_field_name("redirect")
+    return redirects
+
+
+def _statement_redirects(node: Node) -> list[Node]:
+    """This command's own redirects and the ones of the statement it is. `! cmd <<EOF`: the
+    grammar hangs them past the `!` (a redirected_statement over the negated_command)."""
+    redirects = list(node.children_by_field_name("redirect"))
+    parent = node.parent
+    while parent is not None and parent.type == "negated_command":
+        parent = parent.parent
     if parent is not None and parent.type == "redirected_statement":
         redirects += parent.children_by_field_name("redirect")
     return redirects
