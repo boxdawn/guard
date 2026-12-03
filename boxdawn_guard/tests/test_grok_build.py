@@ -105,3 +105,33 @@ def test_a_broken_guard_lets_a_grok_read_through_and_stops_a_grok_shell_call(mon
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(grok("run_terminal_command", command="ls"))))
     assert command_hook.main() == 0
     assert '"deny"' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", [
+    "cd - && rm -rf build",
+    "cd ~-; rm -rf build",
+    "cd - && rm -rf *",
+])
+def test_cd_back_from_a_subfolder_is_not_the_project(command):
+    # The `cd` put in front for judging was never run by Grok's shell: the folder before is unknown.
+    p = {**grok("run_terminal_command", command=command), "cwd": CWD + "/sub", "workspaceRoot": CWD}
+    assert decision(command_hook.decide(p)) == "deny"
+
+
+@pytest.mark.parametrize("command, mode, expected", [
+    ("echo " + "A" * 64 + " #cut", "default", "ask"),
+    ("echo " + "A" * 64 + " #cut", "bypassPermissions", "deny"),
+    ("rm -rf ~", "default", "deny"),  # a deny stays a deny
+])
+def test_an_input_grok_cut_short_is_not_waved_through(command, mode, expected):
+    p = {**grok("run_terminal_command", mode, command=command), "toolInputTruncated": True}
+    assert decision(command_hook.decide(p)) == expected
+
+
+@pytest.mark.parametrize("tool, tool_input, expected", [
+    ("hashline_read", {"path": CWD + "/.env"}, "ask"),
+    ("Read", {"path": CWD + "/.env"}, "ask"),
+    ("Shell", {"command": "rm -rf ~"}, "deny"),
+])
+def test_other_grok_tool_names(tool, tool_input, expected):
+    assert decision(command_hook.decide(grok(tool, **tool_input))) == expected

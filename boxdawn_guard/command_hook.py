@@ -256,16 +256,28 @@ def _grep_without_secrets(tool_input: dict, ends: tuple[int, ...], cwd: str | No
 # commands under `sh` on Linux and macOS; on Windows it may be PowerShell or Git Bash, which the
 # input does not say, so there its shell calls stay unread.
 _GROK_TOOLS = {"run_terminal_command": "Bash", "read_file": "Read", "grep": "Grep",
-               "search_replace": "Edit", "write": "Write"}
+               "search_replace": "Edit", "write": "Write",
+               # named in Grok's docs, not measured: the hashline file tools and the Cursor preset's shell
+               "hashline_read": "Read", "hashline_grep": "Grep", "Shell": "Bash"}
 _GROK_SHELL_READ = os.name != "nt"
 _GROK_PATHS = ("file_path", "target_file", "path")
 _GROK_CD = "_bdx_grok_cd"  # the `cd -- … && ` put in front for judging, taken off what goes back
+_GROK_CUT = "_bdx_grok_cut"  # Grok cut a string in the input short (`toolInputTruncated`)
 
 
 def _as_claude(payload):
     """A Grok Build hook input as the Claude Code one it stands for; anything else as it is."""
-    if not isinstance(payload, dict) or payload.get("tool_name") not in _GROK_TOOLS:
+    if not isinstance(payload, dict) or payload.get(_GROK_CUT) is not None:
         return payload
+    if payload.get("tool_name") == "Read" and not isinstance((payload.get("tool_input") or {}).get("file_path"), str):
+        tool_input = dict(payload.get("tool_input") or {})  # `Read` with Grok's keys
+        path = next((tool_input[k] for k in _GROK_PATHS if isinstance(tool_input.get(k), str)), None)
+        if path is not None:
+            return {**payload, "tool_input": {**tool_input, "file_path": path}}
+        return payload
+    if payload.get("tool_name") not in _GROK_TOOLS:
+        return payload
+    payload = {**payload, _GROK_CUT: payload.get("toolInputTruncated") is True}
     tool = _GROK_TOOLS[payload["tool_name"]]
     tool_input = payload.get("tool_input")
     tool_input = dict(tool_input) if isinstance(tool_input, dict) else {}
@@ -284,7 +296,9 @@ def _as_claude(payload):
         root = payload.get("workspaceRoot")
         project = posixpath.normpath(root if isinstance(root, str) and root.strip() else base)
         if isinstance(command, str) and there != project:
-            prefix = f"cd -- {shlex.quote(there)} && "
+            # `OLDPWD=` in front: a `cd -` in the command is not taken for a way back to the
+            # project, where Grok's shell never was (the folder before is known only at run time).
+            prefix = f"OLDPWD= && cd -- {shlex.quote(there)} && "
             tool_input["command"] = prefix + command
             return {**payload, "tool_name": tool, "tool_input": tool_input, "cwd": project, _GROK_CD: prefix}
         return {**payload, "tool_name": tool, "tool_input": tool_input, "cwd": project}
@@ -298,6 +312,19 @@ def _as_claude(payload):
 def decide(payload: dict) -> dict | None:
     payload = _as_claude(payload)
     out = _decide(payload)
+    if isinstance(payload, dict) and payload.get(_GROK_CUT) and \
+            (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
+        # Grok cut a string in this input short: what runs is not what was read.
+        rules, _ = load_stored(os.environ.get("CLAUDE_PLUGIN_DATA"))
+        unattended = payload.get("permission_mode") in rules.unattended_modes
+        asked = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason")
+        reason = "Grok Build cut this input short, so what would run cannot be read"
+        reason = f"{asked}; {reason}" if asked else f"Boxdawn guard: {reason}"
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny" if unattended else "ask",
+            "permissionDecisionReason": reason + ("; nobody is present to approve it" if unattended else ""),
+        }}
     prefix = payload.get(_GROK_CD) if isinstance(payload, dict) else None
     updated = (out or {}).get("hookSpecificOutput", {}).get("updatedInput")
     if prefix and isinstance(updated, dict) and isinstance(updated.get("command"), str) \
