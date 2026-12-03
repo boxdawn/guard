@@ -103,6 +103,80 @@ def test_only_folders_are_heavy_whatever_their_case(project):
     assert {"node_modules (heavy)", "tools/Node_Modules (heavy)"} <= set(row["folders"])
 
 
+def test_a_python_environment_is_left_out_whatever_its_name(project):
+    _write(project, ".tts-venv/pyvenv.cfg", b"home = /usr/bin\n")
+    _write(project, ".tts-venv/Scripts/python.exe", b"heavy")
+    _write(project, ".tts-venv/Lib/site-packages/torch/x.py", b"heavy")
+    _write(project, "tools/env/pyvenv.cfg", b"home = /usr/bin\n")
+    _write(project, "tools/env/bin/python", b"heavy")
+    _write(project, "tools/env/.gitignore", b"*\n")
+    _write(project, "docs/pyvenv.cfg.example", b"a file with a longer name")
+    _write(project, "docs/guide.md", b"source")
+    undo.before_command(_payload(project), _data())
+    store = _store(project)
+    row = store.snapshots()[0]
+    names = store._names(row["commit"])
+    assert {"docs/pyvenv.cfg.example", "docs/guide.md", "src/app.py"} <= names
+    assert not [n for n in names if n.startswith((".tts-venv/", "tools/env/"))]
+    assert {".tts-venv (virtual environment)", "tools/env (virtual environment)"} <= set(row["folders"])
+
+
+@pytest.mark.parametrize("files", [
+    # a project made into its own environment in place: its source sits beside the environment's parts
+    {"app/pyvenv.cfg": b"home = /usr/bin\n", "app/Scripts/python.exe": b"x", "app/main.py": b"work",
+     "app/core/util.py": b"work"},
+    {"src/pyvenv.cfg": b"stray", "src/lib.py": b"work"},  # no bin or Scripts
+    {"docs/pyvenv.cfg/readme.md": b"a folder named so", "docs/bin/x.md": b"work"},  # not a file
+    {"tests/fixtures/fake_env/pyvenv.cfg": b"home = /usr/bin\n", "tests/fixtures/fake_env/bin/python": b"x",
+     "tests/fixtures/fake_env/notes.md": b"work"},
+])
+def test_a_folder_with_more_than_an_environment_in_it_is_saved(project, files):
+    for rel, data in files.items():
+        _write(project, rel, data)
+    undo.before_command(_payload(project), _data())
+    store = _store(project)
+    names = store._names(store.snapshots()[0]["commit"])
+    assert set(files) <= names
+
+
+def test_an_environment_the_project_tracks_is_saved(project):
+    _write(project, "fixtures/env/pyvenv.cfg", b"home = /usr/bin\n")
+    _write(project, "fixtures/env/bin/python", b"a fixture")
+    _git(project, "add", "fixtures")
+    _git(project, "commit", "-q", "-m", "a fixture shaped as an environment")
+    undo.before_command(_payload(project), _data())
+    store = _store(project)
+    assert {"fixtures/env/pyvenv.cfg", "fixtures/env/bin/python"} <= store._names(store.snapshots()[0]["commit"])
+
+
+def test_a_project_that_is_itself_an_environment_is_still_saved(project):
+    _write(project, "pyvenv.cfg", b"home = /usr/bin\n")
+    undo.before_command(_payload(project), _data())
+    store = _store(project)
+    assert {"pyvenv.cfg", "src/app.py"} <= store._names(store.snapshots()[0]["commit"])
+
+
+def test_a_folder_saved_before_it_became_an_environment_leaves_and_is_not_written_back(project):
+    _write(project, "env/lib/a.py", b"v1")
+    undo.before_command(_payload(project), _data())
+    _write(project, "env/pyvenv.cfg", b"home = /usr/bin\n")
+    _write(project, "env/bin/python", b"an environment now")
+    _write(project, "env/lib/a.py", b"v2, an environment now")
+    undo.before_command(_payload(project), _data())
+    store = _store(project)
+    second = store.snapshots()[-1]
+    assert "env (virtual environment)" in second["folders"]
+    assert not [n for n in store._names(second["commit"]) if n.startswith("env/")]
+    assert store.acquire()
+    try:
+        _, _, skipped = store.restore(1)
+    finally:
+        store.release()
+    with open(os.path.join(project, "env", "lib", "a.py"), "rb") as f:
+        assert f.read() == b"v2, an environment now"  # in no snapshot taken since: it stays
+    assert "env/lib/a.py" in skipped
+
+
 @pytest.mark.skipif(os.name != "nt", reason="junctions are a Windows thing")
 def test_a_junction_is_not_followed_out_of_the_project(project, tmp_path):
     outside = tmp_path / "outside"
