@@ -259,6 +259,7 @@ _GROK_TOOLS = {"run_terminal_command": "Bash", "read_file": "Read", "grep": "Gre
                "search_replace": "Edit", "write": "Write"}
 _GROK_SHELL_READ = os.name != "nt"
 _GROK_PATHS = ("file_path", "target_file", "path")
+_GROK_CD = "_bdx_grok_cd"  # the `cd -- … && ` put in front for judging, taken off what goes back
 
 
 def _as_claude(payload):
@@ -271,14 +272,22 @@ def _as_claude(payload):
     if tool == "Bash":
         if not _GROK_SHELL_READ:
             return payload
+        # Grok gives the folder the command runs in as `cwd` (measured: never `working_directory`)
+        # and the project as `workspaceRoot`. Judged against the project, as the `cd` it amounts
+        # to; absolute, so the line means the same where it runs.
+        base = payload.get("cwd") or os.getcwd()
+        there = base
         folder, command = tool_input.get("working_directory"), tool_input.get("command")
-        if isinstance(folder, str) and folder.strip() and isinstance(command, str):
-            # Run there, judged against the session's folder: as the `cd` it amounts to. Absolute,
-            # so the line means the same when it does run there.
-            cwd = payload.get("cwd") or os.getcwd()
-            there = posixpath.normpath(posixpath.join(cwd, posixpath.expanduser(folder.strip())))
-            if there != posixpath.normpath(cwd):
-                tool_input["command"] = f"cd -- {shlex.quote(there)} && {command}"
+        if isinstance(folder, str) and folder.strip():
+            there = posixpath.join(base, posixpath.expanduser(folder.strip()))
+        there = posixpath.normpath(there)
+        root = payload.get("workspaceRoot")
+        project = posixpath.normpath(root if isinstance(root, str) and root.strip() else base)
+        if isinstance(command, str) and there != project:
+            prefix = f"cd -- {shlex.quote(there)} && "
+            tool_input["command"] = prefix + command
+            return {**payload, "tool_name": tool, "tool_input": tool_input, "cwd": project, _GROK_CD: prefix}
+        return {**payload, "tool_name": tool, "tool_input": tool_input, "cwd": project}
     elif tool in ("Read", "Edit", "Write"):
         path = next((tool_input[k] for k in _GROK_PATHS if isinstance(tool_input.get(k), str)), None)
         if path is not None:
@@ -288,6 +297,16 @@ def _as_claude(payload):
 
 def decide(payload: dict) -> dict | None:
     payload = _as_claude(payload)
+    out = _decide(payload)
+    prefix = payload.get(_GROK_CD) if isinstance(payload, dict) else None
+    updated = (out or {}).get("hookSpecificOutput", {}).get("updatedInput")
+    if prefix and isinstance(updated, dict) and isinstance(updated.get("command"), str) \
+            and updated["command"].startswith(prefix):
+        updated["command"] = updated["command"][len(prefix):]  # the line as Grok sent it, rewritten
+    return out
+
+
+def _decide(payload: dict) -> dict | None:
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
     if tool in _FILE_TOOLS:

@@ -61,6 +61,26 @@ def test_the_shell_runs_in_its_working_directory():
     assert decision(command_hook.decide(relative)) == "deny"
 
 
+@pytest.mark.parametrize("cwd, expected", [
+    ("/", "deny"),                       # run in another folder: `build` there is outside the project
+    ("/home/me", "deny"),
+    ("/home/me/proj/sub", None),         # a folder of the project
+    ("/home/me/proj", None),
+])
+def test_grok_gives_the_folder_as_cwd_and_the_project_as_workspace_root(cwd, expected):
+    p = {**grok("run_terminal_command", command="rm -rf build"), "cwd": cwd, "workspaceRoot": CWD}
+    assert decision(command_hook.decide(p)) == expected
+
+
+def test_a_rewritten_grep_goes_back_without_the_folder_put_in_front(tmp_path):
+    (tmp_path / "sub").mkdir()
+    p = {**grok("run_terminal_command", command="grep -rn KEY ."), "cwd": str(tmp_path / "sub").replace("\\", "/"),
+         "workspaceRoot": str(tmp_path).replace("\\", "/")}
+    out = command_hook.decide(p)
+    command = out["hookSpecificOutput"]["updatedInput"]["command"]
+    assert command.startswith("grep ") and "--exclude" in command and not command.startswith("cd ")
+
+
 def test_a_grok_read_of_a_secret_file_asks():
     assert decision(command_hook.decide(grok("read_file", target_file="/home/me/proj/.env"))) == "ask"
     assert command_hook.decide(grok("read_file", target_file="/home/me/proj/README.md")) is None
