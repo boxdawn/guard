@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -249,7 +251,89 @@ def _grep_without_secrets(tool_input: dict, ends: tuple[int, ...], cwd: str | No
     }}
 
 
+# Grok Build reads Claude Code plugins and runs their hooks, with its own tool names and input
+# keys (docs.grok.com/build/features/hooks; measured with grok 2.0.9 on Linux). Its shell runs
+# commands under `sh` on Linux and macOS; on Windows it may be PowerShell or Git Bash, which the
+# input does not say, so there its shell calls stay unread.
+_GROK_TOOLS = {"run_terminal_command": "Bash", "read_file": "Read", "grep": "Grep",
+               "search_replace": "Edit", "write": "Write",
+               # named in Grok's docs, not measured: the hashline file tools and the Cursor preset's shell
+               "hashline_read": "Read", "hashline_grep": "Grep", "Shell": "Bash"}
+_GROK_SHELL_READ = os.name != "nt"
+_GROK_PATHS = ("file_path", "target_file", "path")
+_GROK_CD = "_bdx_grok_cd"  # the `cd -- … && ` put in front for judging, taken off what goes back
+_GROK_CUT = "_bdx_grok_cut"  # Grok cut a string in the input short (`toolInputTruncated`)
+
+
+def _as_claude(payload):
+    """A Grok Build hook input as the Claude Code one it stands for; anything else as it is."""
+    if not isinstance(payload, dict) or payload.get(_GROK_CUT) is not None:
+        return payload
+    if payload.get("tool_name") == "Read" and not isinstance((payload.get("tool_input") or {}).get("file_path"), str):
+        tool_input = dict(payload.get("tool_input") or {})  # `Read` with Grok's keys
+        path = next((tool_input[k] for k in _GROK_PATHS if isinstance(tool_input.get(k), str)), None)
+        if path is not None:
+            return {**payload, "tool_input": {**tool_input, "file_path": path}}
+        return payload
+    if payload.get("tool_name") not in _GROK_TOOLS:
+        return payload
+    payload = {**payload, _GROK_CUT: payload.get("toolInputTruncated") is True}
+    tool = _GROK_TOOLS[payload["tool_name"]]
+    tool_input = payload.get("tool_input")
+    tool_input = dict(tool_input) if isinstance(tool_input, dict) else {}
+    if tool == "Bash":
+        if not _GROK_SHELL_READ:
+            return payload
+        # Grok gives the folder the command runs in as `cwd` (measured: never `working_directory`)
+        # and the project as `workspaceRoot`. Judged against the project, as the `cd` it amounts
+        # to; absolute, so the line means the same where it runs.
+        base = payload.get("cwd") or os.getcwd()
+        there = base
+        folder, command = tool_input.get("working_directory"), tool_input.get("command")
+        if isinstance(folder, str) and folder.strip():
+            there = posixpath.join(base, posixpath.expanduser(folder.strip()))
+        there = posixpath.normpath(there)
+        root = payload.get("workspaceRoot")
+        project = posixpath.normpath(root if isinstance(root, str) and root.strip() else base)
+        if isinstance(command, str) and there != project:
+            # `OLDPWD=` in front: a `cd -` in the command is not taken for a way back to the
+            # project, where Grok's shell never was (the folder before is known only at run time).
+            prefix = f"OLDPWD= && cd -- {shlex.quote(there)} && "
+            tool_input["command"] = prefix + command
+            return {**payload, "tool_name": tool, "tool_input": tool_input, "cwd": project, _GROK_CD: prefix}
+        return {**payload, "tool_name": tool, "tool_input": tool_input, "cwd": project}
+    elif tool in ("Read", "Edit", "Write"):
+        path = next((tool_input[k] for k in _GROK_PATHS if isinstance(tool_input.get(k), str)), None)
+        if path is not None:
+            tool_input["file_path"] = path
+    return {**payload, "tool_name": tool, "tool_input": tool_input}
+
+
 def decide(payload: dict) -> dict | None:
+    payload = _as_claude(payload)
+    out = _decide(payload)
+    if isinstance(payload, dict) and payload.get(_GROK_CUT) and \
+            (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
+        # Grok cut a string in this input short: what runs is not what was read.
+        rules, _ = load_stored(os.environ.get("CLAUDE_PLUGIN_DATA"))
+        unattended = payload.get("permission_mode") in rules.unattended_modes
+        asked = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason")
+        reason = "Grok Build cut this input short, so what would run cannot be read"
+        reason = f"{asked}; {reason}" if asked else f"Boxdawn guard: {reason}"
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny" if unattended else "ask",
+            "permissionDecisionReason": reason + ("; nobody is present to approve it" if unattended else ""),
+        }}
+    prefix = payload.get(_GROK_CD) if isinstance(payload, dict) else None
+    updated = (out or {}).get("hookSpecificOutput", {}).get("updatedInput")
+    if prefix and isinstance(updated, dict) and isinstance(updated.get("command"), str) \
+            and updated["command"].startswith(prefix):
+        updated["command"] = updated["command"][len(prefix):]  # the line as Grok sent it, rewritten
+    return out
+
+
+def _decide(payload: dict) -> dict | None:
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
     if tool in _FILE_TOOLS:
@@ -481,7 +565,7 @@ def main() -> int:
         # hook input is UTF-8, so a Korean file name would stop the read.
         stdin = sys.stdin
         raw = stdin.buffer.read().decode("utf-8") if hasattr(stdin, "buffer") else stdin.read()
-        payload = json.loads(raw or "{}")
+        payload = _as_claude(json.loads(raw or "{}"))
         out = decide(payload)
         _snapshot_before(payload, out)
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a call through
