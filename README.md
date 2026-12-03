@@ -43,6 +43,29 @@ The same rules judge the commands Copilot runs with its `powershell` and `bash` 
 
 When the guard fails, Copilot refuses the command. When a hook runs past Copilot's time limit, Copilot lets the command through, so the guard refuses on its own after 10 seconds. Tested with Copilot CLI 1.0.106 on Windows; the macOS and Linux builds are the same as the Claude Code plugin's but have not been run under Copilot.
 
+### For a team or company
+
+An administrator can turn the guard on for everyone with Claude Code's [managed settings](https://code.claude.com/docs/en/managed-settings): the file `/etc/claude-code/managed-settings.json` on Linux and WSL, `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `C:\Program Files\ClaudeCode\managed-settings.json` on Windows, or the same settings through MDM. As in [plugins for organizations](https://code.claude.com/docs/en/plugins/org):
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "boxdawn": { "source": { "source": "github", "repo": "boxdawn/guard" } }
+  },
+  "enabledPlugins": { "boxdawn-guard@boxdawn": true },
+  "env": { "CLAUDE_CODE_SYNC_PLUGIN_INSTALL": "1" }
+}
+```
+
+By Claude Code's documentation, a plugin enabled this way is installed at the next session start and keeps loading when a user disables it at their own scope. Only one managed source applies by default: if your organization also sends managed settings from the claude.ai admin console, put these keys there. Adding `"allowManagedHooksOnly": true` lets only managed hooks and the hooks of plugins enabled this way run.
+
+What we measured: WSL Ubuntu 24.04, Claude Code 2.1.335, headless `claude -p` sessions with a stand-in model, each case run once, a command the guard denies:
+
+- After these settings had installed it, the guard still denied that command when the user set `"boxdawn-guard@boxdawn": false` or `"disableAllHooks": true` in `~/.claude/settings.json`, in the project's `.claude/settings.local.json` or through `--settings`; with `--setting-sources project`; after `claude plugin disable` and `claude plugin uninstall`; with `--dangerously-skip-permissions`; and after the agent itself wrote `false` for it into `~/.claude/settings.json`.
+- Without `CLAUDE_CODE_SYNC_PLUGIN_INSTALL`, four short `claude -p` sessions in a row ended before the install did and ran without the guard. With it, a session waited for the install (about 10 seconds on our connection, most of it the download) and then denied. A user who moved the guard's files out of `~/.claude/plugins` was left without it; with the variable in the managed `env`, the next session installed it again before its first command.
+
+Not measured: interactive sessions, a real model, native Linux, macOS, Windows, delivery through MDM or the admin console, installs behind a proxy or offline, a local administrator changing the managed settings (the documentation notes that on WSL `/etc/claude-code` is writable by the user too), and the guard's own files in `~/.claude/plugins` changed by hand (they sit in the user's home folder).
+
 Using the guard? Tell us in one line: [github.com/boxdawn/guard/discussions/141](https://github.com/boxdawn/guard/discussions/141).
 
 ## Bring back files
