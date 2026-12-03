@@ -7,8 +7,10 @@ plugin's data folder, outside the project (`--git-dir=<shadow>
 index and files are not written. Needs git 2.25 or later.
 
 In a snapshot: every file under the project folder, ignored ones too.
-Not in it, and named in the record: folders in `HEAVY`, folders in `BUILD` that
-the project's own git ignores, nested repositories,
+Not in it, and named in the record: folders in `HEAVY`, a Python virtual
+environment whatever its name (`_virtual_environment`: a file `pyvenv.cfg`, a `bin` or
+`Scripts` folder and nothing else of its own) where the project's own git tracks no
+file, folders in `BUILD` that the project's own git ignores, nested repositories,
 a folder that cannot be listed, on Windows a folder that is a link or
 junction, a file over `MAX_FILE_BYTES`, a file that could not be saved (one
 another program holds open, or a name git does not take, such as `nul` or
@@ -137,6 +139,23 @@ HEAVY = frozenset({"node_modules", ".venv", "venv", "__pycache__", ".next", ".to
 # while a late snapshot is still reading them, and on Windows those writes fail (measured
 # 11-23: 26 of 15,274 rewrites of 300 1 MB files). Elsewhere a folder of these names may be source.
 BUILD = frozenset({"target", "build", "dist", "out", "bin", "obj"})
+# What `python -m venv`, virtualenv and uv put at the top of a virtual environment. A folder that
+# holds anything else (a project made into its own environment) is not one.
+_VENV_TOP = frozenset({"pyvenv.cfg", "bin", "scripts", "lib", "lib64", "include", "share", "etc",
+                       ".gitignore", "cachedir.tag"})
+
+
+def _virtual_environment(entries) -> bool:
+    """A Python virtual environment: a file `pyvenv.cfg` (PEP 405), a `bin` or `Scripts` folder,
+    and nothing at the top but what an environment holds."""
+    names = {e.name.casefold(): e for e in entries}
+    try:
+        cfg = names.get("pyvenv.cfg")
+        return cfg is not None and cfg.is_file(follow_symlinks=False) and any(
+            n in names and names[n].is_dir(follow_symlinks=False) for n in ("bin", "scripts")) and \
+            all(n in _VENV_TOP for n in names)
+    except OSError:
+        return False
 MAX_FILE_BYTES = 50 * 1024 * 1024
 KEEP_SECONDS = 7 * 24 * 3600
 MAX_STORE_BYTES = 2 * 1024 ** 3
@@ -755,8 +774,8 @@ class Store:
         """Folders the snapshot does not go into, found without following a link."""
         out: dict[str, str] = {}
         self._special = []
-        stack, build = [""], []
-        while stack or build:
+        stack, build, venvs, kept = [""], [], [], set()
+        while stack or build or venvs:
             if not stack:
                 ignored = self._ignored_by_project(build, left)
                 for child in build:
@@ -765,6 +784,14 @@ class Store:
                     else:
                         stack.append(child)
                 build = []
+                holding = self._holding_tracked(left) if venvs else set()
+                for child in venvs:
+                    if holding is None or child.casefold() in holding:
+                        kept.add(child)  # git tracks a file there: source, walked into as any folder
+                        stack.append(child)
+                    else:
+                        out[child] = "virtual environment"
+                venvs = []
                 continue
             left()
             rel = stack.pop()
@@ -773,6 +800,12 @@ class Store:
             except OSError:
                 if rel:
                     out[rel] = "cannot be listed"
+                continue
+            if rel and rel not in kept and _virtual_environment(entries):
+                # A Python virtual environment, whatever its name (`env`, `.tts-venv`): tens of
+                # thousands of files, read again by every snapshot (measured 12-03: 4.2 s, 0.27 s
+                # without). Left out unless the project's git tracks a file in it.
+                venvs.append(rel)
                 continue
             for i, entry in enumerate(entries):
                 if i % 256 == 255:
@@ -814,6 +847,30 @@ class Store:
                 else:
                     stack.append(child)
         return out
+
+    def _holding_tracked(self, left) -> set[str] | None:
+        """Every folder (letter case folded) above a file the project's own repository tracks;
+        empty when the project has no repository of its own, None when git cannot tell."""
+        git = _git_exe(self.project)
+        if not os.path.isdir(os.path.join(self.project, ".git")):
+            return set()
+        if not git:
+            return None
+        remaining = left()
+        timeout = 2.0 if remaining is None else min(remaining, 2.0)
+        base = [git, "-c", "core.fsmonitor=false", "-C", self.project]
+        try:
+            tracked = subprocess.run([*base, "ls-files", "-z"], capture_output=True, timeout=timeout, env=Store._env())
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if tracked.returncode != 0:
+            return None
+        holding = set()
+        for p in tracked.stdout.split(b"\0"):
+            parts = os.fsdecode(p).casefold().split("/")[:-1]
+            for i in range(1, len(parts) + 1):
+                holding.add("/".join(parts[:i]))
+        return holding
 
     def _ignored_by_project(self, folders: list[str], left) -> set[str]:
         """Which of `folders` the project's own repository (its `.git` in the project folder)
@@ -1432,8 +1489,10 @@ def _cli(argv: list[str]) -> int:
         else:
             print(f"Nothing was put back: snapshot {target['n']} holds {total} files"
                   + (" and each was left as it is." if total else "."), file=sys.stderr)
-        for rel, reason in skipped.items():
+        for rel, reason in list(skipped.items())[:NAMED]:
             print(f"  left as it is: {_shown(rel)} ({reason})")
+        if len(skipped) > NAMED:  # a snapshot from before a folder was left out holds all its files
+            print(f"  left as it is: and {len(skipped) - NAMED} more")
         return 0 if back else 1
     print(_cli.__doc__, file=sys.stderr)
     return 1
