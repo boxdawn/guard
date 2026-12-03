@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -249,7 +251,43 @@ def _grep_without_secrets(tool_input: dict, ends: tuple[int, ...], cwd: str | No
     }}
 
 
+# Grok Build reads Claude Code plugins and runs their hooks, with its own tool names and input
+# keys (docs.grok.com/build/features/hooks; measured with grok 2.0.9 on Linux). Its shell runs
+# commands under `sh` on Linux and macOS; on Windows it may be PowerShell or Git Bash, which the
+# input does not say, so there its shell calls stay unread.
+_GROK_TOOLS = {"run_terminal_command": "Bash", "read_file": "Read", "grep": "Grep",
+               "search_replace": "Edit", "write": "Write"}
+_GROK_SHELL_READ = os.name != "nt"
+_GROK_PATHS = ("file_path", "target_file", "path")
+
+
+def _as_claude(payload):
+    """A Grok Build hook input as the Claude Code one it stands for; anything else as it is."""
+    if not isinstance(payload, dict) or payload.get("tool_name") not in _GROK_TOOLS:
+        return payload
+    tool = _GROK_TOOLS[payload["tool_name"]]
+    tool_input = payload.get("tool_input")
+    tool_input = dict(tool_input) if isinstance(tool_input, dict) else {}
+    if tool == "Bash":
+        if not _GROK_SHELL_READ:
+            return payload
+        folder, command = tool_input.get("working_directory"), tool_input.get("command")
+        if isinstance(folder, str) and folder.strip() and isinstance(command, str):
+            # Run there, judged against the session's folder: as the `cd` it amounts to. Absolute,
+            # so the line means the same when it does run there.
+            cwd = payload.get("cwd") or os.getcwd()
+            there = posixpath.normpath(posixpath.join(cwd, posixpath.expanduser(folder.strip())))
+            if there != posixpath.normpath(cwd):
+                tool_input["command"] = f"cd -- {shlex.quote(there)} && {command}"
+    elif tool in ("Read", "Edit", "Write"):
+        path = next((tool_input[k] for k in _GROK_PATHS if isinstance(tool_input.get(k), str)), None)
+        if path is not None:
+            tool_input["file_path"] = path
+    return {**payload, "tool_name": tool, "tool_input": tool_input}
+
+
 def decide(payload: dict) -> dict | None:
+    payload = _as_claude(payload)
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
     if tool in _FILE_TOOLS:
@@ -481,7 +519,7 @@ def main() -> int:
         # hook input is UTF-8, so a Korean file name would stop the read.
         stdin = sys.stdin
         raw = stdin.buffer.read().decode("utf-8") if hasattr(stdin, "buffer") else stdin.read()
-        payload = json.loads(raw or "{}")
+        payload = _as_claude(json.loads(raw or "{}"))
         out = decide(payload)
         _snapshot_before(payload, out)
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a call through
