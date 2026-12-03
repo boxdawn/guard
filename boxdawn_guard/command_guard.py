@@ -672,25 +672,98 @@ class _Judge:
 
     # stdin ──────────────────────────────────────────────────────────────
     def _stdin(self, node: Node) -> tuple[bool, Value]:
-        """(fed by heredoc / herestring, the text if it is known)."""
-        redirects = _statement_redirects(node)
-        for r in redirects:
-            if r.type == "herestring_redirect":
-                arg = r.named_children[-1] if r.named_children else None
-                return True, (None if arg is None else _value(arg, self.env))
-            if r.type == "heredoc_redirect":
-                body = next((c for c in r.named_children if c.type == "heredoc_body"), None)
-                if body is None:
-                    return True, ""
-                if any(c.type != "heredoc_content" for c in body.named_children):
-                    return True, None
-                return True, body.text.decode("utf-8", "replace")
-        return False, None
+        """(fed by heredoc / herestring, the text if it is known), for what a command passes on
+        (`cat <<EOF | psql`): every text that may be its stdin (`_stdin_texts`), joined."""
+        texts = self._stdin_texts(node)
+        if not texts:
+            return False, None
+        return True, None if any(t is None for t in texts) else "\n".join(texts)
 
-    def _stdin_is_output(self, node: Node) -> bool:
+    def _stdin_texts(self, node: Node) -> list[Value]:
+        """The texts that may be this command's stdin, each to be judged: the here-document or
+        here-string bash gives it (`_stdin_redirect`), and the first one on the command or on
+        the statement it is (`_stdin_first`), which versions up to 0.4.26 read, so that nothing
+        they judged goes unjudged. Empty when there is neither."""
+        picks = [r for r in (self._stdin_redirect(node), _stdin_first(_statement_redirects(node))) if r is not None]
+        return [self._redirect_text(r) for r in {r.id: r for r in picks}.values()]
+
+    def _redirect_text(self, r: Node) -> Value:
+        """What a here-string or here-document gives, None when known only at run time."""
+        if r.type == "herestring_redirect":
+            arg = r.named_children[-1] if r.named_children else None
+            return None if arg is None else _value(arg, self.env)
+        body = next((c for c in r.named_children if c.type == "heredoc_body"), None)
+        if body is None:
+            return ""
+        if any(c.type != "heredoc_content" for c in body.named_children):
+            return None
+        return body.text.decode("utf-8", "replace")
+
+    def _stdin_redirect(self, node: Node, redirects: Optional[list] = None) -> Optional[Node]:
+        """The here-document or here-string bash gives this command as stdin, on it or on the
+        chain, pipeline or `!` it ends (`cd x && bash <<EOF`). With more than one, the last
+        written: bash applies redirects left to right (`cat <<<a <<EOF`: the here-document). One
+        written after a here-document's mark sits inside that node; it is taken only where the
+        node reads without an error, or it may be the next command's (`bash <<EOF 2>&1 | cat
+        <<<x`). A here-document on another descriptor (`bash 3<<X`) is not stdin unless
+        something after its mark hands it on (see `_handed_on`)."""
+        found = []  # (where it takes effect, the redirect)
+        for r in _redirects_of(node) if redirects is None else redirects:
+            found.append((r.start_byte, r))
+            if r.type == "heredoc_redirect" and not r.has_error:
+                found += [(n.start_byte, n) for n in r.children_by_field_name("redirect")]
+        last, at = None, -1
+        for start, r in found:
+            if r.type not in ("herestring_redirect", "heredoc_redirect"):
+                continue
+            descriptor = next((c for c in r.children if c.type == "file_descriptor"), None)
+            if descriptor is not None and descriptor.text not in (b"", b"0"):
+                start = self._handed_on(r, descriptor.text.decode())
+                if start is None:
+                    continue  # `bash 3<<X`: fd 3, not stdin; stdin is still what it was
+            if start > at:
+                last, at = r, start
+        return last
+
+    def _handed_on(self, heredoc: Node, fd: str) -> Optional[int]:
+        """Where a here-document on descriptor `fd` is handed to stdin or named as a file after
+        its mark (`3<<X <&3`, `3<<X 4<&3 <&4`, `3<<X < /dev/fd/3`, `3<<X /dev/fd/3`; the grammar
+        puts these inside the here-document's node); its mark when the node has an error and that
+        cannot be told, or a target is known only at run time; None when it is not."""
+        if heredoc.has_error:
+            return heredoc.start_byte
+        holding = {int(fd)}  # the descriptors the here-document is on, as the redirects copy it
+        for n in heredoc.children_by_field_name("redirect"):
+            op = "".join(c.text.decode() for c in n.children if not c.is_named)
+            if n.type != "file_redirect" or op not in ("<", "<>", "<&", ">&"):
+                continue
+            descriptor = n.child_by_field_name("descriptor")
+            onto = int(descriptor.text) if descriptor is not None and descriptor.text.isdigit() else (
+                1 if op == ">&" else 0)
+            target = _value(n.child_by_field_name("destination"), self.env)
+            if target is None:
+                return n.start_byte
+            moved = op in ("<&", ">&") and target.endswith("-")  # `<&3-`: copied, then 3 closed
+            target = target[:-1] if moved else target
+            copies = (target.isdigit() and int(target) in holding if op in ("<&", ">&")
+                      else any(_names_fd(target, str(h)) for h in holding))
+            if copies:
+                holding.add(onto)
+            else:
+                holding.discard(onto)
+            if moved and target.isdigit() and int(target) != onto:
+                holding.discard(int(target))
+            if 0 in holding:
+                return n.start_byte
+        for a in heredoc.children_by_field_name("argument"):
+            target = _value(a, self.env)
+            if target is None or any(_names_fd(target, str(h)) for h in holding):
+                return a.start_byte
+        return None
+
+    def _stdin_is_output(self, node: Node, redirects: Optional[list] = None) -> bool:
         """`bash < <(curl …)`: stdin is another command's output, as through a pipe."""
-        redirects = _statement_redirects(node)
-        for r in redirects:
+        for r in _redirects_of(node) if redirects is None else redirects:
             op = "".join(c.text.decode() for c in r.children if not c.is_named)
             source = r.child_by_field_name("destination")
             descriptor = r.child_by_field_name("descriptor")
@@ -707,7 +780,7 @@ class _Judge:
         first, _ = self._final(name, args)
         if first not in _STDIN_TO_REMOTE:
             return False, None
-        redirects = _statement_redirects(node)
+        redirects = _redirects_of(node)
         for r in redirects:
             op = "".join(c.text.decode() for c in r.children if not c.is_named)
             descriptor = r.child_by_field_name("descriptor")
@@ -722,20 +795,35 @@ class _Judge:
             return (True, texts.pop()) if len(texts) == 1 else (False, None)
         return False, None
 
-    def _stdin_from_file(self, node: Node) -> bool:
-        """`bash < a.sh`: this command's stdin is a file of its own."""
-        redirects = _statement_redirects(node)
-        for r in redirects:
+    def _stdin_from_file(self, node: Node, redirects: Optional[list] = None, *, keeps_stdin: bool = False) -> bool:
+        """`bash < a.sh`: this command's stdin is a file of its own. With keeps_stdin, a
+        redirect that names the stdin the command has anyway (`_names_stdin`) is not."""
+        for r in _redirects_of(node) if redirects is None else redirects:
             op = "".join(c.text.decode() for c in r.children if not c.is_named)
             descriptor = r.child_by_field_name("descriptor")
             if r.type == "file_redirect" and op in ("<", "<>", "<&") and (
                     descriptor is None or descriptor.text == b"0"):
+                if keeps_stdin and self._names_stdin(op, _value(r.child_by_field_name("destination"), self.env)):
+                    continue
                 return True
         return False
 
-    def _stdin_is_device(self, node: Node) -> bool:
+    def _names_stdin(self, op: str, target: Value) -> bool:
+        """A redirect onto stdin that names the stdin the command has anyway: `<&0`, `<&00`,
+        `< /dev/stdin`, `< //dev/./stdin`, `< /proc/self/fd/0`, `cd / && … < dev/stdin`. A target
+        known only at run time, or a relative one in a folder not known, may."""
+        if target is None:
+            return True
+        if op == "<&":
+            target = target[:-1] if target.endswith("-") else target
+            return target.isdigit() and int(target) == 0
+        if target.startswith("/"):
+            return _names_fd(target, "0")
+        return any(w is None or _names_fd(self._absolute(target, w), "0") for w in self.workdirs or [self.cwd])
+
+    def _stdin_is_device(self, node: Node, redirects: Optional[list] = None) -> bool:
         """`psql app < /dev/null`: the file on stdin holds nothing to run."""
-        redirects = _statement_redirects(node)
+        redirects = _redirects_of(node) if redirects is None else redirects
         sources = [_value(r.child_by_field_name("destination"), self.env) for r in redirects
                    if r.type == "file_redirect" and r.child_by_field_name("destination") is not None
                    and "".join(c.text.decode() for c in r.children if not c.is_named) in ("<", "<>", "<&")
@@ -1161,7 +1249,15 @@ class _Judge:
         if name is None:
             self.flag("ask", "name.runtime", "the command name is only known at run time")
             return
-        fed, text = self._stdin(node)
+        # What bash gives the command as stdin, and what versions up to 0.4.26 read as it (the
+        # first here-document on the command or its statement): each is judged, so a line is
+        # never judged on less than before. `fed_now` is the first reading's, `fed_before` the other's.
+        redirects, before = _redirects_of(node), _statement_redirects(node)  # once: `.parent` is slow
+        now_r, first_r = self._stdin_redirect(node, redirects), _stdin_first(before)
+        texts = [self._redirect_text(r) for r in {r.id: r for r in (now_r, first_r) if r is not None}.values()]
+        fed, text = bool(texts), texts[0] if texts else None
+        fed_now, fed_before = now_r is not None, first_r is not None
+        either = not (fed_now and fed_before)  # one of the two readings has no here-document
         if not fed and self.reads_scripts:
             try:
                 fed, text = self._remote_stdin_file(node, name, args)
@@ -1171,7 +1267,7 @@ class _Judge:
             self._fetch_command(node, name, args)
         except Exception:  # noqa: BLE001 - it only adds an ask; the judgement below does not wait on it
             pass
-        if not fed and self._stdin_from_file(node) and not self._stdin_is_device(node):
+        if either and self._stdin_from_file(node, redirects) and not self._stdin_is_device(node, redirects):
             first, rest = self._final(name, args)
             r = self.rules
             if first in r.db_clients and not any(a in r.db_code_flags or a in r.db_file_flags for a in rest):
@@ -1179,15 +1275,24 @@ class _Judge:
             elif first == "cmd" and _cmd_code(rest) is False:
                 self.flag("ask", "code.inline_unknown_language", "`cmd` runs inline code this guard has no rules for")
         outer_stdin = self.stdin_now
-        substituted = not fed and self._stdin_is_output(node)
+        substituted = either and self._stdin_is_output(node, redirects)
         if substituted:
             first, rest = self._final(name, args)
             if first in self.rules.interpreters and not _code_or_file(first, rest, self.rules):
                 self.flag("ask", "pipe.into_interpreter", f"output of another command is run as `{first}` code")
         piped = node.id in self.piped or substituted
-        if self.stdin_local and not fed and not piped and not self._stdin_from_file(node):
+        # Inside `bash -c '…'`, the stdin that shell has: read by a command with none of its own
+        # or whose file on stdin names that same stdin (`< /dev/stdin`, `cd /dev && … < stdin`),
+        # and wherever versions up to 0.4.26 read it (they did not look up a chain).
+        extra = texts[1:]
+        if self.stdin_local and (
+                not fed_now and not piped and not self._stdin_from_file(node, redirects, keeps_stdin=True)
+                or not fed_before and not self._stdin_from_file(node, before) and not (
+                    node.id in self.piped or self._stdin_is_output(node, before))):
             how, base_text = self.stdin_base
-            if how == "fed":
+            if how == "fed" and fed:
+                extra.append(base_text)
+            elif how == "fed":
                 fed, text = True, base_text
             elif how == "pipe":
                 first, rest = self._final(name, args)
@@ -1198,6 +1303,8 @@ class _Judge:
         self.raw_args = [a.text.decode("utf-8", "replace") for a in _arguments(node)]
         try:
             self._judge(name, args, depth, stdin_fed=fed, stdin_text=text)
+            for more in extra:
+                self._judge_also(name, args, depth, more)
         finally:
             self.stdin_now = outer_stdin
             self.raw_args = outer_raw
@@ -1216,6 +1323,24 @@ class _Judge:
                 if n.type == "command" and n.id != node.id and self._named_secrets(*self._name_args(n)):
                     self.flag("deny", "secret.send", f"`{final}` sends what a secret file holds out")
                     break
+
+    def _judge_also(self, name: Value, args: list[Value], depth: int, text: Value) -> None:
+        """Judge the command once more, fed another text that may be its stdin. Each text is
+        judged on its own (joined, one could change how the other reads); a reason already
+        given is not given twice."""
+        start = len(self.findings)
+        self.stdin_now = ("fed", text)
+        self._judge(name, args, depth, stdin_fed=True, stdin_text=text)
+        given = set(zip((f.rule for f in self.findings[:start]), self.reasons[:start]))
+        keep = []
+        for i in range(start, len(self.findings)):
+            key = (self.findings[i].rule, self.reasons[i])
+            if key not in given:
+                given.add(key)
+                keep.append(i)
+        self.findings[start:] = [self.findings[i] for i in keep]
+        self.reasons[start:] = [self.reasons[i] for i in keep]
+        self.places[start:] = [self.places[i] for i in keep]
 
     def _judge(self, name: Value, args: list[Value], depth: int, *,
                stdin_fed: bool = False, stdin_text: Value = None) -> None:
@@ -1786,13 +1911,17 @@ class _Judge:
         # The first stage after a heredoc start is fed too.
         heredoc = node.parent is not None and node.parent.type == "heredoc_redirect"
         fed = stages if heredoc else stages[1:]
+        # `cd x && cat <<EOF | psql`: the heredoc and the pipe are the chain's last command's.
+        owner_end = owner
+        while owner_end is not None and owner_end.type == "list" and owner_end.named_children:
+            owner_end = owner_end.named_children[-1]
         r = self.rules
         for i, stage in enumerate(fed):
             command = _stage_command(stage)
             if command is None:
                 continue
             name, args = self._final(*self._name_args(command))
-            before = owner if heredoc and i == 0 else _stage_command(fed[i - 1] if heredoc else stages[i])
+            before = owner_end if heredoc and i == 0 else _stage_command(fed[i - 1] if heredoc else stages[i])
             text = self._output_text(before)
             if text is not None:
                 self.pipe_text[command.id] = text  # `echo 'DROP TABLE t' | ssh db psql`
@@ -2816,7 +2945,8 @@ def _literal_loop(node: Node) -> Optional[tuple[str, list[str]]]:
 
 def _redirects_of(node: Node) -> list[Node]:
     """The redirects bash gives to this command: its own, and the ones the grammar hangs on
-    the statement, chain or pipeline the command ends (`a && b 2>/dev/null`, `a | b > f`)."""
+    the statement, chain or pipeline the command ends (`a && b 2>/dev/null`, `a | b > f`,
+    `cd x && bash <<EOF`, `! bash <<EOF`)."""
     redirects = list(node.children_by_field_name("redirect"))
     # `.parent` walks down from the root each time: ask it once per level.
     up, parent = node, node.parent
@@ -2831,8 +2961,8 @@ def _redirects_of(node: Node) -> list[Node]:
 
 
 def _statement_redirects(node: Node) -> list[Node]:
-    """This command's own redirects and the ones of the statement it is. `! cmd <<EOF`: the
-    grammar hangs them past the `!` (a redirected_statement over the negated_command)."""
+    """This command's own redirects and the ones of the statement it is, past `!`: where
+    versions up to 0.4.26 looked for its stdin (not up a chain or pipeline)."""
     redirects = list(node.children_by_field_name("redirect"))
     parent = node.parent
     while parent is not None and parent.type == "negated_command":
@@ -2840,6 +2970,22 @@ def _statement_redirects(node: Node) -> list[Node]:
     if parent is not None and parent.type == "redirected_statement":
         redirects += parent.children_by_field_name("redirect")
     return redirects
+
+
+def _stdin_first(before: list[Node]) -> Optional[Node]:
+    """The first here-document or here-string in a command's `_statement_redirects`, on any
+    descriptor: what versions up to 0.4.26 read as the command's stdin."""
+    return next((r for r in before if r.type in ("herestring_redirect", "heredoc_redirect")), None)
+
+
+def _names_fd(path: str, fd: str) -> bool:
+    """The path names this process's descriptor `fd`: `/dev/fd/3`, `//dev/./fd/3`,
+    `/proc/self/fd/3`, and for fd 0 also `/dev/stdin`."""
+    path = posixpath.normpath(re.sub(r"/+", "/", path))
+    if int(fd) == 0 and path in _STDIN_FILES:
+        return True
+    m = re.fullmatch(r"/(?:dev/fd|proc/[^/]+/fd)/(\d+)", path)
+    return m is not None and int(m.group(1)) == int(fd)
 
 
 def _arguments(node: Node) -> list[Node]:
