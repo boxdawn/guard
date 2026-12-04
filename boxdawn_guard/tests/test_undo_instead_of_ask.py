@@ -23,7 +23,7 @@ def _its_own_setting_on(monkeypatch):
 
 
 COVERED = ["git reset --hard", "git reset --hard HEAD", "git checkout -- .", "git restore .", "git checkout .",
-           "git stash", "git stash push -u", "git stash pop"]
+           "git stash", "git stash push", "git stash pop"]
 
 
 def _decision(payload):
@@ -172,6 +172,9 @@ def test_something_staged_keeps_the_ask(project):
 
 
 @pytest.mark.parametrize("command", ["git stash -a", "git stash --all", "git stash push --all",
+                                     # `-u` cleans untracked folders: a repository git does not take for
+                                     # one loses its `.git`, which the snapshot leaves out (12-04 review)
+                                     "git stash -u", "git stash push -u", "git stash --include-untracked",
                                      "git reset --hard HEAD~1", "git reset --hard origin/main"])
 def test_what_takes_ignored_files_or_moves_head_keeps_the_ask(project, command):
     assert _decision(_payload(project, command)) == "ask"
@@ -227,3 +230,18 @@ def test_quiet_flags_are_fine(project):
 def test_a_snapshot_that_cannot_be_taken_keeps_the_ask(project, monkeypatch):
     monkeypatch.setattr(undo, "SUPPORTED", ())
     assert _decision(_payload(project, "git reset --hard")) == "ask"
+
+
+def test_stash_u_keeps_the_ask_where_a_repository_git_does_not_take_for_one_would_be_cleaned(project):
+    # A repository inside the project whose `HEAD` was emptied (as after a crash) is left out of the
+    # snapshot as a repository, but git takes it for an ordinary folder: `git stash -u` would save its
+    # files and clean the folder away, `.git` and its history with it.
+    inner = os.path.join(project, "vendor", "lib")
+    os.makedirs(inner)
+    _git(inner, "init", "-q")
+    _write(inner, "keep.c", b"int v;\n")
+    _git(inner, "add", "-A")
+    _git(inner, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "only here")
+    _write(inner, ".git/HEAD", b"")
+    assert _decision(_payload(project, "git stash -u")) == "ask"
+    assert _decision(_payload(project, "git stash")) is None  # tracked files only: the folder stays

@@ -503,14 +503,17 @@ def _undo_can_take(payload: dict, tool: str, verdict) -> bool:
 
 
 # The only lines a snapshot may answer: one git command, written out, toward HEAD and this
-# folder's files. `-q`/`--quiet` may go anywhere after the subcommand.
+# folder's files. `-q`/`--quiet` may go anywhere after the subcommand. Not `git stash -u`: it
+# also cleans untracked folders away, and a repository inside the project that git does not
+# take for one (an emptied `HEAD`, as after a crash) loses its `.git`, which the snapshot leaves
+# out as a repository; an untracked link is cleaned through to the folder it points at.
 _Q = r"(?:[ \t]+(?:-q|--quiet))*"
 _UNDO_LINE = re.compile(
     r"[ \t]*git[ \t]+(?:"
     rf"reset{_Q}[ \t]+--hard{_Q}(?:[ \t]+HEAD)?{_Q}"
     rf"|checkout{_Q}(?:[ \t]+--)?[ \t]+\.{_Q}"
     rf"|restore{_Q}(?:[ \t]+--)?[ \t]+\.{_Q}"
-    rf"|stash(?:[ \t]+push)?{_Q}(?:[ \t]+(?:-u|--include-untracked)){{0,1}}{_Q}"
+    rf"|stash(?:[ \t]+push)?{_Q}"
     rf"|stash[ \t]+(?:pop|apply){_Q}"
     r")[ \t]*")
 
