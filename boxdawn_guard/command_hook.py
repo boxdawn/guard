@@ -26,9 +26,10 @@ import subprocess
 import sys
 
 from boxdawn_guard import block_log, judgment_log, messages_ko, secret_files, undo
-from boxdawn_guard.command_guard import WRITING_TOOLS, evaluate, evaluate_file_tool, writes_guard_off
+from boxdawn_guard.command_guard import evaluate, evaluate_file_tool
 from boxdawn_guard.rules_bundle import load_stored
 from boxdawn_guard.powershell_guard import evaluate_powershell
+from boxdawn_guard.settings_paths import WRITING_TOOLS, claude_dirs as _claude_dirs, writes_guard_off
 
 
 # Reading with these is no less a read, but they get no `onFailure: block`: a
@@ -36,12 +37,6 @@ from boxdawn_guard.powershell_guard import evaluate_powershell
 # the writing tools are asked about only for what turns this guard off.
 _FILE_TOOLS = {"Read": ("file_path",), "Grep": ("path", "glob"),
                **{tool: ("file_path",) for tool in WRITING_TOOLS}}
-_CLAUDE_DIRS = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA")
-
-
-def _claude_dirs() -> dict:
-    """Where Claude Code keeps its settings and plugins, and this guard's own files, as set for this session."""
-    return {k: os.environ[k] for k in _CLAUDE_DIRS if os.environ.get(k, "").strip()}
 # The guard's own `undo` command line, as it is usually typed. Not a wall: a line that hides it is not seen.
 _UNDO = re.compile(r"(?i)bdxguard(?:\.exe)?[\"']?\s+undo\b")
 _UNDO_RESTORE = re.compile(r"(?i)bdxguard(?:\.exe)?[\"']?\s+undo\s+restore\b")
