@@ -26,14 +26,22 @@ import subprocess
 import sys
 
 from boxdawn_guard import block_log, judgment_log, messages_ko, secret_files, undo
-from boxdawn_guard.command_guard import evaluate, evaluate_file_tool
+from boxdawn_guard.command_guard import WRITING_TOOLS, evaluate, evaluate_file_tool, writes_guard_off
 from boxdawn_guard.rules_bundle import load_stored
 from boxdawn_guard.powershell_guard import evaluate_powershell
 
 
 # Reading with these is no less a read, but they get no `onFailure: block`: a
-# broken guard must not stop a session from opening any file.
-_FILE_TOOLS = {"Read": ("file_path",), "Grep": ("path", "glob")}
+# broken guard must not stop a session from opening any file. Nor from changing one:
+# the writing tools are asked about only for what turns this guard off.
+_FILE_TOOLS = {"Read": ("file_path",), "Grep": ("path", "glob"),
+               **{tool: ("file_path",) for tool in WRITING_TOOLS}}
+_CLAUDE_DIRS = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA")
+
+
+def _claude_dirs() -> dict:
+    """Where Claude Code keeps its settings and plugins, and this guard's own files, as set for this session."""
+    return {k: os.environ[k] for k in _CLAUDE_DIRS if os.environ.get(k, "").strip()}
 # The guard's own `undo` command line, as it is usually typed. Not a wall: a line that hides it is not seen.
 _UNDO = re.compile(r"(?i)bdxguard(?:\.exe)?[\"']?\s+undo\b")
 _UNDO_RESTORE = re.compile(r"(?i)bdxguard(?:\.exe)?[\"']?\s+undo\s+restore\b")
@@ -309,10 +317,19 @@ def _as_claude(payload):
     return {**payload, "tool_name": tool, "tool_input": tool_input}
 
 
+def _path_judged(payload: dict) -> bool:
+    """A writing tool given a path: judged on that path only, which a cut in its content
+    (Grok's `toolInputTruncated`, at 128 KiB) does not change. A path longer than any system
+    takes (32,767 characters on Windows) may be the string that was cut: that one, or none,
+    asks as before."""
+    path = (payload.get("tool_input") or {}).get("file_path") if isinstance(payload.get("tool_input"), dict) else None
+    return payload.get("tool_name") in WRITING_TOOLS and isinstance(path, str) and 0 < len(path.strip()) <= 32767
+
+
 def decide(payload: dict) -> dict | None:
     payload = _as_claude(payload)
     out = _decide(payload)
-    if isinstance(payload, dict) and payload.get(_GROK_CUT) and \
+    if isinstance(payload, dict) and payload.get(_GROK_CUT) and not _path_judged(payload) and \
             (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
         # Grok cut a string in this input short: what runs is not what was read.
         rules, _ = load_stored(os.environ.get("CLAUDE_PLUGIN_DATA"))
@@ -337,8 +354,20 @@ def _decide(payload: dict) -> dict | None:
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
     if tool in _FILE_TOOLS:
+        if tool in WRITING_TOOLS and not isinstance(tool_input, dict):
+            return None  # no path to judge
         paths = [tool_input.get(k) for k in _FILE_TOOLS[tool]]
-        paths = [g for p in paths if isinstance(p, str) for g in _globs(p.strip())]
+        if tool in WRITING_TOOLS:
+            # The path as written only: nothing is looked up on disk or on the network, and an
+            # ordinary change ends here, before the guard's own records or rules are read.
+            paths = [p for p in paths if isinstance(p, str) and p.strip()]
+            cwd = payload.get("cwd")
+            cwd = cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()
+            if not any(writes_guard_off(p, cwd=cwd, home=os.path.expanduser("~"), claude_dirs=_claude_dirs())
+                       for p in paths):
+                return None
+        else:
+            paths = [g for p in paths if isinstance(p, str) for g in _globs(p.strip())]
         if tool == "Grep":
             paths = _with_secret_folder(paths, tool_input, payload.get("cwd"))
         if not paths:
@@ -361,7 +390,7 @@ def _decide(payload: dict) -> dict | None:
         "unattended": payload.get("permission_mode") in rules.unattended_modes,
     }
     if tool in _FILE_TOOLS:
-        verdict = evaluate_file_tool(tool, paths, **where)
+        verdict = evaluate_file_tool(tool, paths, claude_dirs=_claude_dirs(), **where)
     else:
         verdict = (evaluate if tool == "Bash" else evaluate_powershell)(
             tool_input["command"], known_env=known_env, **where)
