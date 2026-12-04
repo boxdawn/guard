@@ -141,6 +141,9 @@ _TABLE = (
      "`claude {0}`: 다음 세션부터 Claude Code 플러그인을 끕니다 (이 차단기도 플러그인입니다)"),
     ("`{}` is a Claude Code settings file: a change there can turn hooks, plugins and this guard off",
      "`{0}`: Claude Code 설정 파일입니다. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
+    ("`{}` changes `{}`, a Claude Code settings or plugin file: a change there can turn hooks, plugins and this "
+     "guard off",
+     "`{0}`: Claude Code 설정·플러그인 파일을 바꿉니다: `{1}`. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
     ("`firebase {}` deletes or takes down cloud resources", "`firebase {0}`: 클라우드 자원을 지우거나 내립니다"),
     ("`{}` runs code written in Base64", "`{0}`: Base64 로 감춘 코드를 실행합니다"),
     ("`{}` erases a disk or volume", "`{0}`: 디스크나 볼륨을 지웁니다"),
