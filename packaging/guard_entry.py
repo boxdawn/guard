@@ -34,6 +34,22 @@ if sys.argv[1:2] == ["ci-notice"]:
 if sys.argv[1:2] == ["copilot-hook"]:
     from boxdawn_guard.copilot_hook import main
 else:
+    # An ordinary Write or Edit ends here, with the same no decision `command_hook` gives it,
+    # before the judging code loads (most of the hook's time). Anything else reads on as before.
+    import io
+    try:
+        raw = sys.stdin.buffer.read()
+    except Exception:  # noqa: BLE001 - no stdin to read: `command_hook` says what to do
+        raw = None
+    if raw is not None:
+        from boxdawn_guard.settings_paths import ordinary_change
+        try:
+            fast = ordinary_change(raw)
+        except Exception:  # noqa: BLE001 - unsure: the judging code decides
+            fast = False
+        if fast:
+            sys.exit(0)
+        sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
     from boxdawn_guard.command_hook import main
 
 sys.exit(main())
