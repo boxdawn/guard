@@ -33,7 +33,7 @@
     "undo_instead_of_git_asks": {
       "type": "boolean",
       "title": "Let a snapshot stand in for asking about git reset --hard and the like",
-      "description": "With snapshots on, a line that is only `git reset --hard`, `git checkout -- .`, `git restore .` or `git stash` in the project's own repository, and only rewrites files a snapshot holds, goes on without asking once its snapshot is taken, also where nobody is there to approve it (bypassPermissions). Anything else on the line, a doubt about which files git reaches, or a snapshot that is late or leaves a file out keeps the ask.",
+      "description": "With snapshots on, a line that is only `git reset --hard`, `git checkout -- .`, `git restore .` or `git stash` (not `git stash -u`, which cleans untracked folders away) in the project's own repository, and only rewrites files a snapshot holds, goes on without asking once its snapshot is taken, also where nobody is there to approve it (bypassPermissions). Anything else on the line, a doubt about which files git reaches, or a snapshot that is late or leaves a file out keeps the ask.",
       "default": false
     },
     "judgment_log": {
