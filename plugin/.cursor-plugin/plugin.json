@@ -1,0 +1,9 @@
+{
+  "name": "boxdawn-guard",
+  "displayName": "Boxdawn guard",
+  "description": "Judges each shell command, and each read of a secret file by name, before Grok Build runs it: deny, ask, or no decision.",
+  "author": { "name": "Boxdawn" },
+  "license": "FSL-1.1-ALv2",
+  "hooks": "./hooks/cursor-hooks.json",
+  "skills": []
+}

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": ". \"${CLAUDE_PLUGIN_ROOT}/scripts/cursor.ps1\"",
+        "timeout": 15,
+        "failClosed": true
+      }
+    ],
+    "beforeReadFile": [
+      {
+        "command": ". \"${CLAUDE_PLUGIN_ROOT}/scripts/cursor.ps1\"",
+        "timeout": 15
+      }
+    ]
+  }
+}
