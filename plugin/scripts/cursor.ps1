@@ -2,7 +2,7 @@ echo `# <#` >/dev/null
 # Grok Build desktop runs a hook command in PowerShell on Windows and in sh elsewhere, the same
 # command: `. "<plugin>/scripts/cursor.ps1"`. sh reads this part and leaves at `exec`;
 # PowerShell takes it for a comment and reads the part below.
-r="${CURSOR_PLUGIN_ROOT:-.}"
+r="${CLAUDE_PLUGIN_ROOT:-${CURSOR_PLUGIN_ROOT:-.}}"
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) b=macos-arm64 ;;
   Darwin-*) b=macos-x64 ;;

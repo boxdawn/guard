@@ -196,7 +196,9 @@ def test_the_app_reads_its_own_manifest_and_hooks():
     assert set(hooks) == {"beforeShellExecution", "beforeReadFile"}
     for event, entries in hooks.items():
         (entry,) = entries
-        assert entry["command"] == '. "${CURSOR_PLUGIN_ROOT}/scripts/cursor.ps1"'
+        # The desktop app fills in ${CLAUDE_PLUGIN_ROOT} as it does ${CURSOR_PLUGIN_ROOT} (read in its
+        # code); Grok Build's terminal sets CLAUDE_PLUGIN_ROOT for a Claude plugin's hooks (measured 12-03).
+        assert entry["command"] == '. "${CLAUDE_PLUGIN_ROOT}/scripts/cursor.ps1"'
         assert entry.get("failClosed", False) == (event == "beforeShellExecution")
 
 
