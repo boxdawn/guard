@@ -1,0 +1,209 @@
+"""The Grok Build desktop (formerly Cursor) hooks: inputs and answers as measured on Cursor 3.28.7."""
+from __future__ import annotations
+
+import io
+import json
+import os
+
+import pytest
+
+pytest.importorskip("tree_sitter_bash")
+
+from boxdawn_guard import command_hook, cursor_hook
+
+_helper = os.environ.get("BDX_PSPARSE")
+needs_helper = pytest.mark.skipif(not (_helper and os.path.isfile(_helper)),
+                                  reason="BDX_PSPARSE (bdxpsparse.exe) not built")
+_PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "plugin")
+
+
+@pytest.fixture(autouse=True)
+def _no_project_env(monkeypatch):
+    monkeypatch.delenv("CURSOR_PROJECT_DIR", raising=False)
+
+
+def _common(event, roots):
+    return {"conversation_id": "c", "generation_id": "g", "model": "m", "hook_event_name": event,
+            "cursor_version": "3.28.7", "workspace_roots": list(roots), "transcript_path": None}
+
+
+def _shell(command, roots=("/C:/work/proj",)):
+    return {**_common("beforeShellExecution", roots), "command": command, "cwd": "", "sandbox": False}
+
+
+def _read(path, roots=("/C:/work/proj",)):
+    return {**_common("beforeReadFile", roots), "file_path": path, "content": "X=1", "attachments": []}
+
+
+def _run(monkeypatch, capsys, stdin):
+    monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+    assert cursor_hook.main() == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def _verdicts(monkeypatch, by_shell):
+    def decide(payload):
+        said = by_shell[payload["tool_name"]]
+        return None if said is None else {"hookSpecificOutput": {
+            "permissionDecision": said, "permissionDecisionReason": f"Boxdawn guard: {payload['tool_name']}"}}
+    monkeypatch.setattr(cursor_hook, "_SHELLS", tuple(by_shell))
+    monkeypatch.setattr(command_hook, "decide", decide)
+
+
+def test_a_denied_command_says_why_to_both_readers():
+    out = cursor_hook.decide(_shell("rm -rf /"))
+    assert out["permission"] == "deny"
+    assert out["user_message"] == out["agent_message"]
+    assert out["user_message"].startswith("Boxdawn guard: ")
+
+
+def test_an_ordinary_command_is_allowed_out_loud(monkeypatch, capsys):
+    # failClosed stops a hook that prints nothing, so no decision still has to answer.
+    assert _run(monkeypatch, capsys, json.dumps(_shell("echo hello"))) == {"permission": "allow"}
+
+
+@needs_helper
+@pytest.mark.parametrize("command", [
+    "Remove-Item -Recurse -Force C:\\Users\\someone\\Documents",
+    "ri -r -fo C:\\Users\\someone\\Documents",
+])
+def test_powershell_rules_run_though_the_shell_is_not_named(monkeypatch, command):
+    monkeypatch.setattr(cursor_hook, "_SHELLS", ("PowerShell", "Bash"))
+    assert cursor_hook.decide(_shell(command))["permission"] == "deny"
+
+
+def test_one_deny_among_the_shells_is_enough(monkeypatch):
+    _verdicts(monkeypatch, {"PowerShell": None, "Bash": "deny"})
+    assert cursor_hook.decide(_shell("anything")) == {
+        "permission": "deny", "user_message": "Boxdawn guard: Bash", "agent_message": "Boxdawn guard: Bash"}
+
+
+def test_an_ask_from_every_shell_asks(monkeypatch):
+    _verdicts(monkeypatch, {"PowerShell": "ask", "Bash": "ask"})
+    assert cursor_hook.decide(_shell("anything"))["permission"] == "ask"
+
+
+def test_an_ask_from_one_shell_alone_does_not(monkeypatch):
+    # One set of rules asks about most commands written for the other shell.
+    _verdicts(monkeypatch, {"PowerShell": "ask", "Bash": None})
+    assert cursor_hook.decide(_shell("anything")) == {"permission": "allow"}
+
+
+def test_one_shell_where_only_one_runs(monkeypatch):
+    _verdicts(monkeypatch, {"Bash": "ask"})
+    assert cursor_hook.decide(_shell("anything"))["permission"] == "ask"
+
+
+def test_a_secret_file_read_is_denied_not_asked():
+    # beforeReadFile takes only allow or deny: Claude Code's ask about a secret file is a deny here.
+    out = cursor_hook.decide(_read("C:/work/proj/.env"))
+    assert out["permission"] == "deny"
+    assert out["user_message"].startswith("Boxdawn guard: ")
+
+
+def test_an_ordinary_file_read_is_allowed():
+    assert cursor_hook.decide(_read("C:/work/proj/src/app.py")) == {"permission": "allow"}
+
+
+def test_a_read_goes_on_when_the_guard_fails(monkeypatch, capsys):
+    def broken(_):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(command_hook, "decide", broken)
+    assert _run(monkeypatch, capsys, json.dumps(_read("C:/work/proj/.env"))) == {"permission": "allow"}
+
+
+def test_another_event_is_let_through():
+    assert cursor_hook.decide({**_common("afterFileEdit", ["/C:/work/proj"])}) == {"permission": "allow"}
+
+
+@pytest.mark.parametrize("root, want", [
+    ("/C:/Users/me/proj", "C:/Users/me/proj"),
+    ("/c:/Users/me/proj", "c:/Users/me/proj"),
+    ("/home/me/proj", "/home/me/proj"),
+])
+def test_workspace_roots_become_paths(root, want):
+    assert cursor_hook._project(_shell("x", [root])) == want
+
+
+def test_the_project_variable_comes_before_workspace_roots(monkeypatch):
+    monkeypatch.setenv("CURSOR_PROJECT_DIR", "C:\\Users\\me\\한글폴더")
+    assert cursor_hook._project(_shell("x", ["/C:/other"])) == "C:\\Users\\me\\한글폴더"
+
+
+def test_a_cwd_from_the_app_comes_first(monkeypatch):
+    monkeypatch.setenv("CURSOR_PROJECT_DIR", "C:\\Users\\me\\a")
+    assert cursor_hook._project({**_shell("x"), "cwd": "C:\\Users\\me\\b"}) == "C:\\Users\\me\\b"
+
+
+def test_the_plugin_folder_is_never_taken_for_the_project(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(command_hook, "decide", lambda p: seen.update(p))
+    cursor_hook.decide(_shell("echo hi"))
+    assert seen["cwd"] == "C:/work/proj"
+
+
+def test_no_project_is_refused():
+    assert cursor_hook.decide(_shell("echo hi", []))["permission"] == "deny"
+
+
+def test_no_snapshot_and_no_record(monkeypatch):
+    # Nothing in the app lists or puts back snapshots, nor shows the record.
+    monkeypatch.setattr(command_hook, "decide", lambda p: None)
+    cursor_hook.decide(_shell("echo hi"))
+    assert os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] == "false"
+    assert os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] == "false"
+
+
+def test_a_bom_is_read(monkeypatch, capsys):
+    class Bytes:
+        buffer = io.BytesIO(b"\xef\xbb\xbf" + json.dumps(_shell("echo hi")).encode("utf-8"))
+
+    monkeypatch.setattr("sys.stdin", Bytes)
+    assert cursor_hook.main() == 0
+    assert json.loads(capsys.readouterr().out) == {"permission": "allow"}
+
+
+@pytest.mark.parametrize("stdin", ["not json", "[]"])
+def test_broken_input_is_refused(monkeypatch, capsys, stdin):
+    assert _run(monkeypatch, capsys, stdin)["permission"] == "deny"
+
+
+def test_a_crash_in_the_rules_is_refused(monkeypatch, capsys):
+    def broken(_):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(command_hook, "decide", broken)
+    assert _run(monkeypatch, capsys, json.dumps(_shell("echo hi")))["permission"] == "deny"
+
+
+def test_no_command_is_refused():
+    assert cursor_hook.decide({**_shell("x"), "command": None})["permission"] == "deny"
+
+
+def test_the_address_of_the_person_is_not_read(monkeypatch, capsys):
+    payload = {**_shell("rm -rf /"), "user_email": "someone@example.com"}
+    assert "someone" not in json.dumps(_run(monkeypatch, capsys, json.dumps(payload)))
+
+
+def test_the_app_reads_its_own_manifest_and_hooks():
+    with open(os.path.join(_PLUGIN, ".cursor-plugin", "plugin.json"), encoding="utf-8") as f:
+        manifest = json.load(f)
+    assert manifest["name"] == "boxdawn-guard"
+    assert manifest["skills"] == []  # the skills call Claude Code's data folder, which the app does not give
+    with open(os.path.join(_PLUGIN, manifest["hooks"]), encoding="utf-8") as f:
+        hooks = json.load(f)["hooks"]
+    assert set(hooks) == {"beforeShellExecution", "beforeReadFile"}
+    for event, entries in hooks.items():
+        (entry,) = entries
+        assert entry["command"] == '. "${CURSOR_PLUGIN_ROOT}/scripts/cursor.ps1"'
+        assert entry.get("failClosed", False) == (event == "beforeShellExecution")
+
+
+def test_the_launcher_is_one_file_for_both_shells():
+    with open(os.path.join(_PLUGIN, "scripts", "cursor.ps1"), "rb") as f:
+        text = f.read()
+    assert b"\r" not in text  # sh reads it too
+    assert max(text) < 128  # Windows PowerShell reads a file without a BOM in the system code page
+    assert text.startswith(b"echo `# <#` >/dev/null\n")
+    assert text.count(b"cursor-hook") == 2
