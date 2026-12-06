@@ -12,8 +12,10 @@ deny, an ask needs both (one set alone asks about most commands written for the 
 Codex does not take an ask: it marks the hook as failed and runs the command, or, with the
 hook's `onFailure: "block"`, refuses it without the guard's reason. So no ask is printed.
 With nobody there to approve (`permission_mode` `bypassPermissions`, Codex's approval policy
-`never`) the ask is a deny, as in Claude Code; with someone there it is no decision, and
-Codex's own sandbox and approvals apply.
+`never`) the ask is a deny, as in Claude Code. With someone there it is no decision, and
+Codex's own sandbox and approvals apply, but for a secret file read or sent: that is a deny,
+as in Grok Build desktop, where a file read cannot ask either. What a command shows the model
+cannot be taken back.
 
 Codex runs the hook itself in the session's shell (PowerShell on Windows), hence the `&` in
 `commandWindows`.
@@ -28,6 +30,8 @@ import os
 import sys
 
 _SHELLS = ("PowerShell", "Bash") if os.name == "nt" else ("Bash",)
+# Asks that are a deny here even with someone there: a secret file's contents read or sent.
+_SECRET_RULES = frozenset({"secret.read", "secret.send"})
 
 
 def _deny(reason: str) -> dict:
@@ -63,12 +67,18 @@ def decide(payload: dict) -> dict | None:
         return _verdict(command_hook.decide(
             {"tool_name": shell, "tool_input": {"command": command}, "cwd": cwd, "permission_mode": mode}))
 
-    verdicts = [judge(shell, "default") for shell in _SHELLS]
-    for decision, reason in verdicts:
+    verdicts = []
+    for shell in _SHELLS:
+        decision, reason = judge(shell, "default")
+        verdicts.append((decision, reason, command_hook.last_rules()))
+    for decision, reason, _ in verdicts:
         if decision == "deny":
             return _deny(reason)
-    if not all(decision == "ask" for decision, _ in verdicts):
+    if not all(decision == "ask" for decision, _, _ in verdicts):
         return None
+    for _, reason, rules in verdicts:
+        if rules & _SECRET_RULES:
+            return _deny(reason)
     # The rules ask. Judged again in the session's own mode, an ask with nobody to approve is a deny.
     decision, reason = judge(_SHELLS[0], payload.get("permission_mode"))
     return _deny(reason) if decision == "deny" else None

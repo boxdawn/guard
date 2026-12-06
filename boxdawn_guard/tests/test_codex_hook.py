@@ -36,16 +36,21 @@ def _decision(out):
     return (out or {}).get("hookSpecificOutput", {}).get("permissionDecision")
 
 
-def _verdicts(monkeypatch, by_shell):
-    """Each shell's rules say `by_shell[shell]` in an attended session; with nobody there an ask is a deny."""
+def _verdicts(monkeypatch, by_shell, rules_by_shell=None):
+    """Each shell's rules say `by_shell[shell]` in an attended session, finding `rules_by_shell[shell]`;
+    with nobody there an ask is a deny."""
+    last = {"rules": frozenset()}
+
     def decide(payload):
         said = by_shell[payload["tool_name"]]
+        last["rules"] = frozenset((rules_by_shell or {}).get(payload["tool_name"], ()))
         if said == "ask" and payload.get("permission_mode") in ("bypassPermissions", "dontAsk"):
             said = "deny"
         return None if said is None else {"hookSpecificOutput": {
             "permissionDecision": said, "permissionDecisionReason": f"Boxdawn guard: {payload['tool_name']}"}}
     monkeypatch.setattr(codex_hook, "_SHELLS", tuple(by_shell))
     monkeypatch.setattr(command_hook, "decide", decide)
+    monkeypatch.setattr(command_hook, "last_rules", lambda: last["rules"])
 
 
 def test_a_denied_command_says_why():
@@ -103,10 +108,41 @@ def test_an_ask_is_never_printed(monkeypatch, capsys, mode, said):
     assert _decision(_run(monkeypatch, capsys, json.dumps(_call("anything", mode=mode)))) in (None, "deny")
 
 
-def test_a_secret_file_read_by_a_shell_command(tmp_path):
+@pytest.mark.parametrize("mode", ["default", "bypassPermissions"])
+def test_a_secret_file_read_by_a_shell_command_is_denied_with_someone_there_too(tmp_path, mode):
+    # Measured on Linux before this: with someone there `cat .env` ran and the model got the file.
     (tmp_path / ".env").write_text("X=1", encoding="utf-8")
-    assert codex_hook.decide(_call("cat .env", cwd=str(tmp_path))) is None
-    assert _decision(codex_hook.decide(_call("cat .env", cwd=str(tmp_path), mode="bypassPermissions"))) == "deny"
+    out = codex_hook.decide(_call("cat .env", cwd=str(tmp_path), mode=mode))
+    assert _decision(out) == "deny"
+    assert ".env" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("rule", ["secret.read", "secret.send"])
+def test_a_secret_ask_is_a_deny_with_someone_there(monkeypatch, rule):
+    _verdicts(monkeypatch, {"PowerShell": "ask", "Bash": "ask"}, {"Bash": {rule}})
+    assert _decision(codex_hook.decide(_call("anything", mode="default"))) == "deny"
+
+
+@pytest.mark.parametrize("rule", ["git.reset_hard", "git.clean", "rm.outside", "claude.settings"])
+def test_another_ask_stays_no_decision_with_someone_there(monkeypatch, rule):
+    _verdicts(monkeypatch, {"PowerShell": "ask", "Bash": "ask"}, {"PowerShell": {rule}, "Bash": {rule}})
+    assert codex_hook.decide(_call("anything", mode="default")) is None
+
+
+def test_a_secret_ask_from_one_shell_alone_is_no_decision(monkeypatch):
+    # An ask still needs both sets of rules, secret or not.
+    _verdicts(monkeypatch, {"PowerShell": None, "Bash": "ask"}, {"Bash": {"secret.read"}})
+    assert codex_hook.decide(_call("anything", mode="default")) is None
+
+
+def test_the_guard_says_which_rules_its_last_call_found(tmp_path):
+    (tmp_path / ".env").write_text("X=1", encoding="utf-8")
+    command_hook.decide({"tool_name": "Bash", "tool_input": {"command": "cat .env"}, "cwd": str(tmp_path)})
+    assert "secret.read" in command_hook.last_rules()
+    command_hook.decide({"tool_name": "Bash", "tool_input": {"command": "echo hi"}, "cwd": str(tmp_path)})
+    assert command_hook.last_rules() == frozenset()
+    command_hook.decide({"tool_name": "Glob", "tool_input": {"pattern": "*"}, "cwd": str(tmp_path)})
+    assert command_hook.last_rules() == frozenset()
 
 
 def test_the_folder_codex_sends_is_the_one_judged(monkeypatch):

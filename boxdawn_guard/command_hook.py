@@ -321,7 +321,19 @@ def _path_judged(payload: dict) -> bool:
     return payload.get("tool_name") in WRITING_TOOLS and isinstance(path, str) and 0 < len(path.strip()) <= 32767
 
 
+# The verdict of the last `decide` call, for an entry point that answers by the rule (`codex_hook`).
+_last_verdict = None
+
+
+def last_rules() -> frozenset:
+    """The rule ids the last `decide` call found, ask or deny; empty when it judged nothing."""
+    verdict = _last_verdict
+    return frozenset(f.rule for f in verdict.findings) if verdict is not None else frozenset()
+
+
 def decide(payload: dict) -> dict | None:
+    global _last_verdict
+    _last_verdict = None
     payload = _as_claude(payload)
     out = _decide(payload)
     if isinstance(payload, dict) and payload.get(_GROK_CUT) and not _path_judged(payload) and \
@@ -384,10 +396,11 @@ def _decide(payload: dict) -> dict | None:
         "rules": rules,
         "unattended": payload.get("permission_mode") in rules.unattended_modes,
     }
+    global _last_verdict
     if tool in _FILE_TOOLS:
-        verdict = evaluate_file_tool(tool, paths, claude_dirs=_claude_dirs(), **where)
+        verdict = _last_verdict = evaluate_file_tool(tool, paths, claude_dirs=_claude_dirs(), **where)
     else:
-        verdict = (evaluate if tool == "Bash" else evaluate_powershell)(
+        verdict = _last_verdict = (evaluate if tool == "Bash" else evaluate_powershell)(
             tool_input["command"], known_env=known_env, **where)
         # Asked with undo off too while copies taken when it was on are still there to go back to.
         if _UNDO_RESTORE.search(tool_input["command"]) and _copies_to_go_back_to(payload, data_dir) and \
