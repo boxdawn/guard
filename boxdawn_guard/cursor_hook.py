@@ -11,8 +11,11 @@ As measured on Cursor 3.28.7: `cwd` arrives empty, so the project comes from
 
 `beforeShellExecution` takes allow, deny or ask (a prompt). Nothing says which shell
 will run the command: on Windows it is judged under both sets of rules. One deny is
-a deny. An ask needs both: one set alone asks about most commands written for the
-other. `beforeReadFile` takes only allow or deny, so an ask there is a deny.
+a deny. An ask counts when both ask, or when the PowerShell rules ask about a line they
+read whole (`codex_hook.counted_asks`): PowerShell runs it unless the terminal was
+changed, and the Bash rules read `.\\.env` as harmless (review of 12-06). One set alone
+not reading the other shell's syntax asks about most lines, and does not count.
+`beforeReadFile` takes only allow or deny, so an ask there is a deny.
 
 A `failClosed` hook that prints nothing stops the command, so every other case
 answers allow. Nothing in the app lists or puts back snapshots, nor shows the
@@ -68,13 +71,17 @@ def decide(payload: dict) -> dict:
     command = payload.get("command")
     if not isinstance(command, str):
         return _answer("deny", "Boxdawn guard: Grok Build sent no command to judge; refusing")
-    verdicts = [_verdict(command_hook.decide(
-        {"tool_name": shell, "tool_input": {"command": command}, "cwd": project})) for shell in _SHELLS]
-    for decision, reason in verdicts:
-        if decision == "deny":
-            return _answer("deny", reason)
-    if all(decision == "ask" for decision, _ in verdicts):
-        return _answer("ask", verdicts[0][1])
+    from boxdawn_guard.codex_hook import counted_asks
+    by_shell = []
+    for shell in _SHELLS:
+        out = command_hook.decide({"tool_name": shell, "tool_input": {"command": command}, "cwd": project})
+        by_shell.append((shell, (out or {}).get("hookSpecificOutput", {}), command_hook.last_rules()))
+    for _, said, _ in by_shell:
+        if said.get("permissionDecision") == "deny":
+            return _answer("deny", said.get("permissionDecisionReason"))
+    asks = counted_asks(by_shell)
+    if asks:
+        return _answer("ask", asks[0][2].get("permissionDecisionReason"))
     return _answer("allow")
 
 

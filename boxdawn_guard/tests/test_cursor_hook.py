@@ -41,13 +41,17 @@ def _run(monkeypatch, capsys, stdin):
     return json.loads(capsys.readouterr().out)
 
 
-def _verdicts(monkeypatch, by_shell):
+def _verdicts(monkeypatch, by_shell, rules_by_shell=None):
+    last = {"rules": frozenset()}
+
     def decide(payload):
         said = by_shell[payload["tool_name"]]
+        last["rules"] = frozenset((rules_by_shell or {}).get(payload["tool_name"], ()))
         return None if said is None else {"hookSpecificOutput": {
             "permissionDecision": said, "permissionDecisionReason": f"Boxdawn guard: {payload['tool_name']}"}}
     monkeypatch.setattr(cursor_hook, "_SHELLS", tuple(by_shell))
     monkeypatch.setattr(command_hook, "decide", decide)
+    monkeypatch.setattr(command_hook, "last_rules", lambda: last["rules"])
 
 
 def test_a_denied_command_says_why_to_both_readers():
@@ -83,10 +87,30 @@ def test_an_ask_from_every_shell_asks(monkeypatch):
     assert cursor_hook.decide(_shell("anything"))["permission"] == "ask"
 
 
-def test_an_ask_from_one_shell_alone_does_not(monkeypatch):
+def test_a_powershell_ask_on_a_line_it_read_asks_alone(monkeypatch):
+    # Review 12-06: PowerShell runs the line, and the Bash rules read `.\.env` as harmless.
+    _verdicts(monkeypatch, {"PowerShell": "ask", "Bash": None}, {"PowerShell": {"secret.read"}})
+    assert cursor_hook.decide(_shell("anything"))["permission"] == "ask"
+
+
+@pytest.mark.parametrize("by_shell, rules", [
+    ({"PowerShell": "ask", "Bash": None}, {"PowerShell": {"parse.unreadable"}}),
+    ({"PowerShell": None, "Bash": "ask"}, {"Bash": {"name.runtime"}}),
+])
+def test_an_ask_that_is_one_shell_not_reading_the_other_does_not(monkeypatch, by_shell, rules):
     # One set of rules asks about most commands written for the other shell.
-    _verdicts(monkeypatch, {"PowerShell": "ask", "Bash": None})
+    _verdicts(monkeypatch, by_shell, rules)
     assert cursor_hook.decide(_shell("anything")) == {"permission": "allow"}
+
+
+@needs_helper
+@pytest.mark.parametrize("command", ["Get-Content .\\.env", "type .\\.env", "Remove-Item -Recurse -Force ."])
+def test_what_the_powershell_rules_alone_ask_about_is_asked(monkeypatch, tmp_path, command):
+    # Shipped in 0.4.30 as an allow (review of 12-06).
+    (tmp_path / ".env").write_text("X=1", encoding="utf-8")
+    monkeypatch.setattr(cursor_hook, "_SHELLS", ("PowerShell", "Bash"))
+    out = cursor_hook.decide(_shell(command, roots=("/" + str(tmp_path).replace("\\", "/"),)))
+    assert out["permission"] == "ask"
 
 
 def test_one_shell_where_only_one_runs(monkeypatch):

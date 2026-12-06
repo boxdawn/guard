@@ -94,9 +94,21 @@ def test_an_ask_with_nobody_there_is_a_deny(monkeypatch, mode):
     assert _decision(codex_hook.decide(_call("anything", mode=mode))) == "deny"
 
 
-def test_an_ask_from_one_shell_alone_is_no_decision_even_with_nobody_there(monkeypatch):
-    # One set of rules asks about most commands written for the other shell.
-    _verdicts(monkeypatch, {"PowerShell": "ask", "Bash": None})
+def test_a_powershell_ask_on_a_line_it_read_counts_alone(monkeypatch):
+    # Review 12-06: the Bash rules read `.\.env` as harmless, and PowerShell is what runs on Windows.
+    _verdicts(monkeypatch, {"PowerShell": "ask", "Bash": None}, {"PowerShell": {"rm.project_root"}})
+    assert _decision(codex_hook.decide(_call("anything", mode="bypassPermissions"))) == "deny"
+    assert codex_hook.decide(_call("anything", mode="default")) is None
+
+
+@pytest.mark.parametrize("by_shell, rules", [
+    ({"PowerShell": "ask", "Bash": None}, {"PowerShell": {"parse.unreadable"}}),
+    ({"PowerShell": "ask", "Bash": None}, {"PowerShell": {"parse.unreadable", "redirect.outside"}}),
+    ({"PowerShell": None, "Bash": "ask"}, {"Bash": {"name.runtime"}}),
+])
+def test_a_lone_ask_that_is_one_shell_not_reading_the_other_does_not_count(monkeypatch, by_shell, rules):
+    # On this PC's commands, most lone asks were that (12-06: 1281 of 1814 PowerShell lines by the Bash rules).
+    _verdicts(monkeypatch, by_shell, rules)
     assert codex_hook.decide(_call("anything", mode="bypassPermissions")) is None
 
 
@@ -129,10 +141,90 @@ def test_another_ask_stays_no_decision_with_someone_there(monkeypatch, rule):
     assert codex_hook.decide(_call("anything", mode="default")) is None
 
 
-def test_a_secret_ask_from_one_shell_alone_is_no_decision(monkeypatch):
-    # An ask still needs both sets of rules, secret or not.
-    _verdicts(monkeypatch, {"PowerShell": None, "Bash": "ask"}, {"Bash": {"secret.read"}})
-    assert codex_hook.decide(_call("anything", mode="default")) is None
+def test_a_secret_ask_the_powershell_rules_raise_alone_is_a_deny(monkeypatch):
+    _verdicts(monkeypatch, {"PowerShell": "ask", "Bash": None}, {"PowerShell": {"secret.read"}})
+    assert _decision(codex_hook.decide(_call("anything", mode="default"))) == "deny"
+
+
+@pytest.mark.parametrize("by_shell, rules, counts", [
+    ([("Bash", "ask", set())], None, True),
+    ([("PowerShell", "ask", {"secret.read"}), ("Bash", "ask", {"parse.unreadable"})], None, True),
+    ([("PowerShell", "ask", {"secret.read"}), ("Bash", None, set())], None, True),
+    ([("PowerShell", "ask", {"parse.unreadable"}), ("Bash", None, set())], None, False),
+    ([("PowerShell", None, set()), ("Bash", "ask", {"git.reset_hard"})], None, False),
+    ([("PowerShell", None, set()), ("Bash", None, set())], None, False),
+])
+def test_which_asks_count(by_shell, rules, counts):
+    rows = [(shell, {"permissionDecision": d} if d else {}, frozenset(r)) for shell, d, r in by_shell]
+    assert bool(codex_hook.counted_asks(rows)) is counts
+
+
+@needs_helper
+@pytest.mark.parametrize("mode, line", [
+    ("default", "Get-Content .\\.env"),
+    ("default", "type .\\.env"),
+    ("default", "gc -LiteralPath .\\.env"),
+    ("bypassPermissions", "Remove-Item -Recurse -Force ."),
+    ("bypassPermissions", "Clear-Content important.txt"),
+    ("default", "type .e^nv"),
+    ("bypassPermissions", "g^it push --force origin main"),
+    ("default", "g^it push --force origin main"),
+])
+def test_what_the_powershell_and_cmd_readings_find_on_windows(monkeypatch, tmp_path, mode, line):
+    # Review 12-06, F1 and F2: each of these was let through.
+    (tmp_path / ".env").write_text("X=1", encoding="utf-8")
+    monkeypatch.setattr(codex_hook, "_SHELLS", ("PowerShell", "Bash"))
+    assert _decision(codex_hook.decide(_call(line, cwd=str(tmp_path), mode=mode))) == "deny"
+
+
+def test_a_cmd_variable_it_does_not_know_is_unreadable(monkeypatch, tmp_path):
+    monkeypatch.setattr(codex_hook, "_SHELLS", ("PowerShell", "Bash"))
+    monkeypatch.setattr(command_hook, "decide", lambda p: None)
+    monkeypatch.delenv("BDX_NO_SUCH_VAR", raising=False)
+    line = "del %BDX_NO_SUCH_VAR%\\x"
+    assert _decision(codex_hook.decide(_call(line, cwd=str(tmp_path), mode="bypassPermissions"))) == "deny"
+    assert codex_hook.decide(_call(line, cwd=str(tmp_path), mode="default")) is None
+
+
+def test_cmd_carets_and_variables_are_read_as_cmd_would():
+    plain, unknown = codex_hook._cmd_plain('g^it push "a^b" %BDX_NO_SUCH_VAR%')
+    assert plain == 'git push "a^b" %BDX_NO_SUCH_VAR%' and unknown
+
+
+@pytest.mark.parametrize("line, powershell", [
+    ("Remove-Item -Recurse -Force $HOME", True), ("Get-Content .\\.env", True), ("cd x; remove-item y", True),
+    ("update-alternatives --list java", False), ("apt-get install x", False), ("docker-compose up", False),
+    ("ls -la", False),
+])
+def test_powershell_is_recognised_off_windows(line, powershell):
+    assert codex_hook._looks_like_powershell(line) is powershell
+
+
+def test_powershell_off_windows_is_unreadable_with_nobody_there(monkeypatch, tmp_path):
+    # Review 12-06, F2: the model can run a line in pwsh; there is no PowerShell reader off Windows.
+    monkeypatch.setattr(codex_hook, "_SHELLS", ("Bash",))
+    line = "Remove-Item -Recurse -Force $HOME"
+    assert _decision(codex_hook.decide(_call(line, cwd=str(tmp_path), mode="bypassPermissions"))) == "deny"
+    assert codex_hook.decide(_call(line, cwd=str(tmp_path), mode="default")) is None
+
+
+@pytest.mark.parametrize("shells", [("Bash",), ("PowerShell", "Bash")])
+def test_a_grep_rewritten_to_keep_secrets_out_goes_on_rewritten(monkeypatch, tmp_path, shells):
+    # Review 12-06, F4: Codex takes the rewrite as an allow carrying the new input.
+    (tmp_path / ".env").write_text("DUMMY=1", encoding="utf-8")
+    monkeypatch.setattr(codex_hook, "_SHELLS", shells)
+    out = codex_hook.decide(_call("grep -rn DUMMY .", cwd=str(tmp_path)))
+    said = out["hookSpecificOutput"]
+    assert said["permissionDecision"] == "allow"
+    assert "--exclude" in said["updatedInput"]["command"]
+
+
+def test_an_allow_always_carries_new_input(monkeypatch, tmp_path):
+    # Codex takes an allow without updatedInput as a failure, which onFailure block refuses.
+    for line in ["echo hi", "ls -la", "git status", "grep -rn x ."]:
+        out = codex_hook.decide(_call(line, cwd=str(tmp_path)))
+        if out and out["hookSpecificOutput"]["permissionDecision"] == "allow":
+            assert out["hookSpecificOutput"].get("updatedInput")
 
 
 def test_the_guard_says_which_rules_its_last_call_found(tmp_path):
@@ -156,6 +248,17 @@ _OPENERS = [
     "node", "node -i", "irb", "script -q /dev/null",
     "ssh example.com", "ssh -p 2222 me@example.com", "ssh -o StrictHostKeyChecking=no host", "ssh -t host bash",
     "docker exec -it app sh", "docker run -it --rm python", "podman exec -i app bash", "kubectl exec -it pod -- bash",
+    # review 12-06, F3
+    "pwsh # start", "python # repl", "bash # start", "pwsh 2>&1", "python 2>&1", "bash > out.txt", "bash >/dev/null",
+    "powershell /NoExit /Command Get-Date", "powershell –NoExit –Command Get-Date", "pwsh -Command -",
+    "powershell -File -", "pwsh -c pwsh", "bash -c bash", "sh -c 'exec bash'", "cmd /c cmd", "cmd /k dir /c",
+    "python -ic \"print(1)\"", "python -m code", "python -m asyncio", "python -W ignore", "python -X utf8",
+    "python3.12", "node -r ./x.js", "wsl", "wsl ~", "wsl -e bash", "iex pwsh", "Invoke-Expression 'pwsh'",
+    "Enter-PSSession -ComputerName srv1", "Start-Process -NoNewWindow -Wait pwsh", "timeout 600 bash",
+    "exec -a x bash", "eval bash", "busybox sh", "env -S 'bash -i'", "uv run python", "perl", "ruby", "php -a",
+    "lua", "tmux", "docker run -it ubuntu", "docker compose exec web bash", "docker-compose exec web sh",
+    "ssh host -- bash", "ssh host -t", "ssh host -p 22", 'ssh host ""', "bas\\h", "bash \\\n-i", "bash < /dev/tty",
+    "bash <(cat)", "$host.EnterNestedPrompt()", "sudo bash",
 ]
 _NOT_OPENERS = [
     "bash script.sh", "bash -c 'echo hi'", "bash -lc 'make test'", "sh ./configure", "bash < run.sh",
@@ -167,6 +270,10 @@ _NOT_OPENERS = [
     "node app.js", "node -e 'console.log(1)'", "npm run dev", "npx vite",
     "script -c 'make' log.txt", "ssh example.com ls -la", "ssh -p 2222 me@host 'uptime'",
     "docker exec app ls", "docker run --rm alpine echo hi", "kubectl exec pod -- ls",
+    "python -Wignore manage.py test", "python -X utf8 app.py", "wsl ls", "wsl -e ls -la", "perl script.pl",
+    "perl -e 'print 1'", "php artisan serve", "uv run pytest", "poetry run python manage.py test",
+    "docker compose exec web ls", "Start-Process pwsh", "timeout 600 make", "pwsh -File build.ps1 # build",
+    "bash script.sh > log.txt 2>&1", "tools\\build.exe", "C:\\tools\\make.exe all",
 ]
 
 

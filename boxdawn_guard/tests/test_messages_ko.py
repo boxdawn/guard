@@ -53,6 +53,7 @@ def test_every_reason_has_a_korean_line(reason):
     "team rule r12 on `psql` (a value is known only at run time)",
     "nobody is present to approve it",
     "`bash` opens a session Codex can type into later, out of the guard's sight",
+    "the cmd syntax could not be read",
 ])
 def test_the_reasons_built_elsewhere_have_a_korean_line(reason):
     assert re.search("[가-힣]", messages_ko.translate(reason))

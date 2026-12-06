@@ -22,6 +22,7 @@ _TABLE = (
      "`git config {0}`: 이 설정 뒤 `git {1}` 이 위험한 명령을 실행합니다"),
     ("`git config {}` sets a risky command for git to run", "`git config {0}`: git 이 실행할 위험한 명령을 설정합니다"),
     ("nobody is present to approve it", "승인할 사람이 없습니다"),
+    ("the cmd syntax could not be read", "이 cmd 명령은 문법을 읽지 못해 안전한지 확인하지 못했습니다"),
     ("`{}` opens a session Codex can type into later, out of the guard's sight",
      "`{0}`: Codex 가 나중에 글자를 넣을 수 있는 세션을 엽니다. 그 입력은 차단기가 보지 못합니다"),
     ("this puts the project's files back from a snapshot", "사본에서 프로젝트 파일을 되돌리는 명령입니다"),
