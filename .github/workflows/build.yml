@@ -135,6 +135,19 @@ jobs:
           chmod +x copilot/dist/*/bdxguard copilot/dist/*/bdxguard.exe copilot/scripts/place.sh
           tar -czf boxdawn-guard-copilot.tar.gz -C copilot .
           ls -la boxdawn-guard-copilot.tar.gz
+      # The OpenAI Codex CLI plugin: the same builds under plugin-codex's own
+      # manifest, hooks and launcher (no skills: they call Claude Code's data
+      # folder). Codex installs from git, not a zip, so the release pushes this
+      # tree to boxdawn/guard-copilot as well, under codex/.
+      - name: assemble the Codex plugin
+        run: |
+          set -eu
+          rm -rf codex && mkdir codex
+          cp -R plugin-codex/. codex/
+          cp -R plugin/dist codex/dist
+          chmod +x codex/dist/*/bdxguard codex/dist/*/bdxguard.exe codex/scripts/codex.sh
+          tar -czf boxdawn-guard-codex.tar.gz -C codex .
+          ls -la boxdawn-guard-codex.tar.gz
       # One archive per OS for the directory plugin (boxdawn/guard-plugin),
       # which downloads only its own machine's build at session start. tar.gz
       # everywhere: Windows 10+ ships tar.exe, minimal Linux may lack unzip.
@@ -166,6 +179,11 @@ jobs:
         with:
           name: boxdawn-guard-copilot
           path: boxdawn-guard-copilot.tar.gz
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boxdawn-guard-codex
+          path: boxdawn-guard-codex.tar.gz
           retention-days: 7
 
   # Real Claude Code sessions against the installed plugin. A stand-in for the
@@ -250,6 +268,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: boxdawn-guard-copilot
+      - uses: actions/download-artifact@v4
+        with:
+          name: boxdawn-guard-codex
       - name: tag matches the plugin version
         run: |
           v=$(python3 -c "import json; print(json.load(open('plugin/.claude-plugin/plugin.json'))['version'])")
@@ -279,17 +300,22 @@ jobs:
             "v$v"|"v$v"-rc.*) ;;
             *) echo "::error::tag $GITHUB_REF_NAME does not match the Copilot plugin version $v"; exit 1 ;;
           esac
+          vc=$(python3 -c "import json; print(json.load(open('plugin-codex/.codex-plugin/plugin.json'))['version'])")
+          if [ "$vc" != "$v" ]; then
+            echo "::error::the Codex plugin version $vc differs from the Copilot plugin version $v"; exit 1
+          fi
           mkdir -p ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/copilot_dist
           chmod 600 ~/.ssh/copilot_dist
           export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/copilot_dist -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
           git clone -q git@github.com:boxdawn/guard-copilot.git dist-repo
           find dist-repo -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          mkdir dist-repo/plugin
+          mkdir dist-repo/plugin dist-repo/codex
           tar -xzf boxdawn-guard-copilot.tar.gz -C dist-repo/plugin
+          tar -xzf boxdawn-guard-codex.tar.gz -C dist-repo/codex
           cp LICENSE.md dist-repo/
-          printf '%s\n' "# Boxdawn guard for GitHub Copilot CLI" "" \
-            "Built files only. Source, install steps and limits: https://github.com/boxdawn/guard" \
+          printf '%s\n' "# Boxdawn guard for GitHub Copilot CLI and OpenAI Codex CLI" "" \
+            "Built files only: plugin/ for Copilot CLI, codex/ for Codex CLI. Source, install steps and limits: https://github.com/boxdawn/guard" \
             "" "This build: $GITHUB_REF_NAME, from boxdawn/guard $GITHUB_SHA." > dist-repo/README.md
           git -C dist-repo add -A
           git -C dist-repo -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
@@ -338,9 +364,20 @@ jobs:
                       "source": {"source": "github", "repo": "boxdawn/guard-copilot", "ref": tag, "path": "plugin"},
                   }]}, f, indent=2)
                   f.write("\n")
+              # Codex reads .agents/plugins/marketplace.json before .claude-plugin/'s, and
+              # installs from git (not an archive): the codex/ tree pushed above.
+              os.makedirs(".agents/plugins", exist_ok=True)
+              with open(".agents/plugins/marketplace.json", "w") as f:
+                  json.dump({"name": m["name"], "plugins": [{
+                      "name": "boxdawn-guard",
+                      "source": {"source": "git-subdir", "url": "https://github.com/boxdawn/guard-copilot.git",
+                                 "path": "codex", "ref": tag},
+                  }]}, f, indent=2)
+                  f.write("\n")
           PY
           git add -A .claude-plugin
           if [ -d .github/plugin ]; then git add -A .github/plugin; fi
+          if [ -d .agents/plugins ]; then git add -A .agents/plugins; fi
           git diff --cached
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -qm "release: point the marketplace at $GITHUB_REF_NAME"
