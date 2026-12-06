@@ -178,7 +178,9 @@ def test_the_codex_plugin_reads_its_own_manifest_and_hooks():
     # Without it Codex runs a command when the hook fails, times out or prints what it cannot read.
     assert entry["onFailure"] == "block"
     assert entry["command"] == 'sh "${PLUGIN_ROOT}/scripts/codex.sh"'
-    assert entry["commandWindows"] == '"${PLUGIN_ROOT}\\dist\\windows-x64\\bdxguard.exe" codex-hook'
+    # Codex runs a hook in the session's shell, PowerShell on Windows (measured with 0.174.0): a line
+    # that starts with a quoted path is a syntax error there, and `call` is not a command.
+    assert entry["commandWindows"] == '& "${PLUGIN_ROOT}\\dist\\windows-x64\\bdxguard.exe" codex-hook'
     # The skills call Claude Code's data folder, which Codex does not fill: with no skills folder
     # Codex loads none (it falls back to `skills/` when the manifest names none).
     assert not os.path.exists(os.path.join(_CODEX, "skills"))

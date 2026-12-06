@@ -15,6 +15,9 @@ With nobody there to approve (`permission_mode` `bypassPermissions`, Codex's app
 `never`) the ask is a deny, as in Claude Code; with someone there it is no decision, and
 Codex's own sandbox and approvals apply.
 
+Codex runs the hook itself in the session's shell (PowerShell on Windows), hence the `&` in
+`commandWindows`.
+
 Only the shell tool is judged. Nothing in Codex lists or puts back snapshots, nor shows the
 judgment record, so neither is kept here (as for Copilot and Grok Build desktop).
 """

@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "sh \"${PLUGIN_ROOT}/scripts/codex.sh\"",
-            "commandWindows": "\"${PLUGIN_ROOT}\\dist\\windows-x64\\bdxguard.exe\" codex-hook",
+            "commandWindows": "& \"${PLUGIN_ROOT}\\dist\\windows-x64\\bdxguard.exe\" codex-hook",
             "timeout": 15,
             "onFailure": "block"
           }
