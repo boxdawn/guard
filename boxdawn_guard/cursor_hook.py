@@ -11,10 +11,11 @@ As measured on Cursor 3.28.7: `cwd` arrives empty, so the project comes from
 
 `beforeShellExecution` takes allow, deny or ask (a prompt). Nothing says which shell
 will run the command: on Windows it is judged under both sets of rules. One deny is
-a deny. An ask counts when both ask, or when the PowerShell rules ask about a line they
-read whole (`codex_hook.counted_asks`): PowerShell runs it unless the terminal was
-changed, and the Bash rules read `.\\.env` as harmless (review of 12-06). One set alone
-not reading the other shell's syntax asks about most lines, and does not count.
+a deny. An ask counts when both ask, when it is about a secret file, when the PowerShell
+rules ask about a line they read whole, or when the Bash rules do for more than
+PowerShell's syntax (`codex_hook.counted_asks`): PowerShell runs it unless the terminal was changed, and the
+Bash rules read `.\\.env` as harmless (reviews of 12-06). One set alone not reading the
+other shell's syntax asks about most lines, and does not count.
 `beforeReadFile` takes only allow or deny, so an ask there is a deny.
 
 A `failClosed` hook that prints nothing stops the command, so every other case

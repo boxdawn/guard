@@ -104,8 +104,10 @@ def test_an_ask_that_is_one_shell_not_reading_the_other_does_not(monkeypatch, by
 
 
 @needs_helper
-@pytest.mark.parametrize("command", ["Get-Content .\\.env", "type .\\.env", "Remove-Item -Recurse -Force ."])
-def test_what_the_powershell_rules_alone_ask_about_is_asked(monkeypatch, tmp_path, command):
+@pytest.mark.parametrize("command", ["Get-Content .\\.env", "type .\\.env", "Remove-Item -Recurse -Force .",
+                                     "Get-Content .\\.env && echo done", "cat .e\\nv", "git reset --ha\\rd"])
+def test_what_one_set_of_rules_alone_asks_about_is_asked(monkeypatch, tmp_path, command):
+    # The last three: the second review of 12-06 (pwsh 7 syntax; a line written for bash).
     # Shipped in 0.4.30 as an allow (review of 12-06).
     (tmp_path / ".env").write_text("X=1", encoding="utf-8")
     monkeypatch.setattr(cursor_hook, "_SHELLS", ("PowerShell", "Bash"))

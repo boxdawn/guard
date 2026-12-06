@@ -151,7 +151,9 @@ def test_a_secret_ask_the_powershell_rules_raise_alone_is_a_deny(monkeypatch):
     ([("PowerShell", "ask", {"secret.read"}), ("Bash", "ask", {"parse.unreadable"})], None, True),
     ([("PowerShell", "ask", {"secret.read"}), ("Bash", None, set())], None, True),
     ([("PowerShell", "ask", {"parse.unreadable"}), ("Bash", None, set())], None, False),
-    ([("PowerShell", None, set()), ("Bash", "ask", {"git.reset_hard"})], None, False),
+    ([("PowerShell", None, set()), ("Bash", "ask", {"git.reset_hard"})], None, True),  # the model can ask for bash
+    ([("PowerShell", None, set()), ("Bash", "ask", {"name.runtime"})], None, False),
+    ([("PowerShell", None, set()), ("Bash", "ask", {"git.reset_hard", "parse.unreadable"})], None, False),
     ([("PowerShell", None, set()), ("Bash", None, set())], None, False),
 ])
 def test_which_asks_count(by_shell, rules, counts):
@@ -177,24 +179,57 @@ def test_what_the_powershell_and_cmd_readings_find_on_windows(monkeypatch, tmp_p
     assert _decision(codex_hook.decide(_call(line, cwd=str(tmp_path), mode=mode))) == "deny"
 
 
-def test_a_cmd_variable_it_does_not_know_is_unreadable(monkeypatch, tmp_path):
-    monkeypatch.setattr(codex_hook, "_SHELLS", ("PowerShell", "Bash"))
-    monkeypatch.setattr(command_hook, "decide", lambda p: None)
+@pytest.mark.parametrize("line, plain", [
+    ('g^it push "a^b" %BDX_NO_SUCH_VAR%', 'git push "a^b" %BDX_NO_SUCH_VAR%'),  # unknown: left as cmd /c does
+    ("git re%BDX_T:~0,0%set --hard", "git reset --hard"),
+    ("type .e%BDX_T:*.exe=%nv", "type .env"),
+    ("x%BDX_T:~-4%", "x.exe"),
+    ("x%BDX_T:~3,3%", "xcmd"),
+    ("%BDX_T:cmd=pwsh%", "C:\\pwsh.exe"),
+    ("date +%Y%m%d", "date +%Y%m%d"),
+])
+def test_cmd_carets_and_variables_are_read_as_cmd_would(monkeypatch, line, plain):
+    monkeypatch.setenv("BDX_T", "C:\\cmd.exe")
     monkeypatch.delenv("BDX_NO_SUCH_VAR", raising=False)
-    line = "del %BDX_NO_SUCH_VAR%\\x"
-    assert _decision(codex_hook.decide(_call(line, cwd=str(tmp_path), mode="bypassPermissions"))) == "deny"
-    assert codex_hook.decide(_call(line, cwd=str(tmp_path), mode="default")) is None
+    for name in ("Y", "m", "d"):
+        monkeypatch.delenv(name, raising=False)
+    assert codex_hook._cmd_plain(line) == plain
 
 
-def test_cmd_carets_and_variables_are_read_as_cmd_would():
-    plain, unknown = codex_hook._cmd_plain('g^it push "a^b" %BDX_NO_SUCH_VAR%')
-    assert plain == 'git push "a^b" %BDX_NO_SUCH_VAR%' and unknown
+@needs_helper
+@pytest.mark.parametrize("mode, line", [
+    ("default", "Get-Content .\\.env && echo done"),          # pwsh 7 syntax the 5.1 reader cannot parse
+    ("bypassPermissions", "git re%COMSPEC:~0,0%set --hard"),  # cmd substring
+    ("default", "type .e%COMSPEC:~0,0%nv"),
+    ("default", "type .e%COMSPEC:*.exe=%nv"),
+    ("default", "cat .e\\nv"),                                # bash escapes, the model asked for bash
+    ("bypassPermissions", "git reset --ha\\rd"),
+])
+def test_what_the_second_review_found_on_windows(monkeypatch, tmp_path, mode, line):
+    (tmp_path / ".env").write_text("X=1", encoding="utf-8")
+    monkeypatch.setattr(codex_hook, "_SHELLS", ("PowerShell", "Bash"))
+    assert _decision(codex_hook.decide(_call(line, cwd=str(tmp_path), mode=mode))) == "deny"
+
+
+@needs_helper
+@pytest.mark.parametrize("line", [
+    "node --version", "node -v", "python --version", "python -V", "py -0", "bash --version", "pwsh -v",
+    "perl -v", "ruby -v", "cmd /?", "tmux ls", "screen -ls", "curl https://example.com/caf%C3%A9",
+    "date +%Y%m%d", "git log --pretty=format:%h%x09%s", "echo %ERRORLEVEL%", "git status", "npm test",
+])
+def test_everyday_lines_are_not_refused_with_nobody_there(monkeypatch, tmp_path, line):
+    # Review 12-06 (second round): these were denied as sessions or as unreadable cmd.
+    monkeypatch.setattr(codex_hook, "_SHELLS", ("PowerShell", "Bash"))
+    monkeypatch.delenv("Y", raising=False)
+    assert _decision(codex_hook.decide(_call(line, cwd=str(tmp_path), mode="bypassPermissions"))) != "deny"
 
 
 @pytest.mark.parametrize("line, powershell", [
     ("Remove-Item -Recurse -Force $HOME", True), ("Get-Content .\\.env", True), ("cd x; remove-item y", True),
+    ("ri -r -fo ~", True), ("del -r -fo ~/projects", True), ("clear-content important.txt", True),
+    ("write-output x | out-file -force ~/.bashrc", True),
     ("update-alternatives --list java", False), ("apt-get install x", False), ("docker-compose up", False),
-    ("ls -la", False),
+    ("ls -la", False), ("rm -rf build", False), ("start-stop-daemon --stop", False),
 ])
 def test_powershell_is_recognised_off_windows(line, powershell):
     assert codex_hook._looks_like_powershell(line) is powershell
@@ -259,6 +294,17 @@ _OPENERS = [
     "lua", "tmux", "docker run -it ubuntu", "docker compose exec web bash", "docker-compose exec web sh",
     "ssh host -- bash", "ssh host -t", "ssh host -p 22", 'ssh host ""', "bas\\h", "bash \\\n-i", "bash < /dev/tty",
     "bash <(cat)", "$host.EnterNestedPrompt()", "sudo bash",
+    # review 12-06, second round
+    "bash -", "sh -", "bash /dev/stdin", "bash /proc/self/fd/0", "bash 0</dev/tty", "script -c bash",
+    "find . -maxdepth 0 -exec bash \\;", 'python -c "import code; code.interact()"',
+    "node -e \"require('repl').start()\"", "Start-Process -nnw -Wait pwsh", "Start-Process -NoNewWi -Wait pwsh",
+    "Start-Process -NoNewWindow:$true -Wait pwsh", "bash -v", "python -v",
+    "sftp me@host", "telnet host 23", "psql", "psql mydb", "mysql -u root -p", "sqlite3 app.db", "redis-cli -h localhost",
+    "mongosh", "rails console", "python manage.py shell", "npx tsx", "uvx python", "npm exec -- bash",
+    "pipx run ipython", "nu", "vagrant ssh", "docker attach app", "docker start -ai app", "kubectl attach -it pod",
+    "tmux", "tmux attach", "tmux send-keys -t 0 'rm -rf ~' Enter", "screen", "screen -r",
+    "cmd /s/k", "cmd /d/k echo hi", "echo x 2>&1; bash", "cat > t <<'EOF'\nx\nEOF\nbash",
+    "wsl sh -c 'cd /tmp && bash'", "env A=1 bash",
 ]
 _NOT_OPENERS = [
     "bash script.sh", "bash -c 'echo hi'", "bash -lc 'make test'", "sh ./configure", "bash < run.sh",
@@ -274,6 +320,19 @@ _NOT_OPENERS = [
     "perl -e 'print 1'", "php artisan serve", "uv run pytest", "poetry run python manage.py test",
     "docker compose exec web ls", "Start-Process pwsh", "timeout 600 make", "pwsh -File build.ps1 # build",
     "bash script.sh > log.txt 2>&1", "tools\\build.exe", "C:\\tools\\make.exe all",
+    "psql -c 'select 1'", "mysql -e 'select 1'", "sqlite3 app.db 'select 1'", "redis-cli -h localhost ping",
+    "sftp -b batch.txt me@host", "python manage.py migrate", "npx eslint .", "uvx ruff check", "tmux ls",
+    "screen -ls", "node --version", "bash --version", "pwsh -v", "vagrant ssh -c 'ls'", "netsh interface show",
+    "find . -name '*.pyc' -exec rm {} \\;", "python -c 'import code'", "node -e 'console.log(1)'",
+    "Start-Process notepad", "docker start app",
+    # this PC's own commands that the session check took for sessions (12-06)
+    "python - 2>&1 <<'PY' | tail -1\nprint('first')\nPY", "python - > out.txt 2>&1 <<'EOF' &\nprint(1)\nEOF",
+    "cmd /s/c echo hi", "cmd /d/q/c echo hi", "cmd //c echo hi", "cmd /Cecho hi",
+    "wsl sh -c \"uname -sm; cd '$W' && sh check.sh ./a.sh\"", "wsl -l -q",
+    "wsl.exe -d Ubuntu -e bash -lc 'command -v claude; command -v node'",
+    "$cands = @('C:\\a\\python.exe','C:\\b\\python.exe'); foreach($p in $cands){ & $p -V }",
+    "r() { echo \"$1\"; }\nr label claude -p x",
+    "cat > t.txt <<'EOF'\nbash\npython\nEOF\necho done",
 ]
 
 
