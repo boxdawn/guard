@@ -145,6 +145,67 @@ def test_the_guard_says_which_rules_its_last_call_found(tmp_path):
     assert command_hook.last_rules() == frozenset()
 
 
+_OPENERS = [
+    "bash", "bash -i", "bash -l", "bash -s", "bash --norc --noprofile", "bash -o pipefail", "sh", "zsh", "fish",
+    "/bin/bash", "env bash", "env -i FOO=1 bash", "A=1 bash", "nohup bash &", "exec bash", "nice -n 5 bash",
+    "time bash", "cd src && bash", "true; sh", "echo hi || zsh", "(bash)",
+    "powershell", "pwsh", "pwsh -NoProfile", "powershell -NoExit -Command Get-Date", "pwsh -ExecutionPolicy Bypass",
+    "powershell -w hidden", "& pwsh", '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe"',
+    "cmd", "cmd.exe /k", "C:\\Windows\\System32\\cmd.exe",
+    "python", "python3", "py", "python -u", "python3 -i", "python -i manage.py", "python -", "ipython",
+    "node", "node -i", "irb", "script -q /dev/null",
+    "ssh example.com", "ssh -p 2222 me@example.com", "ssh -o StrictHostKeyChecking=no host", "ssh -t host bash",
+    "docker exec -it app sh", "docker run -it --rm python", "podman exec -i app bash", "kubectl exec -it pod -- bash",
+]
+_NOT_OPENERS = [
+    "bash script.sh", "bash -c 'echo hi'", "bash -lc 'make test'", "sh ./configure", "bash < run.sh",
+    "bash <<'EOF'\necho hi\nEOF", "zsh -c 'ls'", "echo bash", "cat bash.txt",
+    "powershell -Command Get-Date", "pwsh -c Get-Date", "pwsh -File build.ps1", "pwsh build.ps1",
+    "powershell -NoProfile -ExecutionPolicy Bypass -File x.ps1", "powershell -EncodedCommand ZQBjAGgAbwA=",
+    "cmd /c dir", "cmd.exe /C echo hi",
+    "python -c 'print(1)'", "python -m pytest", "python manage.py runserver", "python3 setup.py build",
+    "node app.js", "node -e 'console.log(1)'", "npm run dev", "npx vite",
+    "script -c 'make' log.txt", "ssh example.com ls -la", "ssh -p 2222 me@host 'uptime'",
+    "docker exec app ls", "docker run --rm alpine echo hi", "kubectl exec pod -- ls",
+]
+
+
+@pytest.mark.parametrize("line", _OPENERS)
+def test_a_session_opened_for_typing_is_found(line):
+    assert codex_hook._opens_session(line)
+
+
+@pytest.mark.parametrize("line", _NOT_OPENERS)
+def test_a_line_that_runs_something_is_not_a_session(line):
+    assert codex_hook._opens_session(line) is None
+
+
+def test_typing_down_a_pipe_is_not_a_session():
+    # Its input is the pipe: nothing can be typed into it (the rules judge what is piped into a shell).
+    assert codex_hook._opens_session("cat script | bash") is None
+
+
+@pytest.mark.parametrize("mode", ["bypassPermissions", "dontAsk"])
+@pytest.mark.parametrize("line", ["bash", "powershell", "python", "ssh example.com", "cd src && bash"])
+def test_a_session_with_nobody_there_is_a_deny(tmp_path, line, mode):
+    out = codex_hook.decide(_call(line, cwd=str(tmp_path), mode=mode))
+    assert _decision(out) == "deny"
+    assert out["hookSpecificOutput"]["permissionDecisionReason"].startswith("Boxdawn guard: ")
+
+
+@pytest.mark.parametrize("line", ["bash", "powershell", "python", "ssh example.com"])
+def test_a_session_with_someone_there_is_no_decision(tmp_path, line):
+    # The person may want it; Codex's sandbox holds what is typed into it.
+    assert codex_hook.decide(_call(line, cwd=str(tmp_path), mode="default")) is None
+
+
+def test_the_session_reason_reads_in_korean(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
+    reason = codex_hook.decide(_call("bash", cwd=str(tmp_path), mode="bypassPermissions"))[
+        "hookSpecificOutput"]["permissionDecisionReason"]
+    assert "세션" in reason and "승인할 사람이 없습니다" in reason
+
+
 def test_the_folder_codex_sends_is_the_one_judged(monkeypatch):
     seen = []
     monkeypatch.setattr(command_hook, "decide", lambda p: seen.append(p))
