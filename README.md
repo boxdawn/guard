@@ -43,6 +43,13 @@ The same rules judge the commands Copilot runs with its `powershell` and `bash` 
 
 When the guard fails, Copilot refuses the command. When a hook runs past Copilot's time limit, Copilot lets the command through, so the guard refuses on its own after 10 seconds. Tested with Copilot CLI 1.0.106 on Windows; the macOS and Linux builds are the same as the Claude Code plugin's but have not been run under Copilot.
 
+### Grok Build
+
+Grok Build (formerly Cursor) loads the plugins installed in Claude Code. With the guard installed in Claude Code as above, both Grok Build apps run it:
+
+- **Desktop app** (since 0.4.30): each shell command gets deny, ask or no decision by the same rules, and a read of a secret file by name is denied, because the app's file-read hook cannot ask. On Windows the app does not say which shell runs a command, so the command is judged under both the PowerShell and the Bash rules: a deny from either denies, and it asks only when both ask. When the guard asks, the app shows its own approval card, which may not carry the guard's reason. No snapshots and no deny and ask record in the app. On Windows the app does not load a Claude Code plugin installed for one project only (`--scope project`). Tested with the app (Cursor 3.28.7) on Windows, four commands; not run on macOS or Linux.
+- **Terminal** (since 0.4.27): its shell, file-read and search calls are judged as Claude Code's Bash, Read and Grep. Tested with grok 2.0.9 and 2.0.13 on Linux (WSL) with a stand-in model: `dd` to `/dev/null` and `git reset --hard` were refused under always-approve, and a read of `.env` was refused. On Windows its shell calls get no decision, because the input does not say which shell runs them.
+
 ### For a team or company
 
 An administrator can turn the guard on for everyone with Claude Code's [managed settings](https://code.claude.com/docs/en/managed-settings): the file `/etc/claude-code/managed-settings.json` on Linux and WSL, `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `C:\Program Files\ClaudeCode\managed-settings.json` on Windows, or the same settings through MDM. As in [plugins for organizations](https://code.claude.com/docs/en/plugins/org):
