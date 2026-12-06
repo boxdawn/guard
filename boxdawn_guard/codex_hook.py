@@ -630,8 +630,9 @@ def counted_asks(by_shell: list[tuple[str, dict, frozenset]], text: str = "") ->
     Bash rules miss on `.\\.env` is real); else the Bash ask on a line it read whole that found more
     than syntax (the model can ask for bash). An ask that is only one set of rules not reading the
     other shell's syntax is left out: on this PC's commands that was most lone asks (12-06), while
-    the asks kept here added 4 on 1814 PowerShell lines and about 30 on 800 Bash lines (mostly
-    `> /dev/null`, a file outside the project when PowerShell runs it)."""
+    the asks kept here added 4 on 1818 PowerShell lines and 29 and 43 on two samples of 800 Bash
+    lines (mostly `> /dev/null`, a file outside the project when PowerShell runs it), and 4 about
+    secret files; the Bash part added none."""
     asks = [(text, shell, said, rules) for shell, said, rules in by_shell if said.get("permissionDecision") == "ask"]
     if asks and len(asks) == len(by_shell):
         return asks
