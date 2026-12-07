@@ -22,6 +22,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -230,13 +231,45 @@ class _Readings:
 # The parameters a cmdlet is given the files it reads or sends in: a value stuck to one
 # (`-Path:.env`) is read as the cmdlet binds it. Others keep the one-word reading:
 # `-Destination:.env`, `-Exclude:.env`, `-ErrorAction:Stop` name no file it is given.
-_FILE_PARAMS = ("path", "literalpath", "pspath", "lp", "filepath", "infile")
+# (name, the shortest start of it taken for it here)
+_FILE_PARAMS = (("path", 1), ("literalpath", 1), ("pspath", 2), ("lp", 2), ("filepath", 2), ("infile", 2),
+                ("attachments", 2), ("source", 2))
 
 
 def _names_files(param: str) -> bool:
-    """`-Path`, `-LiteralPath` … or a start of one PowerShell takes for it (`-Pa`, `-Li`)."""
+    """`-Path`, `-LiteralPath` … or a start of one PowerShell takes for it (`-L`, `-Pa`)."""
     p = param.lower()
-    return len(p) >= 2 and any(n.startswith(p) for n in _FILE_PARAMS)
+    return any(len(p) >= least and n.startswith(p) for n, least in _FILE_PARAMS)
+
+
+def _colon_code(args: list[Value], exe: str) -> Optional[list[Value]]:
+    """The words `exe` runs as code from an option written `-Name:value`, walking its words as
+    `_PowerShell._powershell_words` does: for Windows PowerShell all words from the first such
+    option, for pwsh what follows `-Command:`. None when there is no such option."""
+    lowered = ["-" + a[1:].lower() if a and a[0] in _PS_DASHES else a.lower() if a else a for a in args]
+    value_next = False
+    for i, a in enumerate(lowered):
+        if value_next:
+            value_next = False
+            continue
+        if a is None:
+            continue
+        following = lowered[i + 1] if i + 1 < len(lowered) else None
+        kind = _powershell_option(a)
+        value_next = kind == "value" and not (following or "").startswith(("-", "/"))
+        flag = a.lstrip("-/")
+        if a[:1] not in "-/" or not flag:
+            return None
+        if ":" in flag:
+            if exe == "powershell":
+                return args[i:]
+            if _powershell_option(a.partition(":")[0]) == "command":
+                after = args[i].partition(":")[2]
+                return ([after] if after else []) + args[i + 1:]
+            continue
+        if kind in ("command", "encoded", "file"):
+            return None
+    return None
 
 
 def _stuck_files(c: dict) -> bool:
@@ -723,6 +756,37 @@ class _PowerShell:
         j._judge(name, args, depth)
 
     def _powershell_exe(self, args: list[Value], fed: bool, text: Value, depth: int, exe: str = "powershell") -> None:
+        """`pwsh …`, `powershell …`. Windows PowerShell takes no option written `-Name:value`:
+        it runs the words from the first such one as its code (`-Command:; Remove-Item …` runs
+        Remove-Item), and pwsh may take `-Command:x` as `-Command x`. That code is read first;
+        then the words are read as before, where such a word is passed over. Both readings
+        count, and what the second says again is dropped."""
+        j = self.j
+        n = len(j.reasons)
+        code = _colon_code(args, exe)
+        if code is not None and any(r is None for r in code):
+            j.flag("ask", "code.runtime", f"`{exe}` runs code known only at run time")
+        elif code:
+            try:
+                self.run(" ".join(code), depth + 1)
+            except _OutOfTime:
+                raise
+            except Exception:  # noqa: BLE001 - the reading as before still runs
+                j.flag("ask", "guard.crashed", f"the guard could not read the code `{exe}` runs")
+        m = len(j.reasons)
+        self._powershell_words(args, fed, text, depth, exe)
+        said = Counter(zip(j.reasons[n:m], j.findings[n:m], j.places[n:m]))
+        later = list(zip(j.reasons[m:], j.findings[m:], j.places[m:]))
+        del j.reasons[m:], j.findings[m:], j.places[m:]
+        for row in later:
+            if said[row]:
+                said[row] -= 1
+            else:
+                j.reasons.append(row[0])
+                j.findings.append(row[1])
+                j.places.append(row[2])
+
+    def _powershell_words(self, args: list[Value], fed: bool, text: Value, depth: int, exe: str) -> None:
         j = self.j
         # PowerShell takes `–` and `—` as an option's dash too (`pwsh –Command …`).
         lowered = ["-" + a[1:].lower() if a and a[0] in _PS_DASHES else a.lower() if a else a for a in args]
@@ -738,22 +802,6 @@ class _PowerShell:
             following = lowered[i + 1] if i + 1 < len(lowered) else None
             value_next = _powershell_option(a) == "value" and not (following or "").startswith(("-", "/"))
             flag = a.lstrip("-/")
-            if ":" in flag and a[:1] in "-/":
-                # Windows PowerShell takes no option written `-Name:value`: it runs the words from
-                # there as its code (`-Command:; Remove-Item …` runs Remove-Item). pwsh may take
-                # `-Command:x` as `-Command x`. That is read, and then the words are read on as
-                # before, where such a word was passed over: both readings count.
-                if exe == "powershell":
-                    if all(r is not None for r in args[i:]):
-                        self.run(" ".join(args[i:]), depth + 1)
-                elif _powershell_option(a.partition(":")[0]) == "command":
-                    after = args[i].partition(":")[2]
-                    code = ([after] if after else []) + args[i + 1:]
-                    if any(r is None for r in code):
-                        j.flag("ask", "code.runtime", f"`{exe}` runs code known only at run time")
-                    elif code:
-                        self.run(" ".join(code), depth + 1)
-                continue
             if a[:1] not in "-/" or not flag:
                 # Windows PowerShell takes a first word that is no option as its command
                 # (`powershell "Remove-Item …"`); pwsh takes it as a script file, and what a

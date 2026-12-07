@@ -107,6 +107,15 @@ def test_from_bash_a_ps1_is_read_the_two_ways_a_powershell_line_is(project):
     assert {"script.refused", "git.push_force"} <= rules_of(v), v.reasons
 
 
+def test_from_bash_a_ps1_is_read_twice_after_a_delete_the_script_judge_drops(project):
+    # the first reading's deny of a run-time path is not kept for a script: it must not stop the second
+    (project / "scripts" / "both.ps1").write_text(
+        "Remove-Item -Recurse -Force $env:TEMP\\build\ngit push ('-f') origin main\n", encoding="utf-8")
+    v = evaluate("pwsh -File scripts/both.ps1", cwd=str(project), home=HOME, rules=RULES)
+    assert v.decision == "ask", v.reasons
+    assert {"script.refused", "git.push_force"} <= rules_of(v), v.reasons
+
+
 def test_from_bash_a_ps1_run_by_path_is_not_powershell(project):
     # bash runs `./x.ps1` only through a `#!` line; it is not read as PowerShell
     assert "script.refused" not in rules_of(evaluate("./scripts/wipe.ps1", cwd=str(project), home=HOME, rules=RULES))

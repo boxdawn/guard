@@ -1064,20 +1064,29 @@ class _Judge:
     def _read_powershell_twice(self, read: Callable) -> None:
         """PowerShell code on a bash line (`pwsh -c "…"`, a `.ps1` script it runs), read the
         way `powershell_guard.evaluate_powershell` reads a PowerShell line: as written, then,
-        where its text spells out a value from literal text (`('-f')`), with those values.
+        where its text spells out a value from literal text (`('-f')`), with those values,
+        even after a deny: a script's judge drops some (`rm -rf "$TMP"`, how scripts clean up).
         The second reading only adds: what it says again is dropped, and if it fails, all it said."""
         from boxdawn_guard import powershell_guard  # it imports this module
         readings = powershell_guard._Readings(powershell_guard.parse)
+        # Each reading sees only the downloads made before the code: not the first reading's.
+        before = (list(self.fetched), set(self.fetch_said), self.fetch_looks)
         read(readings.once)
-        if not readings.spelled or self.decision == "deny":
+        if not readings.spelled:
             return
+        first = (self.fetched, self.fetch_said, self.fetch_looks)
+        self.fetched, self.fetch_said, self.fetch_looks = list(before[0]), set(before[1]), before[2]
         n, decision = len(self.reasons), self.decision
         try:
             read(readings.folded)
         except Exception:  # noqa: BLE001 - the second reading never costs the first
             del self.reasons[n:], self.findings[n:], self.places[n:]
             self.decision = decision
+            self.fetched, self.fetch_said, self.fetch_looks = first
             return
+        self.fetched = first[0] + [f for f in self.fetched if f not in first[0]]
+        self.fetch_said = first[1] | self.fetch_said
+        self.fetch_looks = max(first[2], self.fetch_looks)
         said = Counter(zip(self.reasons[:n], self.findings[:n], self.places[:n]))
         new = []
         for row in zip(self.reasons[n:], self.findings[n:], self.places[n:]):
