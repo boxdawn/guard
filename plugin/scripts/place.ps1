@@ -38,14 +38,19 @@ if (-not $keep -and -not ((Test-Path $dstId) -and ((Get-Content -Raw $srcId) -eq
 # background (the session does not wait). Without one this does nothing and
 # opens no connection.
 # With `undo` on (unless turned off), the first snapshot of the project, also in
-# the background. Not in Copilot (`place.ps1 copilot`), which has no undo.
+# the background. Copilot (`place.ps1 copilot`) has no plugin settings: there
+# undo is off while the data folder holds `undo-off` (copilot_hook.UNDO_OFF).
 # A drive root is never a project, and without its `\` it would name another folder.
-if ($args[0] -ne 'copilot' -and $env:CLAUDE_PLUGIN_OPTION_UNDO -notin @('false', '0', 'no') -and $env:CLAUDE_PROJECT_DIR -and
-    $env:CLAUDE_PROJECT_DIR.TrimEnd('\').Length -gt 2) {
+if ($args[0] -eq 'copilot') {
+    $undoOn = -not (Test-Path (Join-Path $env:CLAUDE_PLUGIN_DATA 'undo-off'))
+} else {
+    $undoOn = $env:CLAUDE_PLUGIN_OPTION_UNDO -notin @('false', '0', 'no')
+}
+if ($undoOn -and $env:CLAUDE_PROJECT_DIR -and $env:CLAUDE_PROJECT_DIR.TrimEnd('\').Length -gt 2) {
     Start-Process -FilePath (Join-Path $dst 'bdxguard.exe') -ArgumentList @('undo-start', "`"$($env:CLAUDE_PROJECT_DIR.TrimEnd('\'))`"") -WindowStyle Hidden
 }
 # Copies of projects not used for 30 days go, with undo on or off.
-if ($args[0] -ne 'copilot' -and (Test-Path (Join-Path $env:CLAUDE_PLUGIN_DATA 'undo'))) {
+if (Test-Path (Join-Path $env:CLAUDE_PLUGIN_DATA 'undo')) {
     Start-Process -FilePath (Join-Path $dst 'bdxguard.exe') -ArgumentList 'undo-clean' -WindowStyle Hidden
 }
 if ($env:CLAUDE_PLUGIN_OPTION_API_KEY) {
