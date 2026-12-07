@@ -98,6 +98,10 @@ static class BdxPsParse
                     o.Append(",\"a\":").Append(a);
                     string fa = a == "null" ? Fold(p.Argument, 0) : null;
                     if (fa != null) o.Append(",\"fa\":[").Append(Str(fa)).Append(']');
+                    // `-Path:.env,README.md`: the values of a list stuck to the name
+                    var list = p.Argument as ArrayLiteralAst;
+                    if (list != null)
+                        o.Append(",\"as\":[").Append(string.Join(",", list.Elements.Select(Val))).Append(']');
                 }
                 o.Append('}');
                 continue;

@@ -199,6 +199,10 @@ CASES = [
     (r"gc -Path:'.env' .env", "ask", ["secret.read"]),
     (r"Get-Content -Path:README.md", None, []),
     (r"Test-Path -Path:.env", None, []),
+    # and a list stuck to the name as the list
+    (r"Get-Content -Path:README.md,.env", "ask", ["secret.read"]),
+    (r"gc -LiteralPath:'a.txt','.env'", "ask", ["secret.read"]),
+    (r"Get-Content -Path:a.txt,b.txt", None, []),
 ]
 
 

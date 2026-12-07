@@ -471,7 +471,9 @@ class _PowerShell:
         """`cmdlet`: a cmdlet takes `-Path:.env` as `-Path .env`; a program is handed it whole."""
         out: list[Value] = []
         for e in c["elems"]:
-            if "p" in e and "a" in e and cmdlet:
+            if "p" in e and "as" in e and cmdlet:  # `-Path:.env,README.md`
+                out += ["-" + e["p"], *(_native_path(self._value(v, c["start"])) for v in e["as"])]
+            elif "p" in e and "a" in e and cmdlet:
                 out += ["-" + e["p"], _native_path(self._value(e["a"], c["start"]))]
             elif "p" in e:
                 out.append(e["raw"] if "a" not in e else None)
