@@ -289,7 +289,9 @@ def sent_paths(name: str, args: list) -> list[str]:
     if name in ("scp", "rsync", "sftp"):
         return _copied_out(args)
     if name in ("invoke-webrequest", "invoke-restmethod", "iwr", "irm"):
-        return [args[i + 1] for i, a in enumerate(args[:-1]) if a and a.lower() == "-infile" and args[i + 1]]
+        # PowerShell binds any start of the name to it (`-i`, `-inf`): no other parameter starts with `i`
+        return [args[i + 1] for i, a in enumerate(args[:-1])
+                if a and len(a) > 1 and "-infile".startswith(a.lower()) and args[i + 1]]
     if name in ("http", "https"):
         return [m.group(1) for a in args if a and (m := re.fullmatch(r"[\w-]+@(.+)", a))]
     if name == "socat":

@@ -116,6 +116,36 @@ def test_from_bash_a_ps1_is_read_twice_after_a_delete_the_script_judge_drops(pro
     assert {"script.refused", "git.push_force"} <= rules_of(v), v.reasons
 
 
+@pytest.mark.parametrize("command", [
+    "pwsh -c - < scripts/wipe.ps1", "powershell -Command - < scripts/wipe.ps1",
+    "pwsh -File - < scripts/wipe.ps1", "powershell < scripts/wipe.ps1", "pwsh -NoProfile < scripts/wipe.ps1",
+])
+def test_from_bash_a_ps1_on_the_stdin_of_powershell_is_read(project, command):
+    # PowerShell runs the code on its stdin with `-c -`, `-File -`, or no code and no file
+    v = evaluate(command, cwd=str(project), home=HOME, rules=RULES)
+    assert v.decision == "ask", v.reasons
+    assert "script.refused" in rules_of(v), v.reasons
+
+
+@pytest.mark.parametrize("command", [
+    "pwsh -c - < scripts/ok.ps1",  # nothing in it would be refused
+    "pwsh -File scripts/ok.ps1 < scripts/wipe.ps1",  # stdin is the data of the script run
+    "pwsh -c 'Get-Date' < scripts/wipe.ps1",  # the code is on the line
+])
+def test_from_bash_a_ps1_on_stdin_that_powershell_does_not_run_is_not_refused(project, command):
+    assert "script.refused" not in rules_of(evaluate(command, cwd=str(project), home=HOME, rules=RULES))
+
+
+def test_files_on_powershell_stdin_do_not_use_up_what_a_line_reads_of_its_scripts(project):
+    # read with a budget of their own: the bash script after them is read as in 0.4.33
+    (project / "scripts" / "wipe.sh").write_text("rm -rf ~\n", encoding="utf-8")
+    line = "; ".join([f"pwsh < scripts/missing{i}.ps1" for i in range(8)] + ["bash scripts/wipe.sh"])
+    assert "script.refused" in rules_of(evaluate(line, cwd=str(project), home=HOME, rules=RULES))
+    # a file read first as PowerShell's stdin is read again when bash runs it
+    line = "pwsh -c - < scripts/wipe.sh; bash scripts/wipe.sh"
+    assert "script.refused" in rules_of(evaluate(line, cwd=str(project), home=HOME, rules=RULES))
+
+
 def test_from_bash_a_ps1_run_by_path_is_not_powershell(project):
     # bash runs `./x.ps1` only through a `#!` line; it is not read as PowerShell
     assert "script.refused" not in rules_of(evaluate("./scripts/wipe.ps1", cwd=str(project), home=HOME, rules=RULES))

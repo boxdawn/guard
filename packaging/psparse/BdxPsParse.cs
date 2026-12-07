@@ -102,6 +102,8 @@ static class BdxPsParse
                     var list = p.Argument as ArrayLiteralAst;
                     if (list != null)
                         o.Append(",\"as\":[").Append(string.Join(",", list.Elements.Select(Val))).Append(']');
+                    string fas = FoldedList(p.Argument, 0);
+                    if (fas != null) o.Append(",\"fas\":").Append(fas);
                 }
                 o.Append('}');
                 continue;
@@ -109,7 +111,10 @@ static class BdxPsParse
             var arr = e as ArrayLiteralAst;
             if (arr != null)
             {
-                o.Append("{\"vs\":[").Append(string.Join(",", arr.Elements.Select(Val))).Append("]}");
+                o.Append("{\"vs\":[").Append(string.Join(",", arr.Elements.Select(Val))).Append(']');
+                string fvs = FoldedList(arr, 0);
+                if (fvs != null) o.Append(",\"fvs\":").Append(fvs);
+                o.Append('}');
                 continue;
             }
             var v = e as VariableExpressionAst;
@@ -122,6 +127,8 @@ static class BdxPsParse
             o.Append("{\"v\":").Append(val);
             string fv = val == "null" ? Fold(e as ExpressionAst, 0) : null;
             if (fv != null) o.Append(",\"fv\":[").Append(Str(fv)).Append(']');
+            string fl = val == "null" && fv == null ? FoldedList(e as ExpressionAst, 0) : null;
+            if (fl != null) o.Append(",\"fvs\":").Append(fl);  // `@('.env')`: a list, not one value
             o.Append('}');
         }
         o.Append(']');
@@ -230,6 +237,57 @@ static class BdxPsParse
             return text.ToString();
         }
         return null;
+    }
+
+    // A list the line spells out from literal text, for the second reading ("fvs", "fas"
+    // beside "vs", "as"): `README.md,('.e'+'nv')`, `@('.env')`, `('a','.env')`. Each value
+    // as Val reads it, folded where Val cannot read it. Null when nothing in it is folded.
+    static string FoldedList(ExpressionAst e, int depth)
+    {
+        if (e == null || depth > 32) return null;
+        var arr = e as ArrayLiteralAst;
+        if (arr != null)
+        {
+            bool folded = false;
+            var parts = new List<string>();
+            foreach (var x in arr.Elements)
+            {
+                string v = Val(x);
+                string f = v == "null" ? Fold(x, depth + 1) : null;
+                if (f != null) { v = "[" + Str(f) + "]"; folded = true; }
+                parts.Add(v);
+            }
+            return folded ? "[" + string.Join(",", parts) + "]" : null;
+        }
+        PipelineAst pipe = null;
+        var ae = e as ArrayExpressionAst;
+        if (ae != null)
+        {
+            var body = ae.SubExpression;
+            if (body.Statements.Count != 1 || body.Traps != null) return null;
+            pipe = body.Statements[0] as PipelineAst;
+        }
+        var paren = e as ParenExpressionAst;
+        if (paren != null) pipe = paren.Pipeline as PipelineAst;
+        if (pipe == null || pipe.PipelineElements.Count != 1) return null;
+        var ce = pipe.PipelineElements[0] as CommandExpressionAst;
+        if (ce == null || ce.Redirections.Count != 0) return null;
+        var inner = ce.Expression as ArrayLiteralAst;
+        if (inner != null)
+        {
+            // the whole list was one unread value: each value is new, read or folded
+            var parts = new List<string>();
+            foreach (var x in inner.Elements)
+            {
+                string v = Val(x);
+                string f = v == "null" ? Fold(x, depth + 2) : null;
+                parts.Add(f != null ? "[" + Str(f) + "]" : v);
+            }
+            return "[" + string.Join(",", parts) + "]";
+        }
+        if (ae == null) return null;  // `('x')`: one value, which Fold reads
+        string one = Fold(ce.Expression, depth + 1);
+        return one == null ? null : "[[" + Str(one) + "]]";
     }
 
     static bool GivesPathInfo(ExpressionAst e)
