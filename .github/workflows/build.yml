@@ -162,6 +162,16 @@ jobs:
           chmod +x agy/dist/*/bdxguard agy/dist/*/bdxguard.exe agy/scripts/agy-hook
           tar -czf boxdawn-guard-antigravity.tar.gz -C agy .
           ls -la boxdawn-guard-antigravity.tar.gz
+      # The OpenCode plugin: npm packages, @boxdawn/oc and one per build holding
+      # it, which npm installs only on a matching OS and CPU (plugin-opencode/pack.py).
+      # OpenCode installs them from npm: the release publishes them.
+      - name: assemble the OpenCode packages
+        run: |
+          set -eu
+          rm -rf opencode-src opencode && mkdir opencode
+          python3 plugin-opencode/pack.py plugin/dist opencode-src
+          for d in opencode-src/*/; do npm pack "./$d" --pack-destination opencode > /dev/null; done
+          ls -la opencode
       - run: npm install -g @anthropic-ai/claude-code
       - run: claude plugin validate ./plugin && claude plugin validate .
       - uses: actions/upload-artifact@v4
@@ -185,6 +195,11 @@ jobs:
         with:
           name: boxdawn-guard-antigravity
           path: boxdawn-guard-antigravity.tar.gz
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boxdawn-guard-opencode
+          path: opencode/*.tgz
           retention-days: 7
 
   # Real Claude Code sessions against the installed plugin. A stand-in for the
@@ -220,6 +235,31 @@ jobs:
         shell: bash
         run: python packaging/runtime_test.py assembled
 
+  # Real OpenCode sessions (2 and 1) against the OpenCode packages, installed
+  # by OpenCode from a registry inside the test; a stand-in for the model calls
+  # the tools, so nothing is paid for (packaging/opencode_runtime_test.py).
+  opencode-runtime:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    needs: plugin
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: boxdawn-guard-opencode
+          path: opencode
+      - name: real OpenCode sessions against the installed packages
+        shell: bash
+        run: python packaging/opencode_runtime_test.py opencode
+
   # A tag v<version> (or v<version>-rc.N) publishes, after the real-session
   # test above passed on every OS: the zip and its sha256 become a GitHub
   # release, and a branch release/<tag> points the marketplace at that zip
@@ -227,7 +267,7 @@ jobs:
   # and merges a PR from that branch.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: runtime
+    needs: [runtime, opencode-runtime]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -246,6 +286,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: boxdawn-guard-antigravity
+      - uses: actions/download-artifact@v4
+        with:
+          name: boxdawn-guard-opencode
+          path: opencode
       - name: tag matches the plugin version
         run: |
           v=$(python3 -c "import json; print(json.load(open('plugin/.claude-plugin/plugin.json'))['version'])")
@@ -357,3 +401,34 @@ jobs:
             commit -qm "release: point the marketplace at $GITHUB_REF_NAME"
           git push -q origin "release/$GITHUB_REF_NAME"
           echo "Open a PR: https://github.com/$GITHUB_REPOSITORY/compare/main...release/$GITHUB_REF_NAME"
+      # The OpenCode packages, last: under the dist-tag `next`, which nobody
+      # follows. @latest moves to this version when the PR above is merged
+      # (npm-latest.yml), so OpenCode users get a release when Claude Code users
+      # do. Not for a release candidate: its build would hold the version number
+      # for good (npm never takes a version twice). A version already there is
+      # left as it is, so the job can run again. Without the token the other
+      # releases go on alone.
+      - name: npm packages for OpenCode
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -eu
+          case "$GITHUB_REF_NAME" in *-rc.*) echo "a release candidate: no npm packages"; exit 0 ;; esac
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::warning::NPM_TOKEN is not set: no OpenCode packages for $GITHUB_REF_NAME"
+            exit 0
+          fi
+          v=$(python3 -c "import json; print(json.load(open('plugin-opencode/package.json'))['version'])")
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the OpenCode package version $v"; exit 1
+          fi
+          printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > ~/.npmrc
+          # The OS packages first: the plugin's optional dependencies name them.
+          for f in $(ls opencode/boxdawn-oc-*-"$v".tgz) "opencode/boxdawn-oc-$v.tgz"; do
+            name=$(tar -xOzf "$f" package/package.json | python3 -c "import json, sys; print(json.load(sys.stdin)['name'])")
+            if npm view "$name@$v" version > /dev/null 2>&1; then
+              echo "$name@$v is already published"
+            else
+              npm publish "$f" --access public --tag next
+            fi
+          done

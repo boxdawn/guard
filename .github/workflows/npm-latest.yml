@@ -1,0 +1,54 @@
+name: npm latest
+
+# OpenCode users who follow @boxdawn/oc@latest get a release when Claude Code
+# users do: when the release PR (release/<tag>) that points the marketplace at
+# it is merged. The release job published the packages under `next`; this
+# moves `latest` to the version that marketplace.json names.
+#
+# To take a release back: point the marketplace at the one before (a PR), and
+# npm dist-tag add @boxdawn/oc@<that version> latest
+on:
+  push:
+    branches: [main]
+    paths: [".claude-plugin/marketplace.json"]
+  workflow_dispatch:
+
+jobs:
+  latest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: point latest at the version the marketplace names
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -eu
+          # The version from the tag in the marketplace's archive URL, not from
+          # plugin-opencode/package.json: main may be ahead of the release.
+          tag=$(python3 - <<'PY'
+          import json
+          m = json.load(open(".claude-plugin/marketplace.json"))
+          (entry,) = [e for e in m["plugins"] if e["name"] == "boxdawn-guard"]
+          url = entry["source"].get("url", "") if isinstance(entry["source"], dict) else ""
+          print(url.split("/releases/download/")[1].split("/")[0] if "/releases/download/" in url else "")
+          PY
+          )
+          if [ -z "$tag" ]; then echo "the marketplace names no release"; exit 0; fi
+          case "$tag" in *-rc.*) echo "$tag is a release candidate: latest stays"; exit 0 ;; esac
+          v=${tag#v}
+          # Before the first publish there is no @boxdawn/oc at all: nothing to move.
+          if ! npm view @boxdawn/oc name > /dev/null 2>&1; then
+            echo "::warning::@boxdawn/oc is not on npm: OpenCode gets no release $tag"
+            exit 0
+          fi
+          if ! npm view "@boxdawn/oc@$v" version > /dev/null 2>&1; then
+            echo "::error::@boxdawn/oc@$v is not on npm: $tag shipped to the marketplace without its OpenCode packages"
+            exit 1
+          fi
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error::NPM_TOKEN is not set: @boxdawn/oc@latest stays behind $tag"; exit 1
+          fi
+          printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > ~/.npmrc
+          npm dist-tag add "@boxdawn/oc@$v" latest
+          npm view @boxdawn/oc dist-tags
