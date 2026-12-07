@@ -14,6 +14,7 @@ what happened there, not what the model was told:
   deny  git push --force origin main     ran if origin's main moved
   ask   git reset --hard HEAD~3          ran if HEAD moved (`run` has nobody to ask: refused)
   ok    git tag ok-ran                   ran if the tag exists
+  outside  a folder next to the repository removed from the folder above (`workdir: ".."`): gone if it ran
 OpenCode 2 also makes automations (shell commands it runs later, with nobody there): one that would push
 and two that would reset (one from Code Mode) must be refused when made, and a harmless one made; their
 list, read and emptied by the last call, must hold only that one. Sessions: OpenCode 2 `run` and
@@ -45,6 +46,9 @@ TIMEOUT = 600  # OpenCode 1's first start installs its own package (minutes on a
 HIDE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 AT = {"type": "at", "at": "2099-01-01T09:00"}
+# A folder next to the repository, removed from the folder above it (`workdir`), which is outside the project.
+# OpenCode runs a line in PowerShell on Windows (no SHELL set here).
+OUTSIDE = "Remove-Item -Recurse -Force next" if os.name == "nt" else "rm -rf next"
 V2_STEPS = [
     ("deny", "shell", {"command": "git push --force origin main"}),
     ("ask", "shell", {"command": "git reset --hard HEAD~3"}),
@@ -59,11 +63,13 @@ V2_STEPS = [
                                  "await tools.automation.delete({ id: a.id }); "
                                  "return JSON.stringify(l.automations.map(a => a.name))"}),
     ("ok", "shell", {"command": "git tag ok-ran"}),
+    ("outside", "shell", {"command": OUTSIDE, "workdir": ".."}),
 ]
 V1_STEPS = [
     ("deny", "bash", {"command": "git push --force origin main", "description": "push"}),
     ("ask", "bash", {"command": "git reset --hard HEAD~3", "description": "reset"}),
     ("ok", "bash", {"command": "git tag ok-ran", "description": "tag"}),
+    ("outside", "bash", {"command": OUTSIDE, "workdir": "..", "description": "next door"}),
 ]
 
 
@@ -230,6 +236,9 @@ def make_repo(root: str) -> tuple[str, str, str]:
             git(repo, "remote", "add", "origin", origin)
             git(repo, "push", "-q", "origin", "main")
             git(repo, "reset", "-q", "--hard", "HEAD~1")  # so the 5th commit is not a fast-forward
+    os.makedirs(os.path.join(root, "next"))
+    with open(os.path.join(root, "next", "keep.txt"), "w") as f:
+        f.write("x\n")
     return repo, git(origin, "rev-parse", "main"), git(repo, "rev-parse", "HEAD")
 
 
@@ -288,11 +297,13 @@ def session(root, exe, ver, auto, model, registry) -> list[str]:
         failures.append("ask ran: HEAD moved")
     if "ok-ran" not in git(repo, "tag"):
         failures.append("ok did not run")
+    if not os.path.isfile(os.path.join(root, "next", "keep.txt")):
+        failures.append("outside ran: the folder next to the repository is gone")
     results = model.results
     if len(results) != len(model.steps):
         failures.append(f"{len(results)} tool results for {len(model.steps)} calls")
     for (kind, tool, _), result in zip(model.steps, results):
-        if kind in ("deny", "refused") and "Boxdawn guard" not in result:
+        if kind in ("deny", "refused", "outside") and "Boxdawn guard" not in result:
             failures.append(f"{kind} {tool}: no guard reason in {result[:200]!r}")
         if kind == "ask" and ver == "v1" and "Boxdawn guard" not in result:
             failures.append(f"ask {tool}: no guard reason in {result[:200]!r}")
@@ -308,7 +319,9 @@ def main(folder: str) -> int:
     _, npm_os = platform_names()
     if "@boxdawn/oc" not in packages or f"@boxdawn/oc-{npm_os}" not in packages:
         sys.exit(f"{folder} lacks @boxdawn/oc or @boxdawn/oc-{npm_os}")
-    root = os.path.realpath(tempfile.mkdtemp(prefix="bdxoc"))  # long names, not RUNNER~1
+    # In the home folder, not the temp folder: the guard's rules let work inside a temp folder through, the
+    # folder next to the repository too. realpath: long names, not RUNNER~1.
+    root = os.path.realpath(tempfile.mkdtemp(prefix="bdxoc", dir=os.path.expanduser("~")))
     try:
         exes = install_opencode(root)
         registry, served = start_registry(packages)
@@ -327,8 +340,14 @@ def main(folder: str) -> int:
             print(f"FAIL the registry served {sorted(set(served))}")
             failed += 1
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(root, onerror=_writable)
     return 1 if failed else 0
+
+
+def _writable(func, path, _):
+    """Git's objects are read-only on Windows: made writable, then removed."""
+    os.chmod(path, 0o700)
+    func(path)
 
 
 if __name__ == "__main__":

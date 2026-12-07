@@ -43,7 +43,7 @@ jobs:
             exit 0
           fi
           if ! npm view "@boxdawn/oc@$v" version > /dev/null 2>&1; then
-            echo "::error::@boxdawn/oc@$v is not on npm: $tag shipped to the marketplace without its OpenCode packages"
+            echo "::error::@boxdawn/oc@$v is not on npm: $tag shipped to the marketplace without its OpenCode packages. Publish them (the npm job of the $tag build), then run this workflow again."
             exit 1
           fi
           if [ -z "$NODE_AUTH_TOKEN" ]; then

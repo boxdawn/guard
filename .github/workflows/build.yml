@@ -286,10 +286,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: boxdawn-guard-antigravity
-      - uses: actions/download-artifact@v4
-        with:
-          name: boxdawn-guard-opencode
-          path: opencode
       - name: tag matches the plugin version
         run: |
           v=$(python3 -c "import json; print(json.load(open('plugin/.claude-plugin/plugin.json'))['version'])")
@@ -298,6 +294,11 @@ jobs:
             *) echo "::error::tag $GITHUB_REF_NAME does not match plugin version $v"; exit 1 ;;
           esac
           sha256sum -c boxdawn-guard-plugin.zip.sha256
+          # Here, before anything is published: the npm job comes after the release.
+          vo=$(python3 -c "import json; print(json.load(open('plugin-opencode/package.json'))['version'])")
+          if [ "$vo" != "$v" ]; then
+            echo "::error::the OpenCode package version $vo differs from the plugin version $v"; exit 1
+          fi
       # The Copilot plugin goes to its own public repository, one tag per
       # release, so this repository (which Claude Code clones for the
       # marketplace) does not grow by every build. Without the deploy key the
@@ -401,19 +402,31 @@ jobs:
             commit -qm "release: point the marketplace at $GITHUB_REF_NAME"
           git push -q origin "release/$GITHUB_REF_NAME"
           echo "Open a PR: https://github.com/$GITHUB_REPOSITORY/compare/main...release/$GITHUB_REF_NAME"
-      # The OpenCode packages, last: under the dist-tag `next`, which nobody
-      # follows. @latest moves to this version when the PR above is merged
-      # (npm-latest.yml), so OpenCode users get a release when Claude Code users
-      # do. Not for a release candidate: its build would hold the version number
-      # for good (npm never takes a version twice). A version already there is
-      # left as it is, so the job can run again. Without the token the other
-      # releases go on alone.
+  # The OpenCode packages, after the release: under the dist-tag `next`, which
+  # nobody follows. @latest moves to this version when the release PR is merged
+  # (npm-latest.yml), so OpenCode users get a release when Claude Code users do.
+  # Not for a release candidate: its build would hold the version number for
+  # good (npm never takes a version twice). Its own job, so a failure here
+  # (the token, npm) is run again alone; a version already there is left as it
+  # is. Without the token the other releases go on alone.
+  npm:
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-rc.')
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: boxdawn-guard-opencode
+          path: opencode
       - name: npm packages for OpenCode
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -eu
-          case "$GITHUB_REF_NAME" in *-rc.*) echo "a release candidate: no npm packages"; exit 0 ;; esac
           if [ -z "$NODE_AUTH_TOKEN" ]; then
             echo "::warning::NPM_TOKEN is not set: no OpenCode packages for $GITHUB_REF_NAME"
             exit 0

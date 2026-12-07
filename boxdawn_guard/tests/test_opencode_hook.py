@@ -34,8 +34,9 @@ def nobody(monkeypatch):
     monkeypatch.setattr(opencode_hook, "_opencode_command_line", lambda: ["opencode", "run", "go"])
 
 
-def _call(command, api=2, kind="shell", cwd=_CWD):
-    return {"host": "opencode", "api": api, "kind": kind, "command": command, "cwd": cwd}
+def _call(command, api=2, kind="shell", cwd=_CWD, project=None):
+    return {"host": "opencode", "api": api, "kind": kind, "command": command, "cwd": cwd,
+            "project": cwd if project is None else project}
 
 
 def _run(monkeypatch, capsys, stdin):
@@ -137,6 +138,37 @@ def test_a_grep_rewritten_to_keep_secrets_out_goes_on_rewritten(monkeypatch, som
     assert "--exclude" in out["command"]
 
 
+@pytest.mark.parametrize("shells", [("Bash",), ("PowerShell", "Bash")])
+def test_a_grep_in_a_folder_the_model_named_goes_on_rewritten_as_sent(monkeypatch, someone, tmp_path, shells):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / ".env").write_text("DUMMY=1", encoding="utf-8")
+    monkeypatch.setattr(codex_hook, "_SHELLS", shells)
+    out = opencode_hook.decide(_call("grep -rn DUMMY .", cwd=str(tmp_path / "sub"), project=str(tmp_path)))
+    assert out["decision"] == "allow"
+    assert out["command"].startswith("grep ") and "--exclude" in out["command"]
+
+
+# --- the folder the model names (`workdir`) -----------------------------------------------------
+
+_HOME = os.path.expanduser("~")
+
+
+@pytest.mark.parametrize("api", [1, 2])
+@pytest.mark.parametrize("command", ["rm -rf Documents", "rm -rf *"]
+                         + (["Remove-Item -Recurse -Force Desktop"] if os.name == "nt" else []))
+def test_a_folder_outside_the_project_is_not_the_project(someone, api, command):
+    # The same line in the project's own folder is not refused (`rm -rf *` there asks).
+    project = os.path.join(_HOME, "work", "proj")
+    assert (opencode_hook.decide(_call(command, api=api, cwd=project)) or {}).get("decision") != "deny"
+    out = opencode_hook.decide(_call(command, api=api, cwd=_HOME, project=project))
+    assert out["decision"] == "deny"
+
+
+def test_a_folder_inside_the_project_is_still_the_project(someone):
+    project = os.path.join(_HOME, "work", "proj")
+    assert opencode_hook.decide(_call("rm -rf build", cwd=os.path.join(project, "src"), project=project)) is None
+
+
 # --- inputs the guard cannot read ---------------------------------------------------------------
 
 @pytest.mark.parametrize("payload", [
@@ -145,7 +177,9 @@ def test_a_grep_rewritten_to_keep_secrets_out_goes_on_rewritten(monkeypatch, som
     {"host": "opencode", "api": 3, "kind": "shell", "command": "echo", "cwd": _CWD},
     {"host": "opencode", "api": 2, "kind": "read", "command": "echo", "cwd": _CWD},
     {"host": "opencode", "api": 2, "kind": "shell", "command": None, "cwd": _CWD},
-    {"host": "opencode", "api": 2, "kind": "shell", "command": "echo", "cwd": ""},
+    {"host": "opencode", "api": 2, "kind": "shell", "command": "echo", "cwd": "", "project": _CWD},
+    {"host": "opencode", "api": 2, "kind": "shell", "command": "echo", "cwd": _CWD},
+    {"host": "opencode", "api": 2, "kind": "shell", "command": "echo", "cwd": _CWD, "project": " "},
 ])
 def test_an_input_it_cannot_read_is_denied(payload):
     assert opencode_hook.decide(payload)["decision"] == "deny"
@@ -179,8 +213,9 @@ def test_main_denies_when_the_guard_breaks(monkeypatch, capsys):
     (["opencode", "--auto=true"], True),
     (["opencode", "--auto=false"], False),
     (["opencode", "run", "go"], True),                       # no TUI: nobody to answer
-    (["opencode", "run", "-i", "go"], False),                # run's interactive mode
+    (["opencode", "run", "-i", "go"], True),                 # 1.19.6 reads `-i` for nothing
     (["opencode", "run", "--interactive", "--auto"], True),
+    (["opencode", "--mini"], False),                         # the interactive one
     (["opencode", "serve", "--port", "4096"], True),         # a server: unknown who answers
     (["opencode", "--", "run"], False),                      # after `--` it is the message
 ])

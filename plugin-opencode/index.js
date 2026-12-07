@@ -13,7 +13,9 @@
 //   app's auto-approval leave those to a person, and a run with nobody there refuses them. The TUI
 //   shows a request's action and not its message, so the action is the guard's reason.
 // - 2 runs a shell automation's command later with nobody there and no second check, so it is judged
-//   when `automation_create` makes it (also from Code Mode, where the call comes through the hook).
+//   when it is made: at `automation_create` (also from Code Mode, where the call comes through the
+//   hook), and at the permission OpenCode asks for that command whichever way the automation is
+//   made, the HTTP API included (`core/src/automation/shell.ts`, read in 2.4.5).
 // - A plugin that fails to load is passed over and the commands run: nothing here can change that.
 //   Anything that goes wrong once it has loaded stops the command.
 import { spawn } from "node:child_process"
@@ -75,9 +77,10 @@ function runGuard(input) {
 }
 
 // The guard's answer: null (no decision) or { decision, reason, command }. Throws when there is none.
-async function judge(api, kind, command, cwd) {
+// `cwd` is where the command runs, `project` the folder OpenCode was opened in.
+async function judge(api, kind, command, cwd, project) {
   if (program.error) throw new Error(`Boxdawn guard: ${program.error}; refusing`)
-  const text = (await runGuard(JSON.stringify({ host: "opencode", api, kind, command, cwd }))).trim()
+  const text = (await runGuard(JSON.stringify({ host: "opencode", api, kind, command, cwd, project }))).trim()
   if (!text) return null
   let answer
   try {
@@ -114,7 +117,7 @@ async function setup(ctx) {
       return
     }
     if (typeof command !== "string") throw new Error("Boxdawn guard: no command to judge; refusing")
-    const answer = await judge(2, kind, command, cwd)
+    const answer = await judge(2, kind, command, cwd, base())
     if (!answer) return
     if (answer.decision === "deny") throw new Error(answer.reason || "Boxdawn guard: refused")
     if (answer.decision === "ask") {
@@ -139,11 +142,28 @@ async function setup(ctx) {
     throw new Error("Boxdawn guard: could not read its own answer; refusing")
   })
 
-  // Our own request is an ask whatever the person's rules allow; a deny rule still denies.
-  await ctx.permission.hook("evaluate", (ev) => {
-    if (!ev.metadata || ev.metadata.boxdawn !== true) return
-    if (ev.effect !== "deny") ev.effect = "ask"
-    ev.message = ev.metadata.reason || ev.action
+  await ctx.permission.hook("evaluate", async (ev) => {
+    const meta = ev.metadata || {}
+    if (meta.boxdawn === true) {
+      // Our own request is an ask whatever the person's rules allow; a deny rule still denies.
+      if (ev.effect !== "deny") ev.effect = "ask"
+      ev.message = meta.reason || ev.action
+      return
+    }
+    // A shell automation's command, asked once when the automation is made.
+    if (meta.unattended !== true || typeof meta.command !== "string" || ev.effect === "deny") return
+    let answer
+    try {
+      answer = await judge(2, "automation", meta.command, base(), base())
+    } catch (err) {
+      answer = { decision: "deny", reason: err.message }
+    }
+    if (!answer) return
+    ev.effect = "deny"
+    ev.message =
+      answer.decision === "allow"
+        ? "Boxdawn guard: this search would read secret files, which a stored command cannot leave out; refusing"
+        : answer.reason || "Boxdawn guard: refused"
   })
 }
 
@@ -156,7 +176,7 @@ async function server(ctx) {
       if (!input || input.tool !== "bash") return
       const args = (output && output.args) || {}
       if (typeof args.command !== "string") throw new Error("Boxdawn guard: no command to judge; refusing")
-      const answer = await judge(1, "shell", args.command, folder(base(), args.workdir))
+      const answer = await judge(1, "shell", args.command, folder(base(), args.workdir), base())
       if (!answer) return
       if (answer.decision === "allow" && typeof answer.command === "string") {
         args.command = answer.command
