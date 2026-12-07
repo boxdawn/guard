@@ -22,6 +22,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -182,25 +183,42 @@ def evaluate_powershell(command: str, *, cwd: str, home: str, rules: CommandRule
     `('.e'+'nv')`, `(Resolve-Path .env)`: "fv" and "fa" beside "v" and "a"), the line is
     read a second time with those values, and that reading is used only where it decides
     more than the first (`command_guard._stronger_of`). Each text is parsed once."""
-    trees: dict[str, str | Exception] = {}
-    spelled = [False]
+    readings = _Readings(parse)
+    first = _evaluate_powershell_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                      known_env=known_env, parse=readings.once)
+    if first is None or not readings.spelled or _strength(first) == _strength_most:
+        return first
+    second = _evaluate_powershell_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                       known_env=known_env, parse=readings.folded)
+    return first if second is None else _stronger_of(first, second)
 
-    def once(text: str) -> dict:
-        if text not in trees:
+
+class _Readings:
+    """The two readings of PowerShell code: `once` parses each text once, and notes whether
+    any spells out a value from literal text; `folded` gives the same tree with those values
+    ("fv", "fa") in place of "v" and "a"."""
+
+    def __init__(self, parse: Parse) -> None:
+        self.parse = parse
+        self.trees: dict[str, str | Exception] = {}
+        self.spelled = False
+
+    def once(self, text: str) -> dict:
+        if text not in self.trees:
             try:
-                tree = parse(text)
+                tree = self.parse(text)
             except Exception as exc:  # noqa: BLE001 - kept, so the second reading does not wait for it again
-                trees[text] = exc
+                self.trees[text] = exc
                 raise
-            trees[text] = json.dumps(tree)
-            spelled[0] = spelled[0] or _spells_out(tree)
-        got = trees[text]
+            self.trees[text] = json.dumps(tree)
+            self.spelled = self.spelled or _spells_out(tree)
+        got = self.trees[text]
         if isinstance(got, Exception):
             raise got
         return json.loads(got)  # a fresh copy: the reading may change what it is given
 
-    def folded(text: str) -> dict:
-        tree = once(text)
+    def folded(self, text: str) -> dict:
+        tree = self.once(text)
         for c in tree["commands"]:
             for e in c["elems"]:
                 if "fv" in e:
@@ -209,13 +227,53 @@ def evaluate_powershell(command: str, *, cwd: str, home: str, rules: CommandRule
                     e["a"] = e.pop("fa")
         return tree
 
-    first = _evaluate_powershell_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
-                                      known_env=known_env, parse=once)
-    if first is None or not spelled[0] or _strength(first) == _strength_most:
-        return first
-    second = _evaluate_powershell_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
-                                       known_env=known_env, parse=folded)
-    return first if second is None else _stronger_of(first, second)
+
+# The parameters a cmdlet is given the files it reads or sends in: a value stuck to one
+# (`-Path:.env`) is read as the cmdlet binds it. Others keep the one-word reading:
+# `-Destination:.env`, `-Exclude:.env`, `-ErrorAction:Stop` name no file it is given.
+# (name, the shortest start of it taken for it here)
+_FILE_PARAMS = (("path", 1), ("literalpath", 1), ("pspath", 2), ("lp", 2), ("filepath", 2), ("infile", 2),
+                ("attachments", 2), ("source", 2))
+
+
+def _names_files(param: str) -> bool:
+    """`-Path`, `-LiteralPath` … or a start of one PowerShell takes for it (`-L`, `-Pa`)."""
+    p = param.lower()
+    return any(len(p) >= least and n.startswith(p) for n, least in _FILE_PARAMS)
+
+
+def _colon_code(args: list[Value], exe: str) -> Optional[list[Value]]:
+    """The words `exe` runs as code from an option written `-Name:value`, walking its words as
+    `_PowerShell._powershell_words` does: for Windows PowerShell all words from the first such
+    option, for pwsh what follows `-Command:`. None when there is no such option."""
+    lowered = ["-" + a[1:].lower() if a and a[0] in _PS_DASHES else a.lower() if a else a for a in args]
+    value_next = False
+    for i, a in enumerate(lowered):
+        if value_next:
+            value_next = False
+            continue
+        if a is None:
+            continue
+        following = lowered[i + 1] if i + 1 < len(lowered) else None
+        kind = _powershell_option(a)
+        value_next = kind == "value" and not (following or "").startswith(("-", "/"))
+        flag = a.lstrip("-/")
+        if a[:1] not in "-/" or not flag:
+            return None
+        if ":" in flag:
+            if exe == "powershell":
+                return args[i:]
+            if _powershell_option(a.partition(":")[0]) == "command":
+                after = args[i].partition(":")[2]
+                return ([after] if after else []) + args[i + 1:]
+            continue
+        if kind in ("command", "encoded", "file"):
+            return None
+    return None
+
+
+def _stuck_files(c: dict) -> bool:
+    return any("p" in e and "a" in e and _names_files(e["p"]) for e in c["elems"])
 
 
 def _spells_out(tree: dict) -> bool:
@@ -294,13 +352,15 @@ class _PowerShell:
                 piped = c["pipe_index"] > 0
                 fed_a_secret, listed_a_secret = fed_a_secret and piped, listed_a_secret and piped
                 args = self._native_args(c)
+                # and `-Path:.env` as a cmdlet takes it: both readings count
+                readings = [args, self._native_args(c, cmdlet=True)] if _stuck_files(c) else [args]
                 if fed_a_secret and name in secret_files.SENDERS:
                     j.flag("deny", "secret.send", f"`{c['name']}` sends a secret file out through a pipe")
                 if listed_a_secret and name not in secret_files.METADATA_ONLY:
                     j.flag("ask", "secret.read", f"`{c['name']}` is handed a secret file down the pipe")
-                fed_a_secret = fed_a_secret or bool(j._named_secrets(name, args))
+                fed_a_secret = fed_a_secret or any(j._named_secrets(name, a) for a in readings)
                 listed_a_secret = listed_a_secret or (name in secret_files.METADATA_ONLY and any(
-                    a is not None and not a.startswith("-") and j._is_secret(a) for a in args))
+                    a is not None and not a.startswith("-") and j._is_secret(a) for r in readings for a in r))
             self._dotnet(text)
             for w in tree["writes"]:
                 self._writes(self._value(w["to"], w["start"]), "output")
@@ -467,11 +527,31 @@ class _PowerShell:
             return [None]
         return [self._value(e.get("v"), at)]
 
-    def _native_args(self, c: dict) -> list[Value]:
+    def _native_args(self, c: dict, cmdlet: bool = False) -> list[Value]:
+        """`cmdlet`: a cmdlet takes `-Path:.env` as `-Path .env` (for the parameters that
+        name the files it is given, `_names_files`); a program is handed it whole."""
         out: list[Value] = []
         for e in c["elems"]:
-            if "p" in e:
+            split = cmdlet and "p" in e and "a" in e and _names_files(e["p"])
+            if split and "as" in e:  # `-Path:.env,README.md`
+                out += ["-" + e["p"], *(_native_path(self._value(v, c["start"])) for v in e["as"])]
+            elif split:
+                out += ["-" + e["p"], _native_path(self._value(e["a"], c["start"]))]
+            elif "p" in e:
                 out.append(e["raw"] if "a" not in e else None)
+            else:
+                out.extend(_native_path(v) for v in self._elem_values(e, c["start"]))
+        return out
+
+    def _program_words(self, c: dict) -> list[Value]:
+        """The words a program is handed, a value stuck to a name as one word (`-Command:x`)."""
+        out: list[Value] = []
+        for e in c["elems"]:
+            if "p" in e and "a" in e:
+                v = self._value(e["a"], c["start"])
+                out.append(None if v is None else f"-{e['p']}:{v}")
+            elif "p" in e:
+                out.append(e["raw"])
             else:
                 out.extend(_native_path(v) for v in self._elem_values(e, c["start"]))
         return out
@@ -555,11 +635,23 @@ class _PowerShell:
             b = self._bind(c, name)
             if b.get("whatif") is True:
                 return
-            j._secret_args(name, self._native_args(c))
+            self._given_secrets(c, name, whole=True)
             getattr(self, "_" + name.replace("-", "_"))(c, b, raw, depth)
             return
         # Any other cmdlet has no handler there and gets no decision.
+        self._given_secrets(c, name, whole=False)  # `_native` judges the whole-word reading
         self._native(name, self._native_args(c), c, depth)
+
+    def _given_secrets(self, c: dict, name: str, whole: bool) -> None:
+        """The secret files a command is given. A cmdlet takes `-Path:.env` as `-Path .env`,
+        a program is handed `-Path:.env` whole: both readings count."""
+        j = self.j
+        plain = j._named_secrets(name, self._native_args(c))
+        split = []
+        if _stuck_files(c):
+            split = [p for p in j._named_secrets(name, self._native_args(c, cmdlet=True)) if p not in plain]
+        for path in dict.fromkeys((plain if whole else []) + split):
+            j._flag_secret(name, path)
 
     # a file this line downloads, then runs ─────────────────────────────────
     def _fetch(self, c: dict, raw: str, name: str) -> None:
@@ -628,6 +720,8 @@ class _PowerShell:
         if fed and c.get("pipe_from_text") not in (None, False):
             text = self._value(c["pipe_from_text"], c["start"])
         if name in _SELF:
+            if c is not None:
+                args = self._program_words(c)
             self._powershell_exe(args, fed, text, depth, name)
             return
         if name == "cmd":
@@ -662,6 +756,37 @@ class _PowerShell:
         j._judge(name, args, depth)
 
     def _powershell_exe(self, args: list[Value], fed: bool, text: Value, depth: int, exe: str = "powershell") -> None:
+        """`pwsh …`, `powershell …`. Windows PowerShell takes no option written `-Name:value`:
+        it runs the words from the first such one as its code (`-Command:; Remove-Item …` runs
+        Remove-Item), and pwsh may take `-Command:x` as `-Command x`. That code is read first;
+        then the words are read as before, where such a word is passed over. Both readings
+        count, and what the second says again is dropped."""
+        j = self.j
+        n = len(j.reasons)
+        code = _colon_code(args, exe)
+        if code is not None and any(r is None for r in code):
+            j.flag("ask", "code.runtime", f"`{exe}` runs code known only at run time")
+        elif code:
+            try:
+                self.run(" ".join(code), depth + 1)
+            except _OutOfTime:
+                raise
+            except Exception:  # noqa: BLE001 - the reading as before still runs
+                j.flag("ask", "guard.crashed", f"the guard could not read the code `{exe}` runs")
+        m = len(j.reasons)
+        self._powershell_words(args, fed, text, depth, exe)
+        said = Counter(zip(j.reasons[n:m], j.findings[n:m], j.places[n:m]))
+        later = list(zip(j.reasons[m:], j.findings[m:], j.places[m:]))
+        del j.reasons[m:], j.findings[m:], j.places[m:]
+        for row in later:
+            if said[row]:
+                said[row] -= 1
+            else:
+                j.reasons.append(row[0])
+                j.findings.append(row[1])
+                j.places.append(row[2])
+
+    def _powershell_words(self, args: list[Value], fed: bool, text: Value, depth: int, exe: str) -> None:
         j = self.j
         # PowerShell takes `–` and `—` as an option's dash too (`pwsh –Command …`).
         lowered = ["-" + a[1:].lower() if a and a[0] in _PS_DASHES else a.lower() if a else a for a in args]

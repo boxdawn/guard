@@ -12,6 +12,7 @@ KOREAN = "한국어"
 # `{}` is a value: a command, a path. Korean order may differ, so `{0}` `{1}` name them.
 _TABLE = (
     ("the guard could not read this command ({})", "차단기가 이 명령을 읽지 못했습니다 ({0})"),
+    ("the guard could not read the code `{}` runs", "`{0}`: 실행할 코드를 차단기가 읽지 못했습니다"),
     ("commands nested too deep to read", "명령이 너무 깊게 겹쳐 있어 읽지 못했습니다"),
     ("the shell syntax could not be read", "이 명령은 문법을 읽지 못해 안전한지 확인하지 못했습니다"),
     ("the PowerShell syntax could not be read", "이 PowerShell 명령은 문법을 읽지 못해 안전한지 확인하지 못했습니다"),
