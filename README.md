@@ -74,7 +74,7 @@ copilot plugin install boxdawn-guard@boxdawn
 
 The same rules judge the commands Copilot runs with its `powershell` and `bash` tools: deny or ask with the reason, or no decision. Typing into a shell that is already running (`write_powershell`, `write_bash`) always asks. Other tools, Copilot's own file viewing and search among them, get no decision, and a recursive `grep` gets no `--exclude` flags. This edition has no settings: it uses the fixed rules, with messages in English, or in Korean on a Korean system (Korean has not been run under Copilot yet). It takes the same snapshots as Claude Code, before each `powershell` and `bash` command it does not deny (not before typing into a running shell): see [Bring back files](#bring-back-files).
 
-When the guard fails, Copilot refuses the command. When a hook runs past Copilot's time limit, Copilot lets the command through, so the guard refuses on its own after 10 seconds. Tested with Copilot CLI 1.0.106 and 1.0.121 on Windows; the macOS and Linux builds are the same as the Claude Code plugin's but have not been run under Copilot.
+When the guard fails, Copilot refuses the command. When a hook runs past Copilot's time limit, Copilot lets the command through, so the guard refuses on its own after 10 seconds. Tested with Copilot CLI 1.0.106 and 1.0.121 on Windows, and 1.0.121 on Linux (WSL, installed from this marketplace); the macOS build is the same as the Claude Code plugin's but has not been run under Copilot.
 
 </details>
 
@@ -145,7 +145,7 @@ Using the guard? Tell us in one line: [github.com/boxdawn/guard/discussions/141]
 | | What the guard checks | Can it ask you? | Bring back files | Tested on |
 |---|---|---|---|---|
 | **Claude Code** | Bash and PowerShell commands · reading a secret file by name · changing a Claude Code settings or plugin file · a skill's shell commands (2.1.332+) | Yes. With nobody there to answer (`bypassPermissions`, `dontAsk`) an ask becomes a deny | Yes | Real Claude Code sessions on all five platforms, every release |
-| **GitHub Copilot CLI** | Commands from its `powershell` and `bash` tools; typing into a running shell (`write_powershell`, `write_bash`) always asks | Yes | Yes, when you run `/boxdawn-guard:undo` in a session; putting files back asks you, and is refused in `copilot -p` and autopilot | Copilot CLI 1.0.106 and 1.0.121, Windows |
+| **GitHub Copilot CLI** | Commands from its `powershell` and `bash` tools; typing into a running shell (`write_powershell`, `write_bash`) always asks | Yes | Yes, when you run `/boxdawn-guard:undo` in a session; putting files back asks you, and is refused in `copilot -p` and autopilot | Copilot CLI 1.0.106 and 1.0.121, Windows · 1.0.121, Linux (WSL) |
 | **Grok Build** (formerly Cursor) | Desktop app: shell commands, and a secret-file read is denied · Terminal: shell (not on Windows: there its shell calls get no decision), file-read and search calls | Desktop app: yes for shell commands; the app's own card may not show the reason · Terminal: not checked | Desktop: No · Terminal: not checked | Desktop: Cursor 3.28.7, Windows (four commands) · Terminal: grok 2.0.9 and 2.0.13, Linux (WSL) |
 | **OpenAI Codex CLI** | Shell commands only | No. Codex takes no ask: what the guard denies is denied; what it would ask about goes on to Codex's own approvals when someone is there, and is denied when nobody is there. Reading or sending a secret file is denied either way. | No | Codex CLI 0.174.0, Windows and Linux (WSL) |
 
