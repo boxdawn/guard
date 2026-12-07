@@ -230,6 +230,29 @@ class _Readings:
                     e.pop("v", None)
                 if "fas" in e:  # `-Path:README.md,('.e'+'nv')`
                     e["as"] = e.pop("fas")
+        # A variable given a value spelled from literal text (`$p = ('.e'+'nv')`), and one given
+        # a list (`$p = @('README.md','.env')`) once, at the top, before it is used whole
+        # (`Get-Content $p`): the list takes its place.
+        given: dict[str, list] = {}
+        for a in tree.get("assignments", []):
+            if a.get("var") is not None:
+                given.setdefault(_var_key(a["var"]), []).append(a)
+            if "fvalue" in a:
+                a["value"] = a.pop("fvalue")
+        lists = {k: v[0] for k, v in given.items()
+                 if len(v) == 1 and "fvals" in v[0] and v[0]["top"] and v[0]["op"] == "Equals"}
+        for c in tree["commands"] if lists else []:
+            for e in c["elems"]:
+                for one, many in (("v", "vs"), ("a", "as")):
+                    parts = e.get(one)
+                    if many in e or "splat" in e or not (isinstance(parts, list) and len(parts) == 1
+                                                          and isinstance(parts[0], dict)):
+                        continue
+                    a = lists.get(_var_key(parts[0]["var"]))
+                    if a is not None and a["pos"] < c["start"]:
+                        e[many] = a["fvals"]
+                        if one == "v":
+                            e.pop("v")
         return tree
 
 
@@ -289,7 +312,8 @@ def _stuck_files(c: dict) -> bool:
 
 
 def _spells_out(tree: dict) -> bool:
-    return any(k in e for c in tree.get("commands", []) for e in c.get("elems", []) for k in ("fv", "fa", "fvs", "fas"))
+    return any(k in e for c in tree.get("commands", []) for e in c.get("elems", []) for k in ("fv", "fa", "fvs", "fas")) \
+        or any("fvalue" in a or "fvals" in a for a in tree.get("assignments", []))
 
 
 def _evaluate_powershell_once(command: str, *, cwd: str, home: str, rules: CommandRules,

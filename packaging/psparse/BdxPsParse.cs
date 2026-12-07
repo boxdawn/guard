@@ -148,7 +148,7 @@ static class BdxPsParse
 
     static void Assignment(StringBuilder o, Ast a, ScriptBlockAst root)
     {
-        string name = null, op = "Equals", value = "null";
+        string name = null, op = "Equals", value = "null", fvalue = null, fvals = null;
         bool top = false;
         var s = a as AssignmentStatementAst;
         if (s != null)
@@ -160,6 +160,29 @@ static class BdxPsParse
             top = named != null && named.Parent == root;
             var right = s.Right as CommandExpressionAst;
             if (right != null) value = Val(right.Expression);
+            // For the second reading: a value spelled from literal text (`$p = ('.e'+'nv')`),
+            // or a list of values (`$p = 'a','.env'`, `$p = @('a','.env')`).
+            if (right != null && value == "null" && right.Redirections.Count == 0)
+            {
+                var arr = right.Expression as ArrayLiteralAst;
+                if (arr != null)
+                {
+                    var parts = new List<string>();
+                    foreach (var x in arr.Elements)
+                    {
+                        string v = Val(x);
+                        string fx = v == "null" ? Fold(x, 1) : null;
+                        parts.Add(fx != null ? "[" + Str(fx) + "]" : v);
+                    }
+                    fvals = "[" + string.Join(",", parts) + "]";
+                }
+                else
+                {
+                    string one = Fold(right.Expression, 0);
+                    if (one != null) fvalue = "[" + Str(one) + "]";
+                    else fvals = FoldedList(right.Expression, 0);
+                }
+            }
         }
         var f = a as ForEachStatementAst;
         if (f != null) { name = f.Variable.VariablePath.UserPath; op = "ForEach"; }
@@ -176,7 +199,10 @@ static class BdxPsParse
         o.Append("{\"var\":").Append(Str(name)).Append(",\"op\":").Append(Str(op))
          .Append(",\"top\":").Append(top ? "true" : "false")
          .Append(",\"pos\":").Append(a.Extent.StartOffset)
-         .Append(",\"value\":").Append(value).Append('}');
+         .Append(",\"value\":").Append(value);
+        if (fvalue != null) o.Append(",\"fvalue\":").Append(fvalue);
+        if (fvals != null) o.Append(",\"fvals\":").Append(fvals);
+        o.Append('}');
     }
 
     static string Val(ExpressionAst e)
