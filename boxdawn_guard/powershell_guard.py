@@ -227,6 +227,22 @@ class _Readings:
         return tree
 
 
+# The parameters a cmdlet is given the files it reads or sends in: a value stuck to one
+# (`-Path:.env`) is read as the cmdlet binds it. Others keep the one-word reading:
+# `-Destination:.env`, `-Exclude:.env`, `-ErrorAction:Stop` name no file it is given.
+_FILE_PARAMS = ("path", "literalpath", "pspath", "lp", "filepath", "infile")
+
+
+def _names_files(param: str) -> bool:
+    """`-Path`, `-LiteralPath` … or a start of one PowerShell takes for it (`-Pa`, `-Li`)."""
+    p = param.lower()
+    return len(p) >= 2 and any(n.startswith(p) for n in _FILE_PARAMS)
+
+
+def _stuck_files(c: dict) -> bool:
+    return any("p" in e and "a" in e and _names_files(e["p"]) for e in c["elems"])
+
+
 def _spells_out(tree: dict) -> bool:
     return any("fv" in e or "fa" in e for c in tree.get("commands", []) for e in c.get("elems", []))
 
@@ -303,13 +319,15 @@ class _PowerShell:
                 piped = c["pipe_index"] > 0
                 fed_a_secret, listed_a_secret = fed_a_secret and piped, listed_a_secret and piped
                 args = self._native_args(c)
+                # and `-Path:.env` as a cmdlet takes it: both readings count
+                readings = [args, self._native_args(c, cmdlet=True)] if _stuck_files(c) else [args]
                 if fed_a_secret and name in secret_files.SENDERS:
                     j.flag("deny", "secret.send", f"`{c['name']}` sends a secret file out through a pipe")
                 if listed_a_secret and name not in secret_files.METADATA_ONLY:
                     j.flag("ask", "secret.read", f"`{c['name']}` is handed a secret file down the pipe")
-                fed_a_secret = fed_a_secret or bool(j._named_secrets(name, args))
+                fed_a_secret = fed_a_secret or any(j._named_secrets(name, a) for a in readings)
                 listed_a_secret = listed_a_secret or (name in secret_files.METADATA_ONLY and any(
-                    a is not None and not a.startswith("-") and j._is_secret(a) for a in args))
+                    a is not None and not a.startswith("-") and j._is_secret(a) for r in readings for a in r))
             self._dotnet(text)
             for w in tree["writes"]:
                 self._writes(self._value(w["to"], w["start"]), "output")
@@ -477,12 +495,14 @@ class _PowerShell:
         return [self._value(e.get("v"), at)]
 
     def _native_args(self, c: dict, cmdlet: bool = False) -> list[Value]:
-        """`cmdlet`: a cmdlet takes `-Path:.env` as `-Path .env`; a program is handed it whole."""
+        """`cmdlet`: a cmdlet takes `-Path:.env` as `-Path .env` (for the parameters that
+        name the files it is given, `_names_files`); a program is handed it whole."""
         out: list[Value] = []
         for e in c["elems"]:
-            if "p" in e and "as" in e and cmdlet:  # `-Path:.env,README.md`
+            split = cmdlet and "p" in e and "a" in e and _names_files(e["p"])
+            if split and "as" in e:  # `-Path:.env,README.md`
                 out += ["-" + e["p"], *(_native_path(self._value(v, c["start"])) for v in e["as"])]
-            elif "p" in e and "a" in e and cmdlet:
+            elif split:
                 out += ["-" + e["p"], _native_path(self._value(e["a"], c["start"]))]
             elif "p" in e:
                 out.append(e["raw"] if "a" not in e else None)
@@ -582,7 +602,7 @@ class _PowerShell:
         j = self.j
         plain = j._named_secrets(name, self._native_args(c))
         split = []
-        if any("p" in e and "a" in e for e in c["elems"]):
+        if _stuck_files(c):
             split = [p for p in j._named_secrets(name, self._native_args(c, cmdlet=True)) if p not in plain]
         for path in dict.fromkeys((plain if whole else []) + split):
             j._flag_secret(name, path)
