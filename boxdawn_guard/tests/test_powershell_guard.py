@@ -189,6 +189,16 @@ CASES = [
     (r"[IO.File]::ReadAllText($p)", None, []),
     (r"[IO.File]::ReadAllText('README.md')", None, []),
     (r"[IO.File]::ReadAllText('.env.example')", None, []),
+    # A cmdlet takes `-Path:.env` as `-Path .env`.
+    (r"Get-Content -Path:.env", "ask", ["secret.read"]),
+    (r"Get-Content -LiteralPath:.env", "ask", ["secret.read"]),
+    (r"gc -Path:'.env'", "ask", ["secret.read"]),
+    (r"Select-String -Path:.env -Pattern KEY", "ask", ["secret.read"]),
+    (r"Copy-Item -Path:.env -Destination:out.txt", "ask", ["secret.read"]),
+    (r"Get-Content -Path:$HOME\.ssh\id_rsa", "ask", ["secret.read"]),
+    (r"gc -Path:'.env' .env", "ask", ["secret.read"]),
+    (r"Get-Content -Path:README.md", None, []),
+    (r"Test-Path -Path:.env", None, []),
 ]
 
 

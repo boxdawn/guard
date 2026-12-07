@@ -467,10 +467,13 @@ class _PowerShell:
             return [None]
         return [self._value(e.get("v"), at)]
 
-    def _native_args(self, c: dict) -> list[Value]:
+    def _native_args(self, c: dict, cmdlet: bool = False) -> list[Value]:
+        """`cmdlet`: a cmdlet takes `-Path:.env` as `-Path .env`; a program is handed it whole."""
         out: list[Value] = []
         for e in c["elems"]:
-            if "p" in e:
+            if "p" in e and "a" in e and cmdlet:
+                out += ["-" + e["p"], _native_path(self._value(e["a"], c["start"]))]
+            elif "p" in e:
                 out.append(e["raw"] if "a" not in e else None)
             else:
                 out.extend(_native_path(v) for v in self._elem_values(e, c["start"]))
@@ -555,11 +558,23 @@ class _PowerShell:
             b = self._bind(c, name)
             if b.get("whatif") is True:
                 return
-            j._secret_args(name, self._native_args(c))
+            self._given_secrets(c, name, whole=True)
             getattr(self, "_" + name.replace("-", "_"))(c, b, raw, depth)
             return
         # Any other cmdlet has no handler there and gets no decision.
+        self._given_secrets(c, name, whole=False)  # `_native` judges the whole-word reading
         self._native(name, self._native_args(c), c, depth)
+
+    def _given_secrets(self, c: dict, name: str, whole: bool) -> None:
+        """The secret files a command is given. A cmdlet takes `-Path:.env` as `-Path .env`,
+        a program is handed `-Path:.env` whole: both readings count."""
+        j = self.j
+        plain = j._named_secrets(name, self._native_args(c))
+        split = []
+        if any("p" in e and "a" in e for e in c["elems"]):
+            split = [p for p in j._named_secrets(name, self._native_args(c, cmdlet=True)) if p not in plain]
+        for path in dict.fromkeys((plain if whole else []) + split):
+            j._flag_secret(name, path)
 
     # a file this line downloads, then runs ─────────────────────────────────
     def _fetch(self, c: dict, raw: str, name: str) -> None:
