@@ -1,11 +1,11 @@
 # Privacy
 
-What Boxdawn guard sends, keeps and deletes, as of version 0.4.31. This covers the guard only. Questions: contact@boxdawn.com or [an issue](https://github.com/boxdawn/guard/issues).
+What Boxdawn guard sends, keeps and deletes, as of version 0.4.33. This covers the guard only. Questions: contact@boxdawn.com or [an issue](https://github.com/boxdawn/guard/issues).
 
 ## In short
 
 - The guard judges each command on your machine. Without a Boxdawn API key, which is the default, it opens no connection to Boxdawn, and the commands, paths and files it checks do not leave your machine through it.
-- In Claude Code it keeps two things in the plugin's data folder on your machine: copies of your project's files, so you can bring them back, each noted with the start of the command it was taken before; and a record of its denies and asks without the commands or their paths. Neither is sent anywhere.
+- In Claude Code it keeps two things in the plugin's data folder on your machine: copies of your project's files, so you can bring them back, each noted with the start of the command it was taken before; and a record of its denies and asks without the commands or their paths. Neither is sent anywhere. In GitHub Copilot CLI it keeps the copies only.
 - With an API key, it contacts Boxdawn at each session start. On a paid plan it fetches signed rules and sends Boxdawn a record of the denies and asks it gave on those rules, again without commands or paths.
 
 ## Downloads from GitHub
@@ -14,7 +14,7 @@ Installing and updating the guard are downloads your tool makes from Boxdawn's r
 
 ## Kept on your machine, in Claude Code
 
-**Snapshots** (`undo` in `/plugin`, on unless you turn it off). Before each Bash or PowerShell command it does not deny, the guard saves a copy of the project's files in the plugin's data folder, ignored files such as `.env` included. The exceptions, such as a session opened in your home folder, are in [Bring back files](README.md#bring-back-files). With each copy it keeps the first 200 characters of the command and the session's id, so the list can show which command a copy came before; a token typed into a command line is kept there too. None of this is sent anywhere. When a session opens a project with `undo` on, that project's copies older than 7 days are dropped, and its oldest ones while they take more than 2 GB; the newest copy always stays. At every session start, with `undo` on or off, all copies of a project not used for 30 days are removed. The copies are not hidden from the agent: it can read them, `.env` included.
+**Snapshots** (`undo` in `/plugin`, on unless you turn it off). Before each Bash or PowerShell command it does not deny, the guard saves a copy of the project's files in the plugin's data folder, ignored files such as `.env` included. The exceptions, such as a session opened in your home folder, are in [Bring back files](README.md#bring-back-files). With each copy it keeps the first 200 characters of the command and the session's id, so the list can show which command a copy came before; a token typed into a command line is kept there too. The guard sends none of this anywhere. When you type `/boxdawn-guard:undo`, the list goes into the agent's context, and so to the model your tool uses: the time and the start of each command, and the names of any files a snapshot left out. When a session opens a project with `undo` on, that project's copies older than 7 days are dropped, and its oldest ones while they take more than 2 GB; the newest copy always stays. At every session start, with `undo` on or off, all copies of a project not used for 30 days are removed. The copies are not hidden from the agent: it can read them, `.env` included.
 
 **Deny and ask record** (`judgment_log` in `/plugin`, on unless you turn it off). Each deny or ask one of the guard's rules gives on a Bash or PowerShell command is written as one line: when, which tool, the decision, the rule names and where each target sits (inside the project, outside it, …). The command, its paths and the reason text are not kept, and nothing in this record is sent anywhere. Each day's file is deleted, the next time the guard checks a call, once the day is more than 30 days past (UTC). `/boxdawn-guard:log` ends with a summary you can paste into a public issue; it goes nowhere unless you paste it.
 
@@ -24,7 +24,8 @@ What the guard keeps on your machine is in the plugin's data folder, `~/.claude/
 
 ## Other tools
 
-- **GitHub Copilot CLI, OpenAI Codex CLI and the Grok Build desktop app**: the guard takes no snapshots and keeps no deny and ask record. These editions have no setting for an API key, so they judge on the fixed rules and send nothing to Boxdawn. (In Copilot CLI a key is used only if the environment variable `CLAUDE_PLUGIN_OPTION_API_KEY` is set by hand; then it works as below.)
+- **GitHub Copilot CLI**: the guard takes the snapshots described above, with the same limits and the same deletions, in its data folder (`~/.copilot/plugin-data/boxdawn/boxdawn-guard/`). They are on unless you type `/boxdawn-guard:undo off`, which leaves a file `undo-off` there; `/boxdawn-guard:undo on` removes it. It keeps no deny and ask record. This edition has no setting for an API key, so it judges on the fixed rules and sends nothing to Boxdawn. (A key is used only if the environment variable `CLAUDE_PLUGIN_OPTION_API_KEY` is set by hand; then it works as below.)
+- **OpenAI Codex CLI and the Grok Build desktop app**: the guard takes no snapshots and keeps no deny and ask record. These editions have no setting for an API key, so they judge on the fixed rules and send nothing to Boxdawn.
 - **Grok Build terminal**: it runs the Claude Code plugin with every setting at its default and no API key, in its own data folder under `~/.grok/plugin-data/`. We have not checked there which of the copies and records above it makes.
 
 ## With a Boxdawn API key
