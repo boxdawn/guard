@@ -16,6 +16,14 @@
         "powershell": "& \"$env:CLAUDE_PLUGIN_DATA\\current\\bdxguard.exe\" copilot-hook",
         "timeoutSec": 30
       }
+    ],
+    "userPromptSubmitted": [
+      {
+        "type": "command",
+        "bash": "\"$CLAUDE_PLUGIN_DATA/current/bdxguard.exe\" copilot-prompt",
+        "powershell": "& \"$env:CLAUDE_PLUGIN_DATA\\current\\bdxguard.exe\" copilot-prompt",
+        "timeoutSec": 30
+      }
     ]
   }
 }

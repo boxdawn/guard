@@ -92,8 +92,8 @@ def test_undo_off_changes_nothing(project, monkeypatch):
     assert _snapshots(project) == []
 
 
-def test_copilot_has_no_undo_even_by_default(project, monkeypatch):
-    # Copilot has no way to list, restore or turn snapshots off: its ask stays an ask.
+def test_copilot_never_lets_a_snapshot_stand_in(project, monkeypatch):
+    # Copilot has no setting to choose it: its ask stays an ask (the snapshot comes after, in `main`).
     from boxdawn_guard import copilot_hook
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_UNDO", "")  # on by default; recorded, so put back afterwards
     out = copilot_hook.decide({"toolName": "bash", "toolArgs": {"command": "git reset --hard"}, "cwd": project})

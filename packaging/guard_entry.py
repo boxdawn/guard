@@ -33,6 +33,8 @@ if sys.argv[1:2] == ["ci-notice"]:
 
 if sys.argv[1:2] == ["copilot-hook"]:
     from boxdawn_guard.copilot_hook import main
+elif sys.argv[1:2] == ["copilot-prompt"]:
+    from boxdawn_guard.copilot_hook import prompt_main as main
 elif sys.argv[1:2] == ["cursor-hook"]:
     from boxdawn_guard.cursor_hook import main
 elif sys.argv[1:2] == ["codex-hook"]:
