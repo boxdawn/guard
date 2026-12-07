@@ -510,6 +510,19 @@ class _PowerShell:
                 out.extend(_native_path(v) for v in self._elem_values(e, c["start"]))
         return out
 
+    def _program_words(self, c: dict) -> list[Value]:
+        """The words a program is handed, a value stuck to a name as one word (`-Command:x`)."""
+        out: list[Value] = []
+        for e in c["elems"]:
+            if "p" in e and "a" in e:
+                v = self._value(e["a"], c["start"])
+                out.append(None if v is None else f"-{e['p']}:{v}")
+            elif "p" in e:
+                out.append(e["raw"])
+            else:
+                out.extend(_native_path(v) for v in self._elem_values(e, c["start"]))
+        return out
+
     # binding ────────────────────────────────────────────────────────────
     def _bind(self, c: dict, name: str, spec: Optional[tuple] = None) -> dict:
         """Parameter name -> list of values, or True/False for a switch."""
@@ -674,6 +687,8 @@ class _PowerShell:
         if fed and c.get("pipe_from_text") not in (None, False):
             text = self._value(c["pipe_from_text"], c["start"])
         if name in _SELF:
+            if c is not None:
+                args = self._program_words(c)
             self._powershell_exe(args, fed, text, depth, name)
             return
         if name == "cmd":
@@ -723,6 +738,22 @@ class _PowerShell:
             following = lowered[i + 1] if i + 1 < len(lowered) else None
             value_next = _powershell_option(a) == "value" and not (following or "").startswith(("-", "/"))
             flag = a.lstrip("-/")
+            if ":" in flag and a[:1] in "-/":
+                # Windows PowerShell takes no option written `-Name:value`: it runs the words from
+                # there as its code (`-Command:; Remove-Item …` runs Remove-Item). pwsh may take
+                # `-Command:x` as `-Command x`. That is read, and then the words are read on as
+                # before, where such a word was passed over: both readings count.
+                if exe == "powershell":
+                    if all(r is not None for r in args[i:]):
+                        self.run(" ".join(args[i:]), depth + 1)
+                elif _powershell_option(a.partition(":")[0]) == "command":
+                    after = args[i].partition(":")[2]
+                    code = ([after] if after else []) + args[i + 1:]
+                    if any(r is None for r in code):
+                        j.flag("ask", "code.runtime", f"`{exe}` runs code known only at run time")
+                    elif code:
+                        self.run(" ".join(code), depth + 1)
+                continue
             if a[:1] not in "-/" or not flag:
                 # Windows PowerShell takes a first word that is no option as its command
                 # (`powershell "Remove-Item …"`); pwsh takes it as a script file, and what a
