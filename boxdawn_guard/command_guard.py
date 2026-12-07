@@ -263,18 +263,23 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     try:
         folded = _evaluate_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                 known_env=known_env)
+    except Exception:  # noqa: BLE001 - the second reading only adds; it never costs the first
+        return first
     finally:
         _FOLD.reset(token)
     if _LEVEL[folded.decision] <= _LEVEL[first.decision]:
         return first
-    # Folded's own reasons (its "nobody is present" last), then what the first reading had
-    # that the folded one did not; each reason once, with its place.
-    told = list(dict.fromkeys(zip(folded.reasons, folded.places)))
-    last = [told.pop()] if folded.escalated else []
-    told += [pair for pair in dict.fromkeys(zip(first.reasons, first.places)) if pair not in told] + last
-    findings = tuple(dict.fromkeys(folded.findings + first.findings))
-    return Verdict(folded.decision, tuple(r for r, _ in told), findings, folded.escalated,
-                   first.grep_ends, tuple(p for _, p in told))
+    # Each reason stays beside its finding and place: the folded reading's, then what the
+    # first had that the folded one did not, then the folded "nobody is present", if any.
+    def rows(v: Verdict) -> list:
+        n = len(v.findings)
+        return list(zip(v.reasons[:n], v.findings, v.places[:n]))
+    told = list(dict.fromkeys(rows(folded)))
+    told += [row for row in dict.fromkeys(rows(first)) if row not in told]
+    tail = list(zip(folded.reasons[len(folded.findings):], folded.places[len(folded.findings):]))
+    return Verdict(folded.decision, tuple(r for r, _, _ in told) + tuple(r for r, _ in tail),
+                   tuple(f for _, f, _ in told), folded.escalated, first.grep_ends,
+                   tuple(p for _, _, p in told) + tuple(p for _, p in tail))
 
 
 def _evaluate_once(command: str, *, cwd: str, home: str, rules: CommandRules,
