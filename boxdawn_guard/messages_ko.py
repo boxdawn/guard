@@ -92,6 +92,7 @@ _TABLE = (
     ("`rsync --delete` removes files on another machine: `{}`", "`rsync --delete`: 다른 컴퓨터의 파일을 지웁니다: `{0}`"),
     ("the .NET call `{}` changes a path known only at run time", ".NET 호출 `{0}`: 실행해야만 알 수 있는 경로를 바꿉니다"),
     ("the .NET call `{}` changes `{}` outside the project", ".NET 호출 `{0}`: 프로젝트 밖 파일을 바꿉니다: `{1}`"),
+    ("the .NET call `{}` reads the secret file `{}`", ".NET 호출 `{0}`: 비밀 파일을 읽습니다: `{1}`"),
     ("`find -delete` under `{}`", "`find -delete`: 이 아래를 지웁니다: `{0}`"),
     ("`find -delete` removes files in bulk", "`find -delete`: 파일을 한꺼번에 지웁니다"),
     # links

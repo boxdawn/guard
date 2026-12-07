@@ -175,6 +175,14 @@ CASES = [
     (r"git push ('-f' | Out-String)", None, []),
     (r"git push origin ('ma'+'in')", None, []),
     (r"Write-Output ('a'+'b')", None, []),
+    # Padding does not get past it: pieces of `+` spend no depth; nesting has room.
+    ("git push ('--fo'+'rce'" + "+''" * 40 + ")", "deny", ["git.push_force"]),
+    ("cat ('.e'+'nv'" + "+''" * 40 + ")", "ask", ["secret.read"]),
+    ("git push " + "(" * 20 + "'-f'" + ")" * 20, "deny", ["git.push_force"]),
+    # Values PowerShell never produces are not spelled out: an empty Join-Path parent
+    # fails, and `(Resolve-Path x)` is a PathInfo, which `+` cannot join.
+    (r"Get-Content (Join-Path '' '.env')", None, []),
+    (r"Get-Content ((Resolve-Path .) + '\.env')", None, []),
     # .NET reads of a secret file named in the call ask, as Get-Content does.
     (r"""[System.IO.File]::ReadAllText(".env")""", "ask", ["secret.read"]),
     (r"[IO.File]::ReadAllLines('C:\work\proj\.env.local')", "ask", ["secret.read"]),
@@ -228,6 +236,23 @@ def test_a_broken_reader_asks():
         raise ValueError("bad json")
     v = powershell_guard.evaluate_powershell("Get-Date", cwd=CWD, home=HOME,
                                              rules=default_command_rules(), parse=broken)
+    assert (v.decision, [f.rule for f in v.findings]) == ("ask", ["guard.crashed"])
+
+
+@needs_helper
+def test_a_text_the_reader_fails_on_is_not_read_again():
+    # The second reading (for `('-f')`) does not start the reader again for a nested text
+    # it already failed on; a second reading that crashes leaves the first one standing.
+    calls = []
+
+    def flaky(text):
+        calls.append(text)
+        if text == "Get-Date":
+            raise ValueError("bad json")
+        return powershell_guard.parse(text)
+    v = powershell_guard.evaluate_powershell("git push ('-f'); powershell -c 'Get-Date'", cwd=CWD, home=HOME,
+                                             rules=default_command_rules(), parse=flaky)
+    assert calls.count("Get-Date") == 1
     assert (v.decision, [f.rule for f in v.findings]) == ("ask", ["guard.crashed"])
 
 

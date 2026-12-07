@@ -182,15 +182,22 @@ def evaluate_powershell(command: str, *, cwd: str, home: str, rules: CommandRule
     `('.e'+'nv')`, `(Resolve-Path .env)`: "fv" and "fa" beside "v" and "a"), the line is
     read a second time with those values, and that reading is used only where it decides
     more than the first (`command_guard._stronger_of`). Each text is parsed once."""
-    trees: dict[str, str] = {}
+    trees: dict[str, str | Exception] = {}
     spelled = [False]
 
     def once(text: str) -> dict:
         if text not in trees:
-            tree = parse(text)
+            try:
+                tree = parse(text)
+            except Exception as exc:  # noqa: BLE001 - kept, so the second reading does not wait for it again
+                trees[text] = exc
+                raise
             trees[text] = json.dumps(tree)
             spelled[0] = spelled[0] or _spells_out(tree)
-        return json.loads(trees[text])  # a fresh copy: the reading may change what it is given
+        got = trees[text]
+        if isinstance(got, Exception):
+            raise got
+        return json.loads(got)  # a fresh copy: the reading may change what it is given
 
     def folded(text: str) -> dict:
         tree = once(text)

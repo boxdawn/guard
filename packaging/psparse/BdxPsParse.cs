@@ -185,7 +185,7 @@ static class BdxPsParse
     // anything else: a variable, a number, a call, a parameter, a redirect, a pipe.
     static string Fold(ExpressionAst e, int depth)
     {
-        if (e == null || depth > 8) return null;
+        if (e == null || depth > 32) return null;
         var s = e as StringConstantExpressionAst;
         if (s != null) return s.Value;
         var x = e as ExpandableStringExpressionAst;
@@ -202,12 +202,41 @@ static class BdxPsParse
         var b = e as BinaryExpressionAst;
         if (b != null && b.Operator == TokenKind.Plus)
         {
-            // `+` joins text only when its left side is text.
-            string l = Fold(b.Left, depth + 1);
-            string r = l == null ? null : Fold(b.Right, depth + 1);
-            return r == null ? null : l + r;
+            // `a + b + c` nests to the left: walk the pieces without spending depth on each.
+            var pieces = new List<ExpressionAst>();
+            ExpressionAst left = b;
+            for (var bb = b; bb != null && bb.Operator == TokenKind.Plus; bb = left as BinaryExpressionAst)
+            {
+                if (pieces.Count == 256) return null;
+                pieces.Add(bb.Right);
+                left = bb.Left;
+            }
+            pieces.Add(left);
+            pieces.Reverse();
+            // `+` joins text only when its left side is text. `(Resolve-Path x)` gives a PathInfo:
+            // first, `+` fails; later, it joins the full path, not `x`.
+            if (pieces.Any(GivesPathInfo)) return null;
+            var text = new StringBuilder();
+            foreach (var piece in pieces)
+            {
+                string f = Fold(piece, depth + 1);
+                if (f == null) return null;
+                text.Append(f);
+            }
+            return text.ToString();
         }
         return null;
+    }
+
+    static bool GivesPathInfo(ExpressionAst e)
+    {
+        var paren = e as ParenExpressionAst;
+        var sub = e as SubExpressionAst;
+        PipelineAst pipe = paren != null ? paren.Pipeline as PipelineAst
+            : sub != null && sub.SubExpression.Statements.Count == 1 ? sub.SubExpression.Statements[0] as PipelineAst : null;
+        var c = pipe == null || pipe.PipelineElements.Count != 1 ? null : pipe.PipelineElements[0] as CommandAst;
+        string name = c == null ? null : c.GetCommandName();
+        return name != null && (name.ToLowerInvariant() == "resolve-path" || name.ToLowerInvariant() == "rvpa");
     }
 
     static string FoldPipeline(PipelineAst pipe, int depth)
@@ -228,6 +257,7 @@ static class BdxPsParse
         if (args.Count == 2 && name == "join-path")
         {
             string parent = Fold(args[0] as ExpressionAst, depth + 1);
+            if (parent == "") return null;  // PowerShell refuses an empty parent
             string child = parent == null ? null : Fold(args[1] as ExpressionAst, depth + 1);
             return child == null ? null : parent.TrimEnd('\\', '/') + "\\" + child.TrimStart('\\', '/');
         }
