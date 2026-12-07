@@ -1,11 +1,11 @@
 # Privacy
 
-What Boxdawn guard sends, keeps and deletes, as of version 0.4.31. This covers the guard only. Questions: contact@boxdawn.com or [an issue](https://github.com/boxdawn/guard/issues).
+What Boxdawn guard sends, keeps and deletes, as of version 0.4.33. This covers the guard only. Questions: contact@boxdawn.com or [an issue](https://github.com/boxdawn/guard/issues).
 
 ## In short
 
 - The guard judges each command on your machine. Without a Boxdawn API key, which is the default, it opens no connection to Boxdawn, and the commands, paths and files it checks do not leave your machine through it.
-- In Claude Code it keeps two things in the plugin's data folder on your machine: copies of your project's files, so you can bring them back, each noted with the start of the command it was taken before; and a record of its denies and asks without the commands or their paths. Neither is sent anywhere.
+- In Claude Code it keeps two things in the plugin's data folder on your machine: copies of your project's files, so you can bring them back, each noted with the start of the command it was taken before; and a record of its denies and asks without the commands or their paths. Neither is sent anywhere. In GitHub Copilot CLI it keeps the copies only.
 - With an API key, it contacts Boxdawn at each session start. On a paid plan it fetches signed rules and sends Boxdawn a record of the denies and asks it gave on those rules, again without commands or paths.
 
 ## Downloads from GitHub
@@ -24,7 +24,8 @@ What the guard keeps on your machine is in the plugin's data folder, `~/.claude/
 
 ## Other tools
 
-- **GitHub Copilot CLI, OpenAI Codex CLI and the Grok Build desktop app**: the guard takes no snapshots and keeps no deny and ask record. These editions have no setting for an API key, so they judge on the fixed rules and send nothing to Boxdawn. (In Copilot CLI a key is used only if the environment variable `CLAUDE_PLUGIN_OPTION_API_KEY` is set by hand; then it works as below.)
+- **GitHub Copilot CLI**: the guard takes the snapshots described above, with the same limits and the same deletions, in its data folder (`~/.copilot/plugin-data/boxdawn/boxdawn-guard/`). They are on unless you type `/boxdawn-guard:undo off`, which leaves a file `undo-off` there; `/boxdawn-guard:undo on` removes it. It keeps no deny and ask record. This edition has no setting for an API key, so it judges on the fixed rules and sends nothing to Boxdawn. (A key is used only if the environment variable `CLAUDE_PLUGIN_OPTION_API_KEY` is set by hand; then it works as below.)
+- **OpenAI Codex CLI and the Grok Build desktop app**: the guard takes no snapshots and keeps no deny and ask record. These editions have no setting for an API key, so they judge on the fixed rules and send nothing to Boxdawn.
 - **Grok Build terminal**: it runs the Claude Code plugin with every setting at its default and no API key, in its own data folder under `~/.grok/plugin-data/`. We have not checked there which of the copies and records above it makes.
 
 ## With a Boxdawn API key

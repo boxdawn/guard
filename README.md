@@ -72,7 +72,7 @@ copilot plugin marketplace add boxdawn/guard
 copilot plugin install boxdawn-guard@boxdawn
 ```
 
-The same rules judge the commands Copilot runs with its `powershell` and `bash` tools: deny or ask with the reason, or no decision. Typing into a shell that is already running (`write_powershell`, `write_bash`) always asks. Other tools, Copilot's own file viewing and search among them, get no decision, and a recursive `grep` gets no `--exclude` flags. This edition has no settings and takes no snapshots: it uses the fixed rules, with messages in English, or in Korean on a Korean system (Korean has not been run under Copilot yet).
+The same rules judge the commands Copilot runs with its `powershell` and `bash` tools: deny or ask with the reason, or no decision. Typing into a shell that is already running (`write_powershell`, `write_bash`) always asks. Other tools, Copilot's own file viewing and search among them, get no decision, and a recursive `grep` gets no `--exclude` flags. This edition has no settings: it uses the fixed rules, with messages in English, or in Korean on a Korean system (Korean has not been run under Copilot yet). It takes the same snapshots as Claude Code, before each `powershell` and `bash` command it does not deny (not before typing into a running shell): see [Bring back files](#bring-back-files).
 
 When the guard fails, Copilot refuses the command. When a hook runs past Copilot's time limit, Copilot lets the command through, so the guard refuses on its own after 10 seconds. Tested with Copilot CLI 1.0.106 and 1.0.121 on Windows; the macOS and Linux builds are the same as the Claude Code plugin's but have not been run under Copilot.
 
@@ -145,7 +145,7 @@ Using the guard? Tell us in one line: [github.com/boxdawn/guard/discussions/141]
 | | What the guard checks | Can it ask you? | Bring back files | Tested on |
 |---|---|---|---|---|
 | **Claude Code** | Bash and PowerShell commands · reading a secret file by name · changing a Claude Code settings or plugin file · a skill's shell commands (2.1.332+) | Yes. With nobody there to answer (`bypassPermissions`, `dontAsk`) an ask becomes a deny | Yes | Real Claude Code sessions on all five platforms, every release |
-| **GitHub Copilot CLI** | Commands from its `powershell` and `bash` tools; typing into a running shell (`write_powershell`, `write_bash`) always asks | Yes | No | Copilot CLI 1.0.106 and 1.0.121, Windows |
+| **GitHub Copilot CLI** | Commands from its `powershell` and `bash` tools; typing into a running shell (`write_powershell`, `write_bash`) always asks | Yes | Yes, when you run `/boxdawn-guard:undo` in a session; putting files back asks you, and is refused in `copilot -p` and autopilot | Copilot CLI 1.0.106 and 1.0.121, Windows |
 | **Grok Build** (formerly Cursor) | Desktop app: shell commands, and a secret-file read is denied · Terminal: shell (not on Windows: there its shell calls get no decision), file-read and search calls | Desktop app: yes for shell commands; the app's own card may not show the reason · Terminal: not checked | Desktop: No · Terminal: not checked | Desktop: Cursor 3.28.7, Windows (four commands) · Terminal: grok 2.0.9 and 2.0.13, Linux (WSL) |
 | **OpenAI Codex CLI** | Shell commands only | No. Codex takes no ask: what the guard denies is denied; what it would ask about goes on to Codex's own approvals when someone is there, and is denied when nobody is there. Reading or sending a secret file is denied either way. | No | Codex CLI 0.174.0, Windows and Linux (WSL) |
 
@@ -153,19 +153,19 @@ Each agent's own limits are under its install steps above. The rules are the sam
 
 ## Bring back files
 
-In Claude Code, before each Bash or PowerShell command, the guard saves a copy of the files in your project folder, `.env` and other ignored files too, on your machine. When a command deletes or breaks files there, type:
+In Claude Code and GitHub Copilot CLI, before each Bash or PowerShell command, the guard saves a copy of the files in your project folder, `.env` and other ignored files too, on your machine. When a command deletes or breaks files there, type:
 
 ```
 /boxdawn-guard:undo
 ```
 
-Claude lists the copies, one before each command, and puts back the one you pick after you approve it. Putting a copy back saves the current state first, so it can be undone too.
+Claude lists the copies, one before each command, and puts back the one you pick after you approve it. Putting a copy back saves the current state first, so it can be undone too. In Copilot CLI the guard hands the agent the list when you type the command, so listing runs nothing; putting a copy back asks you once.
 
-- **On unless you turn it off**: `undo` in `/plugin`. Nothing is sent anywhere.
+- **On unless you turn it off**: `undo` in `/plugin`; in Copilot CLI, `/boxdawn-guard:undo off` (and `on`) in an interactive session, which holds for every later session, `copilot -p` included. Nothing is sent anywhere.
 - **What it costs.** Each command waits for its copy: under a second in the projects we measured (0.3 s in a 57 MB copy, 0.75 s in a 632 MB one), never more than about 5 seconds. A project with tens of thousands of folders takes about 3.5 seconds on every command and its copies are often not ready in time. Copies take disk space in the plugin's data folder: when a session opens a project, its copies older than 7 days are dropped, and its oldest while they take more than 2 GB; at every session start, all copies of a project not used for 30 days are removed, with snapshots on or off.
 - **Only the project folder.** Not saved: the project's `.git` folder (commits, branches, stashes), `node_modules` and similar folders, a Python virtual environment whatever its name (a folder with `pyvenv.cfg` and nothing an environment does not hold) where the project's own repository tracks no file, build output the project's own repository ignores and tracks no file in (`target`, `build`, `dist`, `out`, `bin`, `obj`), repositories inside the project, files over 50 MB, databases, cloud resources and anything outside the folder. A session opened in your home folder, a drive, your Desktop, Documents or Downloads folder (where Windows keeps it, OneDrive included) or, on Windows, a OneDrive folder itself takes no copies; a project folder inside them does (in a OneDrive folder, the first copy reads every file, so files kept only online may be downloaded).
 - **A large project starts unprotected the first time.** Its first copy is taken when a session first opens it (82 seconds for the 632 MB project above); a command that runs before it is ready has no copy, and the list says so. Later sessions add only what changed (0.6 s for the same project), until the project's copies are removed after 30 days unused.
-- **For an agent's mistakes, not an agent working against you.** The agent can read the copies, `.env` included, and a command that reaches the plugin's data folder can spoil them.
+- **For an agent's mistakes, not an agent working against you.** The agent can read the copies, `.env` included, and a command that reaches the plugin's data folder can spoil them. In Copilot CLI it can also turn them off, by making the file that `/boxdawn-guard:undo off` leaves there.
 - **The guard's decisions stay the same**, but for one: while there are copies of the project, a line that names the guard's own `undo restore` asks first. A separate setting, off unless you turn it on (`undo_instead_of_git_asks` in `/plugin`), lets a `git reset --hard`, `git checkout -- .`, `git restore .` or `git stash` (not `git stash -u`, which cleans untracked folders away) that only rewrites the project's own files go on without asking, because the copy taken before it can bring the files back.
 
 The setting's description in `/plugin` lists every limit.
