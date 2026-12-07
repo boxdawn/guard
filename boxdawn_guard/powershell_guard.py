@@ -182,25 +182,42 @@ def evaluate_powershell(command: str, *, cwd: str, home: str, rules: CommandRule
     `('.e'+'nv')`, `(Resolve-Path .env)`: "fv" and "fa" beside "v" and "a"), the line is
     read a second time with those values, and that reading is used only where it decides
     more than the first (`command_guard._stronger_of`). Each text is parsed once."""
-    trees: dict[str, str | Exception] = {}
-    spelled = [False]
+    readings = _Readings(parse)
+    first = _evaluate_powershell_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                      known_env=known_env, parse=readings.once)
+    if first is None or not readings.spelled or _strength(first) == _strength_most:
+        return first
+    second = _evaluate_powershell_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                       known_env=known_env, parse=readings.folded)
+    return first if second is None else _stronger_of(first, second)
 
-    def once(text: str) -> dict:
-        if text not in trees:
+
+class _Readings:
+    """The two readings of PowerShell code: `once` parses each text once, and notes whether
+    any spells out a value from literal text; `folded` gives the same tree with those values
+    ("fv", "fa") in place of "v" and "a"."""
+
+    def __init__(self, parse: Parse) -> None:
+        self.parse = parse
+        self.trees: dict[str, str | Exception] = {}
+        self.spelled = False
+
+    def once(self, text: str) -> dict:
+        if text not in self.trees:
             try:
-                tree = parse(text)
+                tree = self.parse(text)
             except Exception as exc:  # noqa: BLE001 - kept, so the second reading does not wait for it again
-                trees[text] = exc
+                self.trees[text] = exc
                 raise
-            trees[text] = json.dumps(tree)
-            spelled[0] = spelled[0] or _spells_out(tree)
-        got = trees[text]
+            self.trees[text] = json.dumps(tree)
+            self.spelled = self.spelled or _spells_out(tree)
+        got = self.trees[text]
         if isinstance(got, Exception):
             raise got
         return json.loads(got)  # a fresh copy: the reading may change what it is given
 
-    def folded(text: str) -> dict:
-        tree = once(text)
+    def folded(self, text: str) -> dict:
+        tree = self.once(text)
         for c in tree["commands"]:
             for e in c["elems"]:
                 if "fv" in e:
@@ -208,14 +225,6 @@ def evaluate_powershell(command: str, *, cwd: str, home: str, rules: CommandRule
                 if "fa" in e:
                     e["a"] = e.pop("fa")
         return tree
-
-    first = _evaluate_powershell_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
-                                      known_env=known_env, parse=once)
-    if first is None or not spelled[0] or _strength(first) == _strength_most:
-        return first
-    second = _evaluate_powershell_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
-                                       known_env=known_env, parse=folded)
-    return first if second is None else _stronger_of(first, second)
 
 
 def _spells_out(tree: dict) -> bool:

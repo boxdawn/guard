@@ -1043,20 +1043,53 @@ class _Judge:
         no option for Windows PowerShell, `-EncodedCommand` decoded), when this machine has
         that reader. False when it has none: the code is then only looked through."""
         from boxdawn_guard import powershell_guard  # it imports this module
-        parse = self.ps_parse
-        if parse is None:
-            helper = powershell_guard._helper()
-            if helper is None or not helper.is_file():
-                return False
-            parse = powershell_guard.parse
         known = {k.lower(): v for k, v in self.known_env.items()}
-        outer = self.ps_parse
-        self.ps_parse = parse
-        try:
-            powershell_guard._PowerShell(self, parse, known, self.home)._powershell_exe(args, fed, text, depth, name)
-        finally:
-            self.ps_parse = outer
+
+        def read(parse: Callable) -> None:
+            outer = self.ps_parse
+            self.ps_parse = parse
+            try:
+                powershell_guard._PowerShell(self, parse, known, self.home)._powershell_exe(args, fed, text, depth, name)
+            finally:
+                self.ps_parse = outer
+        if self.ps_parse is not None:  # on a PowerShell line: its own two readings
+            read(self.ps_parse)
+            return True
+        helper = powershell_guard._helper()
+        if helper is None or not helper.is_file():
+            return False
+        self._read_powershell_twice(read)
         return True
+
+    def _read_powershell_twice(self, read: Callable) -> None:
+        """PowerShell code on a bash line (`pwsh -c "…"`, a `.ps1` script it runs), read the
+        way `powershell_guard.evaluate_powershell` reads a PowerShell line: as written, then,
+        where its text spells out a value from literal text (`('-f')`), with those values.
+        The second reading only adds: what it says again is dropped, and if it fails, all it said."""
+        from boxdawn_guard import powershell_guard  # it imports this module
+        readings = powershell_guard._Readings(powershell_guard.parse)
+        read(readings.once)
+        if not readings.spelled or self.decision == "deny":
+            return
+        n, decision = len(self.reasons), self.decision
+        try:
+            read(readings.folded)
+        except Exception:  # noqa: BLE001 - the second reading never costs the first
+            del self.reasons[n:], self.findings[n:], self.places[n:]
+            self.decision = decision
+            return
+        said = Counter(zip(self.reasons[:n], self.findings[:n], self.places[:n]))
+        new = []
+        for row in zip(self.reasons[n:], self.findings[n:], self.places[n:]):
+            if said[row]:
+                said[row] -= 1
+            else:
+                new.append(row)
+        del self.reasons[n:], self.findings[n:], self.places[n:]
+        for reason, finding, place in new:
+            self.reasons.append(reason)
+            self.findings.append(finding)
+            self.places.append(place)
 
     def _scan_code(self, name: str, code: str) -> None:
         for text in secret_files.literals_in_code(code):
@@ -3399,9 +3432,15 @@ _SCRIPT_SECONDS = 1.0  # for reading all the scripts of one line; past it they a
 def _run_powershell(inner: "_Judge", text: str, parse: Optional[Callable]) -> None:
     """A `.ps1` script's text, judged as a PowerShell line typed in its folder."""
     from boxdawn_guard import powershell_guard  # it imports this module
-    inner.ps_parse = parse or powershell_guard.parse
     known = {k.lower(): v for k, v in inner.known_env.items()}
-    powershell_guard._PowerShell(inner, inner.ps_parse, known, inner.home).run(text, 0)
+
+    def read(parse: Callable) -> None:
+        inner.ps_parse = parse
+        powershell_guard._PowerShell(inner, parse, known, inner.home).run(text, 0)
+    if parse is not None:  # run by a PowerShell line: its own two readings
+        read(parse)
+    else:
+        inner._read_powershell_twice(read)
 
 
 _BASH_LIKE = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})  # a script of theirs reads as bash

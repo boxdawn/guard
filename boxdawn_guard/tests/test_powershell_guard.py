@@ -12,7 +12,7 @@ import pytest
 
 pytest.importorskip("tree_sitter_bash")
 
-from boxdawn_guard import command_hook, powershell_guard  # noqa: E402
+from boxdawn_guard import command_guard, command_hook, powershell_guard  # noqa: E402
 from boxdawn_guard.command_rules_source import default_command_rules  # noqa: E402
 
 CWD, HOME = r"C:\work\proj", r"C:\Users\me"
@@ -268,6 +268,38 @@ def test_a_text_the_reader_fails_on_is_not_read_again():
                                              rules=default_command_rules(), parse=flaky)
     assert calls.count("Get-Date") == 1
     assert (v.decision, [f.rule for f in v.findings]) == ("ask", ["guard.crashed"])
+
+
+def judge_bash(command):
+    return command_guard.evaluate(command, cwd=CWD, home=HOME, rules=default_command_rules(), known_env=ENV)
+
+
+@needs_helper
+@pytest.mark.parametrize("command, decision, rules", [
+    # PowerShell code on a bash line is read the same two ways as a PowerShell line
+    ("""pwsh -c "git push ('-f')\"""", "deny", ["git.push_force"]),
+    ("""powershell -Command "Get-Content ('.e'+'nv')\"""", "ask", ["secret.read"]),
+    ("""powershell "Get-Content ('.e'+'nv')\"""", "ask", ["secret.read"]),
+    # what the first reading said is not said again by the second
+    ("""pwsh -c "Get-Content .env; git push ('-f')\"""", "deny", ["secret.read", "git.push_force"]),
+    ("""pwsh -c "git status ('-s')\"""", None, []),
+])
+def test_powershell_code_on_a_bash_line_is_read_twice(command, decision, rules):
+    v = judge_bash(command)
+    assert (v.decision, [f.rule for f in v.findings]) == (decision, rules)
+
+
+@needs_helper
+def test_a_second_reading_of_powershell_on_a_bash_line_that_fails_leaves_the_first(monkeypatch):
+    real = powershell_guard.parse
+
+    def flaky(text):
+        if text == "Get-Date":  # only the second reading spells this text out
+            raise ValueError("bad json")
+        return real(text)
+    monkeypatch.setattr(powershell_guard, "parse", flaky)
+    v = judge_bash("""pwsh -c "powershell -c ('Get-Date')\"""")
+    assert (v.decision, [f.rule for f in v.findings]) == ("ask", ["code.runtime"])
 
 
 @needs_helper

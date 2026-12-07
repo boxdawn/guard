@@ -99,6 +99,14 @@ def test_from_bash_a_ps1_given_to_powershell_is_read_too(project, command):
     assert "script.refused" in rules_of(v), v.reasons
 
 
+def test_from_bash_a_ps1_is_read_the_two_ways_a_powershell_line_is(project):
+    # a value the script spells out from literal text (`('-f')`) is read as that value
+    (project / "scripts" / "push.ps1").write_text("git push ('-f')\n", encoding="utf-8")
+    v = evaluate("pwsh -File scripts/push.ps1", cwd=str(project), home=HOME, rules=RULES)
+    assert v.decision == "ask", v.reasons
+    assert {"script.refused", "git.push_force"} <= rules_of(v), v.reasons
+
+
 def test_from_bash_a_ps1_run_by_path_is_not_powershell(project):
     # bash runs `./x.ps1` only through a `#!` line; it is not read as PowerShell
     assert "script.refused" not in rules_of(evaluate("./scripts/wipe.ps1", cwd=str(project), home=HOME, rules=RULES))
