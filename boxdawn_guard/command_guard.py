@@ -22,6 +22,7 @@ error or unreadable name is "ask", not a guess.
 from __future__ import annotations
 
 import base64
+import contextvars
 import fnmatch
 import os
 import posixpath
@@ -249,7 +250,35 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
              unattended: bool = False, known_env: dict[str, str] | None = None) -> Verdict:
     """`known_env`: variables whose value the caller read from the process
     environment (the hook passes TEMP/TMP/TMPDIR/USERPROFILE/APPDATA/LOCALAPPDATA). Used only when the line
-    itself never assigns them — the same rules as any other variable."""
+    itself never assigns them — the same rules as any other variable.
+
+    A line with `$'…'`, `$(…)` or backticks is read twice: as it is, and with `$'…'`
+    decoded and `$(echo …)` of known words replaced by what it prints. The second reading
+    only ever adds: it is used where it decides more than the first (`cat $'.env'`,
+    `git push $(echo -f)`), never where it decides less."""
+    first = _evaluate_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
+    if not _FOLDABLE.search(command):
+        return first
+    token = _FOLD.set(True)
+    try:
+        folded = _evaluate_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                known_env=known_env)
+    finally:
+        _FOLD.reset(token)
+    if _LEVEL[folded.decision] <= _LEVEL[first.decision]:
+        return first
+    # Folded's own reasons (its "nobody is present" last), then what the first reading had
+    # that the folded one did not; each reason once, with its place.
+    told = list(dict.fromkeys(zip(folded.reasons, folded.places)))
+    last = [told.pop()] if folded.escalated else []
+    told += [pair for pair in dict.fromkeys(zip(first.reasons, first.places)) if pair not in told] + last
+    findings = tuple(dict.fromkeys(folded.findings + first.findings))
+    return Verdict(folded.decision, tuple(r for r, _ in told), findings, folded.escalated,
+                   first.grep_ends, tuple(p for _, p in told))
+
+
+def _evaluate_once(command: str, *, cwd: str, home: str, rules: CommandRules,
+                   unattended: bool = False, known_env: dict[str, str] | None = None) -> Verdict:
     judge = _Judge(cwd=cwd, home=home, rules=rules, known_env=dict(known_env or {}), reads_scripts=True)
     try:
         judge.run(command, depth=0)
@@ -332,7 +361,70 @@ def _value(node: Node, env: dict | None = None) -> Value:
         return None if any(p is None for p in parts) else "".join(parts)
     if kind in ("simple_expansion", "expansion"):
         return _lookup(node, env)
+    if kind == "ansi_c_string" and _FOLD.get():
+        return _ansi_c(text[2:-1])
+    if kind == "command_substitution" and _FOLD.get():
+        return _echo_output(node, env)
     return None  # substitutions, $'..', arithmetic, anything new
+
+
+# The second reading `evaluate` gives a line: `$'…'` decoded and `$(echo …)` replaced by
+# what it prints, where every word is known. Only ever added to the first reading.
+_FOLD: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_fold", default=False)
+_FOLDABLE = re.compile(r"\$'|\$\(|`")
+_ANSI_C = re.compile(r"\\(?:([abeEfnrtv\\'\"?])|([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})"
+                     r"|U([0-9A-Fa-f]{1,8})|c(.)|(.))", re.S)
+_ANSI_C_ONE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r",
+               "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+
+
+def _ansi_c(body: str) -> Value:
+    """Bash's `$'…'` body as the string it stands for; None for what is not plain text."""
+    def one(m: re.Match) -> str:
+        simple, octal, hex2, u4, u8, ctrl, other = m.groups()
+        if simple is not None:
+            return _ANSI_C_ONE[simple]
+        if octal is not None:
+            return chr(int(octal, 8) & 0xFF)
+        if hex2 is not None:
+            return chr(int(hex2, 16))
+        if u4 is not None or u8 is not None:
+            code = int(u4 or u8, 16)
+            return chr(code) if code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF else "\0"
+        if ctrl is not None:
+            return chr(ord(ctrl.upper()) ^ 0x40) if ctrl != "?" else "\x7f"
+        return "\\" + other  # an unknown escape stays as written
+    out = _ANSI_C.sub(one, body)
+    return out.split("\0", 1)[0]  # the shell cuts a string at a NUL
+
+
+def _echo_output(node: Node, env: dict | None) -> Value:
+    """`$(echo …)` or `` `echo …` `` with every word known: what it prints, as the one
+    word it becomes. None for any other command, or output the shell would split or glob."""
+    inner = [c for c in node.named_children if c.type != "comment"]
+    if len(inner) != 1 or inner[0].type != "command":
+        return None
+    cmd = inner[0]
+    name = cmd.child_by_field_name("name")
+    if name is None or not name.named_children or _value(name.named_children[0], env) != "echo":
+        return None
+    args = cmd.children_by_field_name("argument")
+    if len(cmd.named_children) != 1 + len(args):
+        return None  # an assignment in front, a redirect, anything but plain words
+    words = [_value(a, env) for a in args]
+    if any(w is None for w in words):
+        return None
+    interpret = False
+    while words and re.fullmatch(r"-[neE]+", words[0]):
+        for flag in words[0][1:]:
+            interpret = {"e": True, "E": False}.get(flag, interpret)  # the last one counts
+        words = words[1:]
+    out = " ".join(words).rstrip("\n")
+    if interpret and "\\" in out:
+        return None
+    if not out or re.search(r"[\s*?\[]", out):
+        return None
+    return out
 
 
 def _plain_variable(node: Node) -> str | None:
