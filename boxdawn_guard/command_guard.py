@@ -3337,9 +3337,10 @@ def _positional(args: list[Value]) -> list[Value]:
 
 def _code_or_file(name: str, args: list[Value], rules: CommandRules) -> bool:
     """True when the interpreter is told what to run, so stdin is data.
-    `bash /dev/stdin` and `bash -s arg` still run stdin."""
-    if _code_on_line(name, args, rules) is not None:
-        return True
+    `bash /dev/stdin`, `bash -s arg` and `pwsh -c -` still run stdin."""
+    code = _code_on_line(name, args, rules)
+    if code is not None:
+        return not (name in ("pwsh", "powershell") and code[1] == "-")
     if name in rules.shells and any(a is not None and re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*", a) for a in args):
         return False
     at = _first_operand(name, args, rules)

@@ -300,6 +300,12 @@ def test_powershell_code_on_a_bash_line_is_read_twice(command, decision, rules):
     assert (v.decision, [f.rule for f in v.findings]) == (decision, rules)
 
 
+@pytest.mark.parametrize("command", ['echo "git push -f" | pwsh -c -', "cat a.ps1 | powershell -Command -"])
+def test_code_piped_into_powershell_on_a_bash_line_asks(command):
+    # `-Command -` reads the code from stdin, as `bash` with no script does
+    assert "pipe.into_interpreter" in [f.rule for f in judge_bash(command).findings]
+
+
 @needs_helper
 def test_a_second_reading_of_powershell_on_a_bash_line_that_fails_leaves_the_first(monkeypatch):
     real = powershell_guard.parse
