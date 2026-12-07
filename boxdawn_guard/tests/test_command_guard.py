@@ -104,11 +104,46 @@ DENY += ["$(echo rm) -rf /", "`echo rm` -rf /", "git push $(echo -f)", "git push
 
 @pytest.mark.parametrize("command", ["echo $(echo hi)", "ls $'a b'", "printf $'%s\\n' x", "echo `echo -n`",
                                      "git push origin $(git branch --show-current)",
-                                     "cat $(echo -e 'a\\x2eenv')", "cat $(echo .e nv)"])
+                                     "cat $(echo -e 'a\\x2eenv')", "cat $(echo .e nv)",
+                                     # bash: `\cX` keeps X's low five bits (`&` is 0x06, not `f`)
+                                     "git push $'-\\c&'", "echo $'\\c\u00df'", "echo $'\\c\ufb00'",
+                                     # zsh, dash and xpg_echo read the escape without `-e`
+                                     "git push $(echo '\\x2df')",
+                                     "IFS=a; git push $(echo a-f)"])
 def test_spelled_out_words_add_nothing_to_ordinary_lines(command):
     """The second reading only reads what echo prints with every word known and no
-    splitting: an escape under `-e`, a space or a command other than echo stays unread."""
+    splitting: an escape, a space, a line that sets IFS or a command other than echo stays
+    unread, and a second reading that fails adds nothing (no `guard.crashed`)."""
     assert decide(command) is None, command
+
+
+def test_spelled_out_deny_shows_beside_an_unattended_ask():
+    """With nobody there, an ask becomes a deny; a line's own deny the second reading finds
+    is still the one reported, not hidden behind the escalated ask."""
+    v = evaluate("git push $(echo -f); cat .env", cwd=CWD, home=HOME, rules=RULES, unattended=True,
+                 known_env=KNOWN_ENV)
+    assert v.decision == "deny" and not v.escalated
+    assert {"git.push_force", "secret.read"} <= {f.rule for f in v.findings}
+
+
+def test_spelled_out_findings_keep_their_count():
+    twice = evaluate("git push $(echo -f); git push $(echo -f)", cwd=CWD, home=HOME, rules=RULES,
+                     known_env=KNOWN_ENV)
+    plain = evaluate("git push -f; git push -f", cwd=CWD, home=HOME, rules=RULES, known_env=KNOWN_ENV)
+    assert len(twice.findings) == len(plain.findings) == 2
+    assert len(twice.reasons) == len(twice.places) == 2
+
+
+def test_deeply_nested_echo_stays_quick():
+    """Every read of a word walks what is below it; reading stops a few levels down."""
+    import time
+    nest = "x"
+    for _ in range(300):
+        nest = f"$(echo {nest})"
+    start = time.monotonic()
+    assert decide("rm -rf ~; echo " + nest) == "deny"
+    assert decide("echo " + nest + "; cat $(echo .env)") == "ask"
+    assert time.monotonic() - start < 10
 
 # Variables set earlier on the same line are read (real transcripts are full of
 # `S="..."; cd "$S" && ...`). Every way an assignment might not hold at the
