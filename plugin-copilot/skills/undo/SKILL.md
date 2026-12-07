@@ -11,7 +11,7 @@ Boxdawn guard keeps a snapshot of the project's files before each shell command.
 
 The guard has already put what you need into this message, in a note that starts with "Boxdawn guard undo": the snapshot list, the project folder and the line that restores a snapshot. Work only from that note. Do not run `undo list` yourself and do not look for the guard's program anywhere. If the note is not there, tell the person the guard's note is missing and stop.
 
-If the person asked for `off` or `on`, the note says what the guard did: tell them in their language and stop.
+If the person asked for `off` or `on`, the note says what the guard did: tell them in their language and stop. If they asked in other words to turn snapshots off or on, the note says nothing was turned off or on: tell them so, give them the exact command, and stop.
 
 1. Each numbered row of the list is the project as it was just before the command shown on it. `NO SNAPSHOT` rows are commands that ran without one. Show the person the rows that matter, in their language, and say which one you would pick and why. If they named what they lost (what they asked for, above), pick the row just before the command that lost it.
 2. Ask the person which number to go back to. Do not restore before they answer.

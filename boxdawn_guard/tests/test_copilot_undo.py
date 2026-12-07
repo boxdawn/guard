@@ -29,9 +29,10 @@ def _call(project, command, tool="bash"):
             "toolArgs": {"command": command, "description": "d"}}
 
 
-def _main(payload, monkeypatch, capsys, **kwargs):
+def _main(payload, monkeypatch, capsys, deadline=60.0):
+    # conftest gives a snapshot 30 s (HOOK_BUDGET): the deadline must leave room for that
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
-    assert copilot_hook.main(**kwargs) == 0
+    assert copilot_hook.main(deadline) == 0
     out = capsys.readouterr().out
     return json.loads(out) if out else None
 
@@ -99,9 +100,24 @@ def test_a_deadline_during_the_snapshot_gives_the_decision_not_a_deny(project, m
     exited, release = threading.Event(), threading.Event()
     monkeypatch.setattr(copilot_hook.os, "_exit", lambda code: (exited.set(), release.set()))
     monkeypatch.setattr(command_hook, "_snapshot_before", lambda *_: release.wait(5))
+    for name in ("HOOK_BUDGET", "LOG_WAIT"):
+        monkeypatch.setattr(undo, name, 0)
+    monkeypatch.setattr(copilot_hook, "_SNAPSHOT_MARGIN", 0)
     out = _main(_call(project, command), monkeypatch, capsys, deadline=2.0)
     assert exited.is_set()
     assert (out or {}).get("permissionDecision") == expected
+
+
+@pytest.mark.parametrize("command,expected", [("echo hello", None), ("git reset --hard", "ask")])
+def test_no_time_left_for_a_snapshot_leaves_a_row_saying_so(project, monkeypatch, capsys, command, expected):
+    # The snapshot could run past the deadline (HOOK_BUDGET, LOG_WAIT and the margin): it is not started.
+    monkeypatch.setattr(undo, "HOOK_BUDGET", 3.0)  # as shipped; 5 s left is then too little
+    out = _main(_call(project, command), monkeypatch, capsys, deadline=5.0)
+    assert (out or {}).get("permissionDecision") == expected
+    assert _snapshots(project) == []
+    rows = undo.Store(os.path.realpath(project), os.environ["CLAUDE_PLUGIN_DATA"]).rows()
+    assert [r.get("unprotected") for r in rows] == ["the guard's check left no time for a snapshot"]
+    assert rows[0]["before"] == command
 
 
 def test_other_prompts_get_nothing(project, monkeypatch, capsys):
@@ -126,14 +142,49 @@ def test_the_skill_gets_the_list_the_program_and_the_restore_line(project, monke
     assert "\n   1  " in text and "before: python wipe.py" in text  # the list itself, as it is printed
 
 
-def test_the_restore_line_is_asked(project, monkeypatch, capsys):
-    undo.before_command({"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": project},
-                        os.environ["CLAUDE_PLUGIN_DATA"])
+def _restore_line(project, monkeypatch, capsys):
     text = _context(project, _skill_prompt(), monkeypatch, capsys)
     line = next(x for x in text.splitlines() if x.startswith("Restore line: "))[len("Restore line: "):]
-    line = line.replace("<n>", "1").removeprefix("& ")  # as the bash tool runs it
-    out = copilot_hook.decide(_call(project, line))
-    assert out["permissionDecision"] == "ask"
+    return line.replace("<n>", "1")
+
+
+SHELL = "powershell" if os.name == "nt" else "bash"  # the tool the note's line is written for
+
+
+@pytest.mark.parametrize("off", [False, True])
+def test_the_restore_line_is_asked_and_takes_no_snapshot_of_its_own(project, monkeypatch, capsys, off):
+    undo.before_command({"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": project},
+                        os.environ["CLAUDE_PLUGIN_DATA"])
+    if off:  # the copies taken while it was on can still be put back: still asked
+        open(os.path.join(os.environ["CLAUDE_PLUGIN_DATA"], copilot_hook.UNDO_OFF), "w").close()
+    line = _restore_line(project, monkeypatch, capsys)
+    assert _main(_call(project, line, tool=SHELL), monkeypatch, capsys)["permissionDecision"] == "ask"
+    assert len(_snapshots(project)) == 1  # the restore takes its own, first
+
+
+@pytest.mark.parametrize("folder", ["Bob's proj", "Bob\u2019s \u2018proj\u201b\u201a", "data (x86)", "R&D $x {1} a=b",
+                                    "\ud504\ub85c\uc81d\ud2b8 `x` ;|"])
+def test_the_note_line_is_known_whatever_the_folder_names(folder):
+    # `command_hook._UNDO_ONLY` does not read every such name: the hook knows its own line instead.
+    data, proj = os.path.join("C:\\" if os.name == "nt" else "/", "u", folder, "data"), os.path.join("/w", folder)
+    line = f"{copilot_hook._restore_head(data)}12 {copilot_hook._quoted(proj)}"
+    assert copilot_hook._restore_line_pattern(data).fullmatch(line)
+    for more in ("; rm -rf ~", "\nrm -rf ~", " extra"):
+        assert not copilot_hook._restore_line_pattern(data).fullmatch(line + more)
+
+
+@pytest.mark.parametrize("folder", ["Bob's proj", "Bob\u2019s \u2018proj\u201b\u201a", "R&D $x (1) {1} a=b",
+                                    "\ud504\ub85c\uc81d\ud2b8 `x` ;|"])
+def test_the_shell_reads_a_quoted_folder_back_as_it_is(folder):
+    word = copilot_hook._quoted(folder)
+    if os.name == "nt":
+        cmd = ["powershell.exe", "-NoProfile", "-Command",
+               f"[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Write({word})"]
+    else:
+        cmd = ["sh", "-c", f"printf %s {word}"]
+    done = subprocess.run(cmd, capture_output=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.decode("utf-8") == folder
 
 
 @pytest.mark.parametrize("word", ["off", "OFF "])
@@ -151,10 +202,27 @@ def test_off_and_on(project, monkeypatch, capsys, word):
     assert len(_snapshots(project)) == 1
 
 
-def test_other_words_only_list(project, monkeypatch, capsys):
-    text = _context(project, _skill_prompt("my notes.txt is gone, turn it off later"), monkeypatch, capsys)
+@pytest.mark.parametrize("words", ["my notes.txt is gone, turn it off later", "꺼 줘", "off please"])
+def test_other_words_only_list_and_say_so(project, monkeypatch, capsys, words):
+    text = _context(project, _skill_prompt(words), monkeypatch, capsys)
     assert "Restore line: " in text
+    assert "snapshots were not turned off or on" in text
     assert not os.path.exists(os.path.join(os.environ["CLAUDE_PLUGIN_DATA"], copilot_hook.UNDO_OFF))
+    assert "were not turned" not in _context(project, _skill_prompt(), monkeypatch, capsys)
+
+
+def test_a_folder_that_takes_no_snapshots_is_named(project, monkeypatch, capsys):
+    monkeypatch.setattr(undo, "_refused", lambda *_: "the home folder or above it")
+    text = _context(project, _skill_prompt(), monkeypatch, capsys)
+    assert "none are taken in this folder: it is the home folder or above it" in text
+    assert "Claude Code" not in text  # the empty list's hint is for Claude Code
+
+
+def test_a_prompt_with_a_byte_order_mark_is_read(project, monkeypatch, capsys):
+    raw = "﻿" + json.dumps({"sessionId": "s", "cwd": project, "prompt": _skill_prompt()})
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(raw.encode("utf-8")), encoding="utf-8"))
+    assert copilot_hook.prompt_main() == 0
+    assert "Restore line: " in json.loads(capsys.readouterr().out)["additionalContext"]
 
 
 def test_without_the_data_folder_the_model_is_told(project, monkeypatch, capsys):
@@ -186,7 +254,8 @@ def test_the_prompt_hook_is_registered():
     assert entry["bash"].endswith(" copilot-prompt") and entry["powershell"].endswith(" copilot-prompt")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="place.sh; place.ps1 runs only in a real session")
+@pytest.mark.skipif(sys.platform == "win32", reason="place.sh; place.ps1 starts a Windows program, which no "
+                                                     "stand-in script can be (checked with a real build in Copilot)")
 @pytest.mark.parametrize("off", [False, True])
 def test_place_starts_the_first_snapshot_unless_off(tmp_path, off):
     root, data, proj = tmp_path / "root", tmp_path / "data", tmp_path / "proj"
