@@ -159,6 +159,36 @@ CASES = [
     # Up to Prisma 6, `migrate diff` resets the database at `--shadow-database-url`.
     (r"npx prisma@6 migrate diff --from-migrations prisma\migrations --to-url $env:PROD --shadow-database-url $env:PROD",
      "ask", ["db.reset"]),
+    # Values a line spells out from literal text are read a second time as that text;
+    # that reading counts only where it decides more.
+    (r"git push ('-f')", "deny", ["git.push_force"]),
+    (r"git push origin ('--fo'+'rce')", "deny", ["git.push_force"]),
+    (r"git push $('-f')", "deny", ["git.push_force"]),
+    (r"git push (echo '-f')", "deny", ["git.push_force"]),
+    (r"cat ('.e'+'nv')", "ask", ["secret.read"]),
+    (r"Get-Content (Resolve-Path .env)", "ask", ["secret.read"]),
+    (r"Get-Content -Path ('.e'+'nv')", "ask", ["secret.read"]),
+    (r"Get-Content (Join-Path . .env)", "ask", ["secret.read"]),
+    (r"git push ($x)", None, []),
+    (r"git push (1+2)", None, []),
+    (r"git push (Get-Flag)", None, []),
+    (r"git push ('-f' | Out-String)", None, []),
+    (r"git push origin ('ma'+'in')", None, []),
+    (r"Write-Output ('a'+'b')", None, []),
+    # Padding does not get past it: pieces of `+` spend no depth; nesting has room.
+    ("git push ('--fo'+'rce'" + "+''" * 40 + ")", "deny", ["git.push_force"]),
+    ("cat ('.e'+'nv'" + "+''" * 40 + ")", "ask", ["secret.read"]),
+    ("git push " + "(" * 20 + "'-f'" + ")" * 20, "deny", ["git.push_force"]),
+    # Values PowerShell never produces are not spelled out: an empty Join-Path parent
+    # fails, and `(Resolve-Path x)` is a PathInfo, which `+` cannot join.
+    (r"Get-Content (Join-Path '' '.env')", None, []),
+    (r"Get-Content ((Resolve-Path .) + '\.env')", None, []),
+    # .NET reads of a secret file named in the call ask, as Get-Content does.
+    (r"""[System.IO.File]::ReadAllText(".env")""", "ask", ["secret.read"]),
+    (r"[IO.File]::ReadAllLines('C:\work\proj\.env.local')", "ask", ["secret.read"]),
+    (r"[IO.File]::ReadAllText($p)", None, []),
+    (r"[IO.File]::ReadAllText('README.md')", None, []),
+    (r"[IO.File]::ReadAllText('.env.example')", None, []),
 ]
 
 
@@ -206,6 +236,23 @@ def test_a_broken_reader_asks():
         raise ValueError("bad json")
     v = powershell_guard.evaluate_powershell("Get-Date", cwd=CWD, home=HOME,
                                              rules=default_command_rules(), parse=broken)
+    assert (v.decision, [f.rule for f in v.findings]) == ("ask", ["guard.crashed"])
+
+
+@needs_helper
+def test_a_text_the_reader_fails_on_is_not_read_again():
+    # The second reading (for `('-f')`) does not start the reader again for a nested text
+    # it already failed on; a second reading that crashes leaves the first one standing.
+    calls = []
+
+    def flaky(text):
+        calls.append(text)
+        if text == "Get-Date":
+            raise ValueError("bad json")
+        return powershell_guard.parse(text)
+    v = powershell_guard.evaluate_powershell("git push ('-f'); powershell -c 'Get-Date'", cwd=CWD, home=HOME,
+                                             rules=default_command_rules(), parse=flaky)
+    assert calls.count("Get-Date") == 1
     assert (v.decision, [f.rule for f in v.findings]) == ("ask", ["guard.crashed"])
 
 

@@ -270,13 +270,22 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
         return first
     finally:
         _FOLD.reset(token)
+    return _stronger_of(first, folded)
+
+
+def _stronger_of(first: Verdict, folded: Verdict) -> Verdict:
+    """The first reading, or the second where it decides more (and did not crash), with the
+    first reading's reasons kept: no deny or ask of the first can drop."""
     if _strength(folded) <= _strength(first) or any(f.rule == "guard.crashed" for f in folded.findings):
         return first
     # Each reason stays beside its finding and place: the folded reading's, then what the
     # first had that the folded one did not, then the folded "nobody is present", if any.
+    def places(v: Verdict) -> tuple:
+        return v.places or (None,) * len(v.reasons)  # PowerShell verdicts carry none
+
     def rows(v: Verdict) -> list:
         n = len(v.findings)
-        return list(zip(v.reasons[:n], v.findings, v.places[:n]))
+        return list(zip(v.reasons[:n], v.findings, places(v)[:n]))
     told = rows(folded)
     unmatched = Counter(told)
     for row in rows(first):
@@ -284,10 +293,11 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
             unmatched[row] -= 1
         else:
             told.append(row)
-    tail = list(zip(folded.reasons[len(folded.findings):], folded.places[len(folded.findings):]))
+    tail = list(zip(folded.reasons[len(folded.findings):], places(folded)[len(folded.findings):]))
+    kept_places = tuple(p for _, _, p in told) + tuple(p for _, p in tail)
     return Verdict(folded.decision, tuple(r for r, _, _ in told) + tuple(r for r, _ in tail),
                    tuple(f for _, f, _ in told), folded.escalated, first.grep_ends,
-                   tuple(p for _, _, p in told) + tuple(p for _, p in tail))
+                   kept_places if first.places or folded.places else ())
 
 
 def _strength(v: Verdict) -> tuple[int, bool]:
