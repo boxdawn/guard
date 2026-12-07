@@ -159,6 +159,28 @@ CASES = [
     # Up to Prisma 6, `migrate diff` resets the database at `--shadow-database-url`.
     (r"npx prisma@6 migrate diff --from-migrations prisma\migrations --to-url $env:PROD --shadow-database-url $env:PROD",
      "ask", ["db.reset"]),
+    # Values a line spells out from literal text are read a second time as that text;
+    # that reading counts only where it decides more.
+    (r"git push ('-f')", "deny", ["git.push_force"]),
+    (r"git push origin ('--fo'+'rce')", "deny", ["git.push_force"]),
+    (r"git push $('-f')", "deny", ["git.push_force"]),
+    (r"git push (echo '-f')", "deny", ["git.push_force"]),
+    (r"cat ('.e'+'nv')", "ask", ["secret.read"]),
+    (r"Get-Content (Resolve-Path .env)", "ask", ["secret.read"]),
+    (r"Get-Content -Path ('.e'+'nv')", "ask", ["secret.read"]),
+    (r"Get-Content (Join-Path . .env)", "ask", ["secret.read"]),
+    (r"git push ($x)", None, []),
+    (r"git push (1+2)", None, []),
+    (r"git push (Get-Flag)", None, []),
+    (r"git push ('-f' | Out-String)", None, []),
+    (r"git push origin ('ma'+'in')", None, []),
+    (r"Write-Output ('a'+'b')", None, []),
+    # .NET reads of a secret file named in the call ask, as Get-Content does.
+    (r"""[System.IO.File]::ReadAllText(".env")""", "ask", ["secret.read"]),
+    (r"[IO.File]::ReadAllLines('C:\work\proj\.env.local')", "ask", ["secret.read"]),
+    (r"[IO.File]::ReadAllText($p)", None, []),
+    (r"[IO.File]::ReadAllText('README.md')", None, []),
+    (r"[IO.File]::ReadAllText('.env.example')", None, []),
 ]
 
 

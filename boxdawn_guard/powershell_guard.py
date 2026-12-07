@@ -28,7 +28,7 @@ from typing import Callable, Optional
 from boxdawn_guard import secret_files
 from boxdawn_guard.command_guard import (
     CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _Judge, _OutOfTime, _cmd_code, _code_or_file,
-    _powershell_option,
+    _powershell_option, _strength, _strength_most, _stronger_of,
 )
 
 Parse = Callable[[str], dict]
@@ -144,6 +144,8 @@ _SELF = frozenset({"powershell", "pwsh"})
 _HARMLESS = frozenset({"nul", "$null"})
 _DOTNET = re.compile(r"(?i)\[\s*(?:system\.)?io\.(?:file|directory)\s*\]\s*::\s*"
                      r"(delete|move|replace|copy|create\w*|openwrite|write\w*|append\w*)\s*\(")
+# Reads by .NET: a secret file named in one asks, as `Get-Content` does.
+_DOTNET_READ = re.compile(r"(?i)\[\s*(?:system\.)?io\.file\s*\]\s*::\s*(read\w*|open|opentext|openread)\s*\(")
 _DOWNLOAD = re.compile(r"(?i)\.\s*DownloadFile(?:Async|TaskAsync)?\s*\(")
 # cmdlet -> (the parameter that names the saved file, fewest letters PowerShell takes for it)
 _FETCH_PARAMS = {
@@ -174,7 +176,48 @@ def evaluate_powershell(command: str, *, cwd: str, home: str, rules: CommandRule
                         unattended: bool = False, known_env: dict[str, str] | None = None,
                         parse: Parse = parse) -> Optional[Verdict]:
     """None when there is no PowerShell parser on this machine and it is not
-    Windows (the PowerShell tool is opt-in elsewhere)."""
+    Windows (the PowerShell tool is opt-in elsewhere).
+
+    Where the parser reports a value the line spells out from literal text (`('-f')`,
+    `('.e'+'nv')`, `(Resolve-Path .env)`: "fv" and "fa" beside "v" and "a"), the line is
+    read a second time with those values, and that reading is used only where it decides
+    more than the first (`command_guard._stronger_of`). Each text is parsed once."""
+    trees: dict[str, str] = {}
+    spelled = [False]
+
+    def once(text: str) -> dict:
+        if text not in trees:
+            tree = parse(text)
+            trees[text] = json.dumps(tree)
+            spelled[0] = spelled[0] or _spells_out(tree)
+        return json.loads(trees[text])  # a fresh copy: the reading may change what it is given
+
+    def folded(text: str) -> dict:
+        tree = once(text)
+        for c in tree["commands"]:
+            for e in c["elems"]:
+                if "fv" in e:
+                    e["v"] = e.pop("fv")
+                if "fa" in e:
+                    e["a"] = e.pop("fa")
+        return tree
+
+    first = _evaluate_powershell_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                      known_env=known_env, parse=once)
+    if first is None or not spelled[0] or _strength(first) == _strength_most:
+        return first
+    second = _evaluate_powershell_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                       known_env=known_env, parse=folded)
+    return first if second is None else _stronger_of(first, second)
+
+
+def _spells_out(tree: dict) -> bool:
+    return any("fv" in e or "fa" in e for c in tree.get("commands", []) for e in c.get("elems", []))
+
+
+def _evaluate_powershell_once(command: str, *, cwd: str, home: str, rules: CommandRules,
+                              unattended: bool = False, known_env: dict[str, str] | None = None,
+                              parse: Parse = parse) -> Optional[Verdict]:
     judge = _Judge(cwd=cwd, home=home, rules=rules, known_env=dict(known_env or {}), reads_scripts=True,
                    ps_parse=parse)
     ps = _PowerShell(judge, parse, {k.lower(): v for k, v in (known_env or {}).items()}, home)
@@ -694,6 +737,11 @@ class _PowerShell:
                 if where == "outside" or (where == "unknown" and not writes):
                     said = "a path known only at run time" if t is None else f"`{t}` outside the project"
                     self.j.flag("ask", "dotnet.outside", f"the .NET call `{verb}` changes {said}", where)
+        for m in _DOTNET_READ.finditer(code):
+            for t in _dotnet_paths(text, code, m.end())[:1]:
+                if t is not None and self.j._is_secret(t):
+                    self.j.flag("ask", "secret.read", f"the .NET call `{m.group(1)}` reads the secret file `{t}`",
+                                self._where(t))
 
     def _writes(self, target: Value, what: str) -> None:
         j = self.j

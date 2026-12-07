@@ -92,7 +92,13 @@ static class BdxPsParse
             if (p != null)
             {
                 o.Append("{\"p\":").Append(Str(p.ParameterName)).Append(",\"raw\":").Append(Str(p.Extent.Text));
-                if (p.Argument != null) o.Append(",\"a\":").Append(Val(p.Argument));
+                if (p.Argument != null)
+                {
+                    string a = Val(p.Argument);
+                    o.Append(",\"a\":").Append(a);
+                    string fa = a == "null" ? Fold(p.Argument, 0) : null;
+                    if (fa != null) o.Append(",\"fa\":[").Append(Str(fa)).Append(']');
+                }
                 o.Append('}');
                 continue;
             }
@@ -108,7 +114,11 @@ static class BdxPsParse
                 o.Append("{\"splat\":true}");
                 continue;
             }
-            o.Append("{\"v\":").Append(Val(e as ExpressionAst)).Append('}');
+            string val = Val(e as ExpressionAst);
+            o.Append("{\"v\":").Append(val);
+            string fv = val == "null" ? Fold(e as ExpressionAst, 0) : null;
+            if (fv != null) o.Append(",\"fv\":[").Append(Str(fv)).Append(']');
+            o.Append('}');
         }
         o.Append(']');
 
@@ -167,6 +177,61 @@ static class BdxPsParse
         var x = e as ExpandableStringExpressionAst;
         if (x != null) return Expandable(x);
         return "null";
+    }
+
+    // A value the line spells out from literal text only, for a second reading the
+    // Python side gives the line ("fv", "fa" beside "v", "a"): `('-f')`, `('.e'+'nv')`,
+    // `$('-f')`, `(echo '-f')`, `(Resolve-Path .env)`, `(Join-Path a b)`. Null for
+    // anything else: a variable, a number, a call, a parameter, a redirect, a pipe.
+    static string Fold(ExpressionAst e, int depth)
+    {
+        if (e == null || depth > 8) return null;
+        var s = e as StringConstantExpressionAst;
+        if (s != null) return s.Value;
+        var x = e as ExpandableStringExpressionAst;
+        if (x != null) return x.NestedExpressions.Count == 0 ? x.Value : null;
+        var paren = e as ParenExpressionAst;
+        if (paren != null) return FoldPipeline(paren.Pipeline as PipelineAst, depth);
+        var sub = e as SubExpressionAst;
+        if (sub != null)
+        {
+            var body = sub.SubExpression;
+            if (body.Statements.Count != 1 || body.Traps != null) return null;
+            return FoldPipeline(body.Statements[0] as PipelineAst, depth);
+        }
+        var b = e as BinaryExpressionAst;
+        if (b != null && b.Operator == TokenKind.Plus)
+        {
+            // `+` joins text only when its left side is text.
+            string l = Fold(b.Left, depth + 1);
+            string r = l == null ? null : Fold(b.Right, depth + 1);
+            return r == null ? null : l + r;
+        }
+        return null;
+    }
+
+    static string FoldPipeline(PipelineAst pipe, int depth)
+    {
+        if (pipe == null || pipe.PipelineElements.Count != 1) return null;
+        var ce = pipe.PipelineElements[0] as CommandExpressionAst;
+        if (ce != null) return ce.Redirections.Count == 0 ? Fold(ce.Expression, depth + 1) : null;
+        var c = pipe.PipelineElements[0] as CommandAst;
+        if (c == null || c.Redirections.Count != 0 || c.InvocationOperator != TokenKind.Unknown) return null;
+        string name = c.GetCommandName();
+        if (name == null) return null;
+        name = name.ToLowerInvariant();
+        var args = c.CommandElements.Skip(1).ToList();
+        if (args.Any(a => !(a is ExpressionAst))) return null;  // a parameter: not plain text
+        if (args.Count == 1 && (name == "echo" || name == "write" || name == "write-output"
+                                || name == "resolve-path" || name == "rvpa" || name == "convert-path" || name == "cvpa"))
+            return Fold(args[0] as ExpressionAst, depth + 1);
+        if (args.Count == 2 && name == "join-path")
+        {
+            string parent = Fold(args[0] as ExpressionAst, depth + 1);
+            string child = parent == null ? null : Fold(args[1] as ExpressionAst, depth + 1);
+            return child == null ? null : parent.TrimEnd('\\', '/') + "\\" + child.TrimStart('\\', '/');
+        }
+        return null;
     }
 
     // "$dir\file" -> ["", {"var":"dir"}, "\file"]. Only the plain forms: a
