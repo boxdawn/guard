@@ -22,6 +22,7 @@ error or unreadable name is "ask", not a guess.
 from __future__ import annotations
 
 import base64
+import contextvars
 import fnmatch
 import os
 import posixpath
@@ -29,6 +30,7 @@ import re
 import shlex
 import sys
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from glob import escape as glob_escape, iglob
 from itertools import islice
@@ -249,7 +251,56 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
              unattended: bool = False, known_env: dict[str, str] | None = None) -> Verdict:
     """`known_env`: variables whose value the caller read from the process
     environment (the hook passes TEMP/TMP/TMPDIR/USERPROFILE/APPDATA/LOCALAPPDATA). Used only when the line
-    itself never assigns them — the same rules as any other variable."""
+    itself never assigns them — the same rules as any other variable.
+
+    A line with `$'…'`, `$(…)` or backticks is read twice: as it is, and with `$'…'`
+    decoded and `$(echo …)` of known words replaced by what it prints. The second reading
+    only ever adds: it is used where it decides more than the first (`cat $'.env'`,
+    `git push $(echo -f)`), never where it decides less."""
+    first = _evaluate_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
+    # Nothing beats a deny of the line's own (not one an unattended ask became); a line that
+    # sets IFS splits words in ways the second reading does not follow.
+    if not _FOLDABLE.search(command) or "IFS" in command or _strength(first) == _strength_most:
+        return first
+    token = _FOLD.set(True)
+    try:
+        folded = _evaluate_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                known_env=known_env)
+    except Exception:  # noqa: BLE001 - the second reading only adds; it never costs the first
+        return first
+    finally:
+        _FOLD.reset(token)
+    if _strength(folded) <= _strength(first) or any(f.rule == "guard.crashed" for f in folded.findings):
+        return first
+    # Each reason stays beside its finding and place: the folded reading's, then what the
+    # first had that the folded one did not, then the folded "nobody is present", if any.
+    def rows(v: Verdict) -> list:
+        n = len(v.findings)
+        return list(zip(v.reasons[:n], v.findings, v.places[:n]))
+    told = rows(folded)
+    unmatched = Counter(told)
+    for row in rows(first):
+        if unmatched[row]:
+            unmatched[row] -= 1
+        else:
+            told.append(row)
+    tail = list(zip(folded.reasons[len(folded.findings):], folded.places[len(folded.findings):]))
+    return Verdict(folded.decision, tuple(r for r, _, _ in told) + tuple(r for r, _ in tail),
+                   tuple(f for _, f, _ in told), folded.escalated, first.grep_ends,
+                   tuple(p for _, _, p in told) + tuple(p for _, p in tail))
+
+
+def _strength(v: Verdict) -> tuple[int, bool]:
+    """How much a verdict decides: deny over ask over none, and a deny the line earns
+    itself over one an unattended ask became."""
+    return _LEVEL[v.decision], v.decision == "deny" and not v.escalated
+
+
+_strength_most = (_LEVEL["deny"], True)
+
+
+def _evaluate_once(command: str, *, cwd: str, home: str, rules: CommandRules,
+                   unattended: bool = False, known_env: dict[str, str] | None = None) -> Verdict:
     judge = _Judge(cwd=cwd, home=home, rules=rules, known_env=dict(known_env or {}), reads_scripts=True)
     try:
         judge.run(command, depth=0)
@@ -332,7 +383,84 @@ def _value(node: Node, env: dict | None = None) -> Value:
         return None if any(p is None for p in parts) else "".join(parts)
     if kind in ("simple_expansion", "expansion"):
         return _lookup(node, env)
+    if kind == "ansi_c_string" and _FOLD.get():
+        return _ansi_c(text[2:-1])
+    if kind == "command_substitution" and _FOLD.get():
+        return _echo_output(node, env)
     return None  # substitutions, $'..', arithmetic, anything new
+
+
+# The second reading `evaluate` gives a line: `$'…'` decoded and `$(echo …)` replaced by
+# what it prints, where every word is known. Only ever added to the first reading.
+_FOLD: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_fold", default=False)
+_FOLDABLE = re.compile(r"\$'|\$\(|`")
+_ECHO_NESTED_MOST = 4  # `$(echo $(echo …))` deeper than this is left unread
+_ANSI_C = re.compile(r"\\(?:([abeEfnrtv\\'\"?])|([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})"
+                     r"|U([0-9A-Fa-f]{1,8})|c(.)|(.))", re.S)
+_ANSI_C_ONE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r",
+               "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+
+
+class _NotPlain(Exception):
+    pass
+
+
+def _ansi_c(body: str) -> Value:
+    """Bash's `$'…'` body as the string it stands for; None for what is not plain text."""
+    def one(m: re.Match) -> str:
+        simple, octal, hex2, u4, u8, ctrl, other = m.groups()
+        if simple is not None:
+            return _ANSI_C_ONE[simple]
+        if octal is not None:
+            return chr(int(octal, 8) & 0xFF)
+        if hex2 is not None:
+            return chr(int(hex2, 16))
+        if u4 is not None or u8 is not None:
+            code = int(u4 or u8, 16)
+            return chr(code) if code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF else "\0"
+        if ctrl is not None:  # bash: `?` is DEL, else the upper case with only its low five bits
+            if ctrl == "?":
+                return "\x7f"
+            if ord(ctrl) > 0x7F:
+                raise _NotPlain  # bash takes the first byte of the character
+            return chr(ord(ctrl.upper()) & 0x1F)
+        return "\\" + other  # an unknown escape stays as written
+    try:
+        out = _ANSI_C.sub(one, body)
+    except _NotPlain:
+        return None
+    return out.split("\0", 1)[0]  # the shell cuts a string at a NUL
+
+
+def _echo_output(node: Node, env: dict | None) -> Value:
+    """`$(echo …)` or `` `echo …` `` with every word known: what it prints, as the one
+    word it becomes. None for any other command, or output the shell would split or glob."""
+    inner = [c for c in node.named_children if c.type != "comment"]
+    if len(inner) != 1 or inner[0].type != "command":
+        return None
+    outer, up = 0, node.parent
+    while up is not None:
+        outer += up.type == "command_substitution"
+        if outer >= _ECHO_NESTED_MOST:
+            return None  # every read of a word walks all below it: keep that short
+        up = up.parent
+    cmd = inner[0]
+    name = cmd.child_by_field_name("name")
+    if name is None or not name.named_children or _value(name.named_children[0], env) != "echo":
+        return None
+    args = cmd.children_by_field_name("argument")
+    if len(cmd.named_children) != 1 + len(args):
+        return None  # an assignment in front, a redirect, anything but plain words
+    words = [_value(a, env) for a in args]
+    if any(w is None for w in words):
+        return None
+    while words and re.fullmatch(r"-[neE]+", words[0]):
+        words = words[1:]
+    out = " ".join(words).rstrip("\n")
+    # A backslash: bash's `-e`, xpg_echo, zsh and dash read escapes in what echo prints.
+    if not out or re.search(r"[\s*?\[\\]", out):
+        return None
+    return out
 
 
 def _plain_variable(node: Node) -> str | None:

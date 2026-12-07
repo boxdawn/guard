@@ -29,6 +29,9 @@ def rules_of(verdict):
 
 READS = [
     "cat .env",
+    # spelled out by the line itself: `$'…'` and `$(echo …)` are read as what they stand for
+    "cat $'.env'", "cat $'.e\\x6ev'", "cat $'\\056env'", "cat $(echo .env)", "cat \"$(echo .env)\"",
+    "cat `echo .env`",
     "cat ./.env.local",
     "cat /work/proj/.env.production",
     "head -5 .env",
