@@ -225,6 +225,11 @@ class _Readings:
                     e["v"] = e.pop("fv")
                 if "fa" in e:
                     e["a"] = e.pop("fa")
+                if "fvs" in e:  # `README.md,('.e'+'nv')`, `@('.env')`: a list
+                    e["vs"] = e.pop("fvs")
+                    e.pop("v", None)
+                if "fas" in e:  # `-Path:README.md,('.e'+'nv')`
+                    e["as"] = e.pop("fas")
         return tree
 
 
@@ -277,7 +282,7 @@ def _stuck_files(c: dict) -> bool:
 
 
 def _spells_out(tree: dict) -> bool:
-    return any("fv" in e or "fa" in e for c in tree.get("commands", []) for e in c.get("elems", []))
+    return any(k in e for c in tree.get("commands", []) for e in c.get("elems", []) for k in ("fv", "fa", "fvs", "fas"))
 
 
 def _evaluate_powershell_once(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -832,6 +837,11 @@ class _PowerShell:
                 self._run_or_ask(decoded, depth)
                 return
             if flag in ("file", "f"):
+                # `-File -`: the code comes on stdin. The bash grammar drops a lone `-` before a
+                # here-document (`pwsh -File - <<'EOF'` reads as `pwsh -File`), and `-File` with
+                # no file runs nothing, so that is read the same way.
+                if fed and args[i + 1:] in ([], ["-"]):
+                    self._run_or_ask(text, depth)
                 return
         if fed:
             self._run_or_ask(text, depth)

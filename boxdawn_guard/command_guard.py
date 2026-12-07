@@ -1970,6 +1970,12 @@ class _Judge:
         if first is None:
             return
         name, args = self._final(*self._name_args(first))
+        if name in ("pwsh", "powershell"):
+            if _powershell_runs_stdin(name, args, self.rules):  # `pwsh -c - < x.ps1`: read as `pwsh -File x.ps1` is
+                parse = self.ps_parse
+                self._read_script_at(_value(source, self.env), False,
+                                     run=lambda inner, text: _run_powershell(inner, text, parse))
+            return
         if name not in _BASH_LIKE or _code_on_line(name, args, self.rules) is not None:
             return
         at = _script_candidates(name, args, self.rules)
@@ -2649,7 +2655,9 @@ class _Judge:
                 if how == "fed" and text is None:  # `ssh db psql <<EOF … $T … EOF`
                     inner.flag("ask", "db.runtime", f"`{name0}` runs a statement known only at run time")
                     continue
-            if name0 is None or name0 not in self.rules.interpreters or _code_or_file(name0, args, self.rules):
+            if name0 is None or name0 not in self.rules.interpreters or (
+                    not _powershell_runs_stdin(name0, args, self.rules) if name0 in ("pwsh", "powershell")
+                    else _code_or_file(name0, args, self.rules)):
                 continue
             key = "sh" if name0 in self.rules.shells else name0
             if key in said:
@@ -2664,6 +2672,9 @@ class _Judge:
                 inner.run(text, depth + 1)
             else:
                 inner._scan_code(name0, text)
+                if name0 in ("pwsh", "powershell"):  # `ssh host pwsh -c - <<'EOF'`: read as PowerShell too
+                    inner.stdin_base = (None, None)
+                    inner._powershell_words(name0, args, depth + 1, True, text)
         if inner.decision is None:
             return
         self.flag("ask", "remote.run", f"`{name}` runs a risky command inside a container or on another machine")
@@ -3567,6 +3578,20 @@ def _powershell_option(arg: str) -> Optional[str]:
     if given in ("e", "ec") or ("encodedcommand".startswith(given) and given.startswith("en")):
         return "encoded"
     return "switch"
+
+
+def _powershell_runs_stdin(name: str, args: list[Value], rules: CommandRules) -> bool:
+    """`pwsh -c -`, `pwsh -File -`, and `pwsh` given no code and no file: each runs the
+    code that comes on its stdin (Windows PowerShell 5.1 does all three, `-NonInteractive`
+    too). Not `-EncodedCommand`, whose code is on the line."""
+    if any(a is not None and _powershell_option(a) == "encoded" for a in args):
+        return False
+    code = _code_on_line(name, args, rules)
+    if code is not None:
+        # `-c` as the last word: the bash grammar drops a lone `-` before a here-document
+        return code[1] == "-" or code[0] == len(args) - 1
+    at = _script_candidates(name, args, rules)
+    return not at or args[at[-1]] == "-"
 
 
 def _ps_decoded(value: Value) -> Value:
