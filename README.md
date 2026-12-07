@@ -1,14 +1,18 @@
 <div align="center">
   <img src="https://avatars.githubusercontent.com/u/317308737?s=160&v=4" width="80" alt="Boxdawn" />
   <h1>Boxdawn guard</h1>
-  <p><strong>Checks the Bash and PowerShell commands Claude Code, GitHub Copilot CLI, Grok Build and OpenAI Codex CLI run, before they run: denies or asks with the reason, or leaves no decision.</strong></p>
+  <p><strong>Checks each shell command your AI coding agent is about to run, and denies or asks about the risky ones with the reason. In Claude Code it can also bring back project files a command deleted.</strong></p>
   <p>
     <a href="https://github.com/boxdawn/guard/releases/latest"><img src="https://img.shields.io/github/v/release/boxdawn/guard?label=release" alt="Latest release" /></a>
-    <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-FSL--1.1--ALv2-blue" alt="License: FSL-1.1-ALv2" /></a>
+    <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-FSL--1.1--ALv2%20(source--available)-blue" alt="License: FSL-1.1-ALv2, source-available" /></a>
     <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, Linux" />
+    <img src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Copilot%20CLI%20%7C%20Grok%20Build%20%7C%20Codex%20CLI-79A9E8" alt="Claude Code, GitHub Copilot CLI, Grok Build, OpenAI Codex CLI" />
   </p>
   <p>
     <a href="#install">Install</a> ·
+    <a href="#supported-agents">Supported agents</a> ·
+    <a href="#bring-back-files">Bring back files</a> ·
+    <a href="#what-it-does-not-see">What it does not see</a> ·
     <a href="PRIVACY.md">Privacy</a> ·
     <a href="https://github.com/boxdawn/guard/issues">Report a bug</a>
   </p>
@@ -16,9 +20,38 @@
 
 ---
 
-Boxdawn guard is a Claude Code plugin that judges every Bash and PowerShell command before it runs. A command that would wipe a directory outside your project, force-push over shared history, drop a database or destroy cloud resources is **denied** or **held for your approval**. Everything else goes to Claude Code's own permission settings. The guard never says allow. And when a command does delete or break files in your project, you can [bring them back](#bring-back-files).
+Boxdawn guard runs on your machine as a hook in your coding agent. Before a shell command runs, it reads the command the way the shell would and gives one of three answers: deny, ask, or no decision. A command that would wipe a directory outside your project, force-push over shared history, drop a database or destroy cloud resources is **denied** or, where the agent can ask, **held for your approval**. Everything else goes to the agent's own permission settings: the guard never says allow.
+
+What it looks like in Claude Code:
+
+```
+  ⎿  $ rm -rf ../shared-assets
+  ⎿  Not run · permission denied
+     │ Reason: PreToolUse:Bash hook error: Boxdawn guard: `rm` reaches outside the project: `../shared-assets`
+
+  ⎿  $ git push --force origin main
+  ⎿  Not run · permission denied
+     │ Reason: PreToolUse:Bash hook error: Boxdawn guard: `git push --force` rewrites history others share
+
+ Bash command
+ cat .env
+ │ Hook PreToolUse:Bash requires confirmation for this command:
+ │ Boxdawn guard: `cat` reads the secret file `.env` [plugin:boxdawn-guard]
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+```
+
+<sub>Claude Code 2.1.337 on Windows 11, Boxdawn guard 0.4.31 installed with the two commands below, default (auto) permission mode, in a test project with a stand-in model asking for these three commands (2026-12-07).</sub>
+
+When a command does delete files in your project, Claude Code can get them back:
+
+<p align="center"><img src="docs/undo.png" width="760" alt="A real Claude Code session: Claude deletes notes.txt and says it cannot be restored; after /boxdawn-guard:undo it lists the snapshots and puts notes.txt back" /></p>
+
 
 ## Install
+
+Claude Code:
 
 ```
 claude plugin marketplace add boxdawn/guard
@@ -31,7 +64,8 @@ Start a new Claude Code session after installing: a session that was already ope
 
 Nothing needs setting up. The install may say that the plugin's options are not set yet; each has a default the guard runs on, and the API key is only for a paid plan. A command the guard denies shows in Claude Code as `Not run · permission denied`, with a reason such as `PreToolUse:Bash hook error: Boxdawn guard: …`: Claude Code calls it a hook error, but it is the guard's decision, not a failure. When the guard asks, Claude Code's confirmation shows the guard's reason.
 
-### GitHub Copilot CLI
+<details>
+<summary><b>GitHub Copilot CLI</b></summary>
 
 ```
 copilot plugin marketplace add boxdawn/guard
@@ -40,16 +74,22 @@ copilot plugin install boxdawn-guard@boxdawn
 
 The same rules judge the commands Copilot runs with its `powershell` and `bash` tools: deny or ask with the reason, or no decision. Typing into a shell that is already running (`write_powershell`, `write_bash`) always asks. Other tools, Copilot's own file viewing and search among them, get no decision, and a recursive `grep` gets no `--exclude` flags. This edition has no settings and takes no snapshots: it uses the fixed rules, with messages in English, or in Korean on a Korean system (Korean has not been run under Copilot yet).
 
-When the guard fails, Copilot refuses the command. When a hook runs past Copilot's time limit, Copilot lets the command through, so the guard refuses on its own after 10 seconds. Tested with Copilot CLI 1.0.106 on Windows; the macOS and Linux builds are the same as the Claude Code plugin's but have not been run under Copilot.
+When the guard fails, Copilot refuses the command. When a hook runs past Copilot's time limit, Copilot lets the command through, so the guard refuses on its own after 10 seconds. Tested with Copilot CLI 1.0.106 and 1.0.121 on Windows; the macOS and Linux builds are the same as the Claude Code plugin's but have not been run under Copilot.
 
-### Grok Build
+</details>
+
+<details>
+<summary><b>Grok Build</b></summary>
 
 Grok Build (formerly Cursor) loads the plugins installed in Claude Code. With the guard installed in Claude Code as above, both Grok Build apps run it:
 
 - **Desktop app** (since 0.4.30): each shell command gets deny, ask or no decision by the same rules, and a read of a secret file by name is denied, because the app's file-read hook cannot ask. On Windows the app does not say which shell runs a command, so the command is judged under both the PowerShell and the Bash rules: a deny from either denies, and it asks when both ask or, since 0.4.31, when one of them asks about a secret file or about a line it could read whole (for the Bash rules, about more than a value known only at run time). When the guard asks, the app shows its own approval card, which may not carry the guard's reason. No snapshots and no deny and ask record in the app. On Windows the app does not load a Claude Code plugin installed for one project only (`--scope project`). Tested with 0.4.30 in the app (Cursor 3.28.7) on Windows, four commands; the 0.4.31 change was run only in the guard's tests; not run on macOS or Linux.
 - **Terminal** (since 0.4.27): its shell, file-read and search calls are judged as Claude Code's Bash, Read and Grep. Tested with grok 2.0.9 and 2.0.13 on Linux (WSL) with a stand-in model: `dd` to `/dev/null` and `git reset --hard` were refused under always-approve, and a read of `.env` was refused. On Windows its shell calls get no decision, because the input does not say which shell runs them.
 
-### OpenAI Codex CLI
+</details>
+
+<details>
+<summary><b>OpenAI Codex CLI</b></summary>
 
 Since 0.4.31.
 
@@ -70,7 +110,10 @@ What Codex types into a session it started (`write_stdin`) reaches no hook. So w
 
 File edits (`apply_patch`) and Codex's other tools get no decision. When the guard fails or runs past its 15 seconds, Codex refuses the command. This edition has no settings, takes no snapshots and keeps no record. Tested with Codex CLI 0.174.0 on Windows and on Linux (WSL), installed from this marketplace with the commands above (the hook trusted with Codex's test flag rather than on its review screen), with a stand-in model: `echo` ran, `rm -rf` and `dd` outside the project and `cat .env` were denied with approvals on, a bare `bash` was denied under `never`, and on Linux `grep -rn` left `.env` out. Not run on macOS.
 
-### For a team or company
+</details>
+
+<details>
+<summary><b>For a team or company</b></summary>
 
 An administrator can turn the guard on for everyone with Claude Code's [managed settings](https://code.claude.com/docs/en/managed-settings): the file `/etc/claude-code/managed-settings.json` on Linux and WSL, `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `C:\Program Files\ClaudeCode\managed-settings.json` on Windows, or the same settings through MDM. As in [plugins for organizations](https://code.claude.com/docs/en/plugins/org):
 
@@ -93,7 +136,20 @@ What we measured: WSL Ubuntu 24.04, Claude Code 2.1.335, headless `claude -p` se
 
 Not measured: interactive sessions, a real model, native Linux, macOS, Windows, delivery through MDM or the admin console, installs behind a proxy or offline, a local administrator changing the managed settings (the documentation notes that on WSL `/etc/claude-code` is writable by the user too), and the guard's own files in `~/.claude/plugins` changed by hand (they sit in the user's home folder).
 
+</details>
+
 Using the guard? Tell us in one line: [github.com/boxdawn/guard/discussions/141](https://github.com/boxdawn/guard/discussions/141).
+
+## Supported agents
+
+| | What the guard checks | Can it ask you? | Bring back files | Tested on |
+|---|---|---|---|---|
+| **Claude Code** | Bash and PowerShell commands · reading a secret file by name · changing a Claude Code settings or plugin file · a skill's shell commands (2.1.332+) | Yes. With nobody there to answer (`bypassPermissions`, `dontAsk`) an ask becomes a deny | Yes | Real Claude Code sessions on all five platforms, every release |
+| **GitHub Copilot CLI** | Commands from its `powershell` and `bash` tools; typing into a running shell (`write_powershell`, `write_bash`) always asks | Yes | No | Copilot CLI 1.0.106 and 1.0.121, Windows |
+| **Grok Build** (formerly Cursor) | Desktop app: shell commands, and a secret-file read is denied · Terminal: shell (not on Windows: there its shell calls get no decision), file-read and search calls | Desktop app: yes for shell commands; the app's own card may not show the reason · Terminal: not checked | Desktop: No · Terminal: not checked | Desktop: Cursor 3.28.7, Windows (four commands) · Terminal: grok 2.0.9 and 2.0.13, Linux (WSL) |
+| **OpenAI Codex CLI** | Shell commands only | No. Codex takes no ask: what the guard denies is denied; what it would ask about goes on to Codex's own approvals when someone is there, and is denied when nobody is there. Reading or sending a secret file is denied either way. | No | Codex CLI 0.174.0, Windows and Linux (WSL) |
+
+Each agent's own limits are under its install steps above. The rules are the same everywhere.
 
 ## Bring back files
 
@@ -120,11 +176,13 @@ The setting's description in `/plugin` lists every limit.
 - **Reads the command the way the shell does.** Bash is parsed into a syntax tree (tree-sitter), so quoting, escapes, variables and `bash -c '…'` don't hide the real command. PowerShell is read by PowerShell's own parser on Windows.
 - **Knows where the target is.** Deleting a build folder inside your project is ordinary; the same command aimed at your home directory, a system path or a disk device is not.
 - **Unattended means stricter.** When nobody can answer a prompt (`bypassPermissions`, `dontAsk`), an `ask` becomes a `deny`.
-- **Fails closed.** If the guard itself cannot run, the command is blocked, not waved through. The checks on the `Read`, `Grep`, `Write`, `Edit` and `MultiEdit` tools are the one exception: a broken guard does not stop a session from opening or changing files.
+- **Fails closed.** If the guard itself cannot run, the command is blocked, not waved through. The checks on the `Read`, `Grep`, `Write`, `Edit` and `MultiEdit` tools are the one exception: a broken guard does not stop a session from opening or changing files. In GitHub Copilot CLI, a hook that runs past Copilot's time limit is let through, so the guard refuses on its own after 10 seconds.
 
 Covered today: `rm`, `find -delete`, `dd`, `truncate`, `chmod -R`, `sed -i`, redirects, `tee`, `install`, `tar -C`, `unzip -d` and `rsync` onto paths outside the project, `rsync --delete` there, `Rename-Item` and .NET file calls (`[IO.File]::Delete`) in PowerShell, `git` (force push, `reset --hard`, `clean`, branch delete, history rewrite, `checkout -- .` and `restore .`, `stash drop`, `rm -r .`), `rm -r` of a `.git` folder or `.claude/worktrees`, database clients (`DROP`, `TRUNCATE`, `DELETE` without `WHERE`, given on the command line or on stdin as in `psql <<< '…'`), tools that reset a database (`prisma migrate reset`, `artisan migrate:fresh`, `supabase db reset`, `alembic downgrade base` and the like, and `prisma migrate diff` given a `--shadow-database-url`, whose database it resets), `terraform destroy` and `apply -auto-approve`, `kubectl delete`, `helm uninstall`, `aws s3 rm/rb` and other cloud deletes, `gh repo delete` and `gh api` DELETE, what turns this guard off for later sessions (`claude plugin disable`, `uninstall` and `marketplace remove`, and a command that writes, moves or removes a Claude Code settings file: `.claude/settings.json`, `.claude/settings.local.json` or the `.claude` folder itself; and the `Write`, `Edit` and `MultiEdit` tools changing such a settings file or anything in a `.claude/plugins` folder, by the path as written), `docker prune`, `compose down -v` and `docker rm -v`, `robocopy /MIR` and `lftp mirror --delete`, `adb` clearing an app's data or deleting on a phone and `fastboot` wiping one, macOS `diskutil` erasing or repartitioning a disk (`eraseDisk`, `eraseVolume`, `zeroDisk`, `apfs deleteVolume` and the like) and `newfs_…`, privilege escalation, code piped into an interpreter and a file downloaded and run on the same line (`curl -o i.sh … && bash i.sh`). A command handed to `bash -c` (also `-lc`, `-ec`), `sudo`, `env`, `timeout`, `nohup`, `setsid`, `flock`, `watch`, `script -c`, `tmux new`, `screen`, `wsl`, `unshare` and the like is judged as if typed directly, and so is what GNU `parallel` runs, once for each value written after `:::`. Code handed to `pwsh` or `powershell` on a Bash line is found the ways PowerShell takes it (`-Command` or any start of it, `/c`, an en dash, a first word that is no option for Windows PowerShell, `-EncodedCommand`, which also asks) and, on Windows, judged as a PowerShell line; elsewhere the guard has no PowerShell reader and only looks through that code. A command sent with `ssh` or `docker exec` is judged too, and so is a local file handed to it on stdin (`ssh host < x.sh`); what would be denied here asks, because the guard cannot see that machine. In `docker run` with a folder of this computer mounted (`-v`, `--mount`), a path under the mount is judged as that folder. A shell script run with `bash`, `sh` or `./`, or given to a shell on stdin (`bash < x.sh`), is read, and so is a PowerShell script (`.\x.ps1`, `& .\x.ps1`, `pwsh -File x.ps1`); the line asks when the script holds a command that would be denied, and a delete of a path known only when the script runs (`rm -rf "$TMP"`) does not count. A command named through a variable set earlier on the line (`S=/c/tools; $S/python.exe x.py`) is judged as the command it names, and a `for` loop over values written out on the line (`for f in a.txt b.txt; do rm -f "$f"; done`) is judged once for each value. A git alias that runs a shell command (`git config alias.x '!…'`, `git -c alias.x=…`) is judged by that command. From Claude Code 2.1.332, a shell command that a skill or a command such as `/security-review` runs while it loads (`` !`…` `` in its file) is judged too: a deny or an ask there keeps that command from running, the skill loads without its output, and Claude can run it afterwards as an ordinary call, which is judged again. The full list is the fixed rules in [`boxdawn_guard/command_rules_source.py`](boxdawn_guard/command_rules_source.py).
 
-**What it does not see.** The guard reads the command line that is about to run, not what happens behind it:
+### What it does not see
+
+The guard reads the command line that is about to run, not what happens behind it:
 
 - **What a program does once it runs.** `python wipe.py`, `npm test`, `make clean` and `./gradlew clean` get no decision, whatever the file contains.
 - **A command kept in another tool's settings or flags.** A git alias set earlier (`git x`), `make --eval` and `vim -c '!…'` get no decision.
