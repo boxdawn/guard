@@ -28,8 +28,8 @@ from typing import Callable, Optional
 
 from boxdawn_guard import secret_files
 from boxdawn_guard.command_guard import (
-    CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _Judge, _OutOfTime, _cmd_code, _code_or_file,
-    _powershell_option, _strength, _strength_most, _stronger_of,
+    CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _STDIN_FILES, _Judge, _OutOfTime, _cmd_code,
+    _code_or_file, _powershell_option, _strength, _strength_most, _stronger_of,
 )
 
 Parse = Callable[[str], dict]
@@ -241,9 +241,16 @@ _FILE_PARAMS = (("path", 1), ("literalpath", 1), ("pspath", 2), ("lp", 2), ("fil
                 ("attachments", 2), ("source", 2))
 
 
-def _names_files(param: str) -> bool:
-    """`-Path`, `-LiteralPath` … or a start of one PowerShell takes for it (`-L`, `-Pa`)."""
+# Their only parameter that starts with `i` is InFile, so `-i:.env` is it (Windows PowerShell 5.1)
+_SENDS_IN_FILE = frozenset({"invoke-webrequest", "invoke-restmethod", "iwr", "irm"})
+
+
+def _names_files(param: str, cmd: str = "") -> bool:
+    """`-Path`, `-LiteralPath` … or a start of one PowerShell takes for it (`-L`, `-Pa`);
+    for `Invoke-WebRequest` / `Invoke-RestMethod`, any start of `-InFile`."""
     p = param.lower()
+    if p and cmd.lower() in _SENDS_IN_FILE and "infile".startswith(p):
+        return True
     return any(len(p) >= least and n.startswith(p) for n, least in _FILE_PARAMS)
 
 
@@ -278,7 +285,7 @@ def _colon_code(args: list[Value], exe: str) -> Optional[list[Value]]:
 
 
 def _stuck_files(c: dict) -> bool:
-    return any("p" in e and "a" in e and _names_files(e["p"]) for e in c["elems"])
+    return any("p" in e and "a" in e and _names_files(e["p"], _canonical(c.get("name")) or "") for e in c["elems"])
 
 
 def _spells_out(tree: dict) -> bool:
@@ -537,7 +544,7 @@ class _PowerShell:
         name the files it is given, `_names_files`); a program is handed it whole."""
         out: list[Value] = []
         for e in c["elems"]:
-            split = cmdlet and "p" in e and "a" in e and _names_files(e["p"])
+            split = cmdlet and "p" in e and "a" in e and _names_files(e["p"], _canonical(c.get("name")) or "")
             if split and "as" in e:  # `-Path:.env,README.md`
                 out += ["-" + e["p"], *(_native_path(self._value(v, c["start"])) for v in e["as"])]
             elif split:
@@ -838,11 +845,14 @@ class _PowerShell:
                 j.flag("ask", "code.encoded", f"`{exe}` runs code written in Base64")
                 self._run_or_ask(decoded, depth)
                 return
-            if flag in ("file", "f"):
-                # `-File -`: the code comes on stdin. The bash grammar drops a lone `-` before a
-                # here-document (`pwsh -File - <<'EOF'` reads as `pwsh -File`), and `-File` with
-                # no file runs nothing, so that is read the same way.
-                if fed and args[i + 1:] in ([], ["-"]):
+            if flag in ("file", "f") or _powershell_option(a) == "file":
+                # `-File -`: the code comes on stdin, also with script arguments after it
+                # (`-File - -ExecutionPolicy Bypass`) and with any start of the name (`-fi -`).
+                # The bash grammar drops a lone `-` before a here-document (`pwsh -File - <<'EOF'`
+                # reads as `pwsh -File`), and `-File` with no file runs nothing, so that is read
+                # the same way. `/dev/stdin` names stdin too.
+                rest = args[i + 1:]
+                if fed and (not rest or rest[0] == "-" or rest[0] in _STDIN_FILES):
                     self._run_or_ask(text, depth)
                 return
         if fed:

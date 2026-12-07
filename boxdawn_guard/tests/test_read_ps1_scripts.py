@@ -119,6 +119,8 @@ def test_from_bash_a_ps1_is_read_twice_after_a_delete_the_script_judge_drops(pro
 @pytest.mark.parametrize("command", [
     "pwsh -c - < scripts/wipe.ps1", "powershell -Command - < scripts/wipe.ps1",
     "pwsh -File - < scripts/wipe.ps1", "powershell < scripts/wipe.ps1", "pwsh -NoProfile < scripts/wipe.ps1",
+    "pwsh -File - -ExecutionPolicy Bypass < scripts/wipe.ps1", "pwsh -fi - < scripts/wipe.ps1",
+    "pwsh -File /dev/stdin < scripts/wipe.ps1", "pwsh -File /dev/fd/0 < scripts/wipe.ps1",
 ])
 def test_from_bash_a_ps1_on_the_stdin_of_powershell_is_read(project, command):
     # PowerShell runs the code on its stdin with `-c -`, `-File -`, or no code and no file
