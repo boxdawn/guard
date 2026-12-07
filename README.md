@@ -47,8 +47,29 @@ When the guard fails, Copilot refuses the command. When a hook runs past Copilot
 
 Grok Build (formerly Cursor) loads the plugins installed in Claude Code. With the guard installed in Claude Code as above, both Grok Build apps run it:
 
-- **Desktop app** (since 0.4.30): each shell command gets deny, ask or no decision by the same rules, and a read of a secret file by name is denied, because the app's file-read hook cannot ask. On Windows the app does not say which shell runs a command, so the command is judged under both the PowerShell and the Bash rules: a deny from either denies, and it asks only when both ask. When the guard asks, the app shows its own approval card, which may not carry the guard's reason. No snapshots and no deny and ask record in the app. On Windows the app does not load a Claude Code plugin installed for one project only (`--scope project`). Tested with the app (Cursor 3.28.7) on Windows, four commands; not run on macOS or Linux.
+- **Desktop app** (since 0.4.30): each shell command gets deny, ask or no decision by the same rules, and a read of a secret file by name is denied, because the app's file-read hook cannot ask. On Windows the app does not say which shell runs a command, so the command is judged under both the PowerShell and the Bash rules: a deny from either denies, and it asks when both ask or, since 0.4.31, when one of them asks about a secret file or about a line it could read whole (for the Bash rules, about more than a value known only at run time). When the guard asks, the app shows its own approval card, which may not carry the guard's reason. No snapshots and no deny and ask record in the app. On Windows the app does not load a Claude Code plugin installed for one project only (`--scope project`). Tested with 0.4.30 in the app (Cursor 3.28.7) on Windows, four commands; the 0.4.31 change was run only in the guard's tests; not run on macOS or Linux.
 - **Terminal** (since 0.4.27): its shell, file-read and search calls are judged as Claude Code's Bash, Read and Grep. Tested with grok 2.0.9 and 2.0.13 on Linux (WSL) with a stand-in model: `dd` to `/dev/null` and `git reset --hard` were refused under always-approve, and a read of `.env` was refused. On Windows its shell calls get no decision, because the input does not say which shell runs them.
+
+### OpenAI Codex CLI
+
+Since 0.4.31.
+
+```
+codex plugin marketplace add boxdawn/guard
+codex plugin add boxdawn-guard@boxdawn
+```
+
+Then start `codex` and trust the guard's hook when Codex asks you to review hooks. Codex runs a plugin's hooks only once they are trusted, and by its source asks again whenever the plugin's files change, so after every update of the guard. Until then the guard does not run, and `codex exec` does not say so.
+
+The same rules judge each shell command Codex runs, before it runs, with messages in English, or in Korean on a Korean system. Codex takes no ask, so the answer is a deny with the reason, or no decision. One more: a recursive `grep` that would read secret files goes on with them left out, which Codex takes only as an allow carrying the changed command; by its source, its own approvals still apply.
+
+On Windows Codex runs commands in PowerShell but names them Bash for hooks, and the model can ask for another shell, so each command is judged under both the PowerShell and the Bash rules, and again with cmd's `^` and `%VAR%` undone. A deny from any of them denies. An ask counts as in Grok Build's desktop app: when both ask, or when one of them asks about a secret file or about a line it could read whole. By Codex's source, if its shell on Windows is not PowerShell, the hook itself fails there and Codex refuses every command (not run). On macOS and Linux the build has no PowerShell reader: a command that looks like PowerShell (a cmdlet name, or one of a few usual aliases with a PowerShell parameter) is judged by the Bash rules only, and denied when nobody is there.
+
+With nobody there to approve (approval policy `never`, `--dangerously-bypass-approvals-and-sandbox` included), an ask that counts is a deny. With any other approval policy the guard takes someone to be there: an ask is no decision, and the command goes on as if the guard were not installed, so whether Codex asks, sandboxes it or just runs it is up to Codex's own settings. The exception is a read or send of a secret file by a name the rules recognise, which is denied with anyone there or not (on macOS and Linux, one written as PowerShell only when nobody is there): what a command shows the model cannot be taken back.
+
+What Codex types into a session it started (`write_stdin`) reaches no hook. So when nobody is there, a command that leaves a shell, an interpreter, a database console or a remote shell open with nothing given to run (`bash`, `powershell`, `cmd`, `python`, `psql`, `ssh host`, `docker exec -it … sh`) is denied. The programs looked for are a list, and one not on it is not caught. With someone there such a command goes on, and what is typed into it afterwards is not seen. Codex does not tell a hook whether its sandbox is on, so a session with approvals on and the sandbox off counts as someone there.
+
+File edits (`apply_patch`) and Codex's other tools get no decision. When the guard fails or runs past its 15 seconds, Codex refuses the command. This edition has no settings, takes no snapshots and keeps no record. Tested with Codex CLI 0.174.0 on Windows and on Linux (WSL), installed from this marketplace with the commands above (the hook trusted with Codex's test flag rather than on its review screen), with a stand-in model: `echo` ran, `rm -rf` and `dd` outside the project and `cat .env` were denied with approvals on, a bare `bash` was denied under `never`, and on Linux `grep -rn` left `.env` out. Not run on macOS.
 
 ### For a team or company
 
