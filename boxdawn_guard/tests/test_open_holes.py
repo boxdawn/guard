@@ -184,11 +184,11 @@ def test_a_windows_project_folds_letter_case_on_any_system():
 
 # ── cmd ────────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize("command", [
-    "cmd //c 'rd /s /q C:\\Users'", "cmd /c rd /s /q C:\\Users", "cmd.exe /C del /q x",
+    "cmd //c 'rd /s /q build'", "cmd /c rd /s /q C:\\Users", "cmd.exe /C del /q x",
     "cmd /q /c rd /s /q C:\\Users", "cmd /crd /s /q C:\\Users", "cmd /s/c rd /s /q C:\\Users",
     "cmd /d/q/c rd /s /q C:\\Users", "cmd //c mklink //J a b",
     "cmd //c 'for /f %a in (x) do del %a'", "cmd //c 'echo %PATH%'", "cmd //c build.bat", "cmd //c call x.cmd",
-    "start cmd //c 'rd /s /q C:\\Users'", "cmd //c start notepad",
+    "start cmd //c 'rd /s /q build'", "cmd //c start notepad",
 ])
 def test_cmd_code_that_changes_or_cannot_be_read_asks(command):
     assert decision(command) == "ask"
@@ -218,20 +218,23 @@ def test_cmd_code_known_only_at_run_time_asks():
 
 
 @pytest.mark.parametrize("command", [
-    "echo 'rd /s /q C:\\Users' | cmd", "cmd <<EOF\nrd /s /q C:\\Users\nEOF", "cmd < wipe.bat",
+    "echo 'rd /s /q C:\\Users' | cmd", "cmd <<EOF\nrd /s /q build\nEOF", "cmd < wipe.bat",
 ])
 def test_cmd_reading_its_code_from_stdin_asks(command):
     assert decision(command) == "ask"
 
 
-@pytest.mark.parametrize("command", ["'rd /s /q C:\\x' | cmd", "cmd /s/c rd /s /q C:\\x", "cmd /Crd /s /q C:\\x"])
-def test_powershell_cmd_forms_ask(command):
-    v = evaluate_powershell(command, cwd="C:\\Users\\u\\proj", home="C:\\Users\\u", rules=default_command_rules())
+@pytest.mark.parametrize("folder, expected", [("build", "ask"), ("C:\\x", "deny")])
+@pytest.mark.parametrize("form", ["'rd /s /q {}' | cmd", "cmd /s/c rd /s /q {}", "cmd /Crd /s /q {}"])
+def test_powershell_cmd_forms(form, folder, expected):
+    # Each form's code is read: a folder outside the project is refused as `rm -r` there is.
+    v = evaluate_powershell(form.format(folder), cwd="C:\\Users\\u\\proj", home="C:\\Users\\u",
+                            rules=default_command_rules())
     if v is None:
         pytest.skip("no PowerShell parser on this machine")
     if any(f.rule == "guard.crashed" for f in v.findings):
         pytest.skip("BDX_PSPARSE (bdxpsparse.exe) not built")
-    assert v.decision == "ask"
+    assert v.decision == expected
 
 
 # ── heredocs and pipes ─────────────────────────────────────────────────────
@@ -365,14 +368,36 @@ def test_dev_null_on_a_database_client_is_not_a_file_of_statements():
 
 
 @pytest.mark.parametrize("command", [
+    "cmd //c 'rd /s /q D:data'", "cmd //c 'rd /s /q build'", "cmd //c 'rd /s /q -\\..'",
+    "cmd //c 'rd /s /q build\\..'", "cmd //c 'rd C:\\Users'", "cmd //c 'rd /s /q C:build'",
+    "cmd <<EOF\ncd ..\nrd /s /q C:..\nEOF",
+])
+def test_cmd_own_changes_ask_on_windows_with_any_path(command):
+    # cmd's paths are not read as bash's (a third review found `C:..`, `-\\..` and others read wrong):
+    # every change asks, whatever its path
+    assert evaluate(command, **WIN).decision == "ask"
+
+
+@pytest.mark.parametrize("command", [
     "cmd //c 'rd /s /q C:\\Users'", "cmd //c 'rd/s/q C:\\Users'", "cmd //c 'rd,/s,/q,C:\\Users'",
     "cmd //c 'del/f/s/q C:\\Users\\u\\Documents'", "cmd //c 'rd /s /q \"C:\\Program Files\\x\"'",
     "cmd //c 'rd /s /q ..\\..'", "cmd <<EOF\necho hi\nrd /s /q C:\\Users\nEOF",
-    "cmd <<EOF\nmklink /J a b\nrd /s /q C:\\Users\nEOF", "cmd //c 'rd /s /q C:..'", "cmd //c 'rd /s /q D:data'",
-    "cmd //c 'rd /s /q C\":\\Windows\"'", "cmd //c 'rd /s /q build'",
+    "cmd <<EOF\nmklink /J a b\nrd /s /q C:\\Users\nEOF", "cmd //c 'rd /s /q C\":\\Windows\"'",
+    "cmd //c 'rd /s /q build\\..\\..'", "cmd //c 'rd /s /q %USERPROFILE%'", "cmd //c 'del /s /q %USERPROFILE%\\*'",
+    "cmd //c 'rd /s /q %HOMEDRIVE%%HOMEPATH%'", "cmd <<EOF\ncd \\Users\nrd /s /q C:\\Users\\u\nEOF",
+    "cmd //c 'rd /s /q C:..'", "cmd //c 'rd /s /q c:..\\..'",
 ])
-def test_cmd_own_changes_ask_on_windows_with_any_path(command):
-    # cmd's paths are not read as bash's (a third review found `C:..`, `-\\..` and others read wrong)
+def test_cmd_removing_a_folder_plainly_outside_is_refused_on_windows(command):
+    # On top of that ask, what `rd /s` and `del` remove is judged as `rm -r` and `rm` are (12-08):
+    # a deny where the folder is plainly outside the project, as `Remove-Item` gets in PowerShell.
+    v = evaluate(command, **WIN)
+    assert v.decision == "deny" and "code.inline_risky" in {f.rule for f in v.findings}
+
+
+@pytest.mark.parametrize("command", [
+    "cmd //c 'rd /s /q %TEMP%\\x'", "cmd //c 'rd /s /q %CD%\\..'", "cmd //c 'echo %USERPROFILE%'",
+])
+def test_cmd_other_percent_names_stay_unread(command):
     assert evaluate(command, **WIN).decision == "ask"
 
 

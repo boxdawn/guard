@@ -986,13 +986,22 @@ class _Judge:
                    and (r.child_by_field_name("descriptor") is None or r.child_by_field_name("descriptor").text == b"0")]
         return bool(sources) and all(s == "/dev/null" for s in sources)  # `< /dev/stderr` may be a file
 
-    def _cmd_line(self, code: str, depth: int) -> None:
+    def _cmd_line(self, code: str, depth: int, scanned: bool = False) -> None:
         """Code cmd runs. A plain `program args` is judged as that program; a cmd command that
-        changes files or the system asks; anything with cmd's own operators asks unread."""
+        changes files or the system asks; anything with cmd's own operators asks unread.
+        `scanned`: the caller has looked the code through already (`_scan_code`), so that ask is
+        not given twice."""
         for text in secret_files.literals_in_code(code):
             if self._is_secret(text):
-                self.flag("ask", "secret.read", f"`cmd` code names the secret file `{text}`", self._where(text))
+                if not scanned:  # else the caller's look-through said it
+                    self.flag("ask", "secret.read", f"`cmd` code names the secret file `{text}`", self._where(text))
                 return
+        expanded = self._cmd_home(code)
+        if expanded != code:
+            if not scanned:  # as before: a line with `%` is not read word by word
+                self._scan_code("cmd", code)
+            scanned = True
+            code = expanded  # and also read with the home folder put in
         lines = [line.strip() for line in code.splitlines() if line.strip()]
         if not lines:
             return
@@ -1002,7 +1011,8 @@ class _Judge:
                      for w in re.findall(r'"[^"]*"|[^\s"]+', line)]
             first = (self._program(words[0].lstrip("@")) or "").lower() if words else ""
             if _CMD_META.search(line) or first in ("call", "for", "if", "goto") or first.endswith((".bat", ".cmd")):
-                self._scan_code("cmd", code)  # operators, loops, a batch file: not read here
+                if not scanned:  # operators, loops, a batch file: not read here
+                    self._scan_code("cmd", code)
                 return
             if re.match(r"(?i)@?(?:cd|chdir|pushd|popd)(?![A-Za-z0-9_])|@?[A-Za-z]:\s*$", line):
                 moved = True  # `cd ..`, `cd..`, `cd\`, `pushd x`, `D:`: the folder changes (or `cd` shows it)
@@ -1020,12 +1030,14 @@ class _Judge:
                         words.append(w.replace('"', ""))
             if first in _CMD_CHANGES:
                 self.flag("ask", "code.inline_risky", "`cmd` code deletes files, runs other programs or rewrites data")
+                self._cmd_delete(first, words[1:], depth, moved)
                 continue  # the lines after it are read too
             if first == "start":
                 rest = [w for w in words[1:] if not w.startswith("/")]
                 target = next((w for w in rest if w), None)  # `start "" x`: the first quoted word is a title
                 if target is None or not (re.match(r"^[a-z][a-z0-9+.-]*://", target, re.I) or _DOCUMENT.search(target)):
-                    self._scan_code("cmd", code)
+                    if not scanned:
+                        self._scan_code("cmd", code)
                     return
                 continue
             if first in _CMD_QUIET:
@@ -1102,6 +1114,36 @@ class _Judge:
             self.reasons.append(reason)
             self.findings.append(finding)
             self.places.append(place)
+
+    def _cmd_home(self, code: str) -> str:
+        """cmd code with `%USERPROFILE%`, `%HOMEDRIVE%` and `%HOMEPATH%` given this home folder's
+        value (Windows only); any other `%…%` is left, and keeps the line unread."""
+        m = re.fullmatch(r"/([a-z])(/.*)?", self.home) if self._windows else None
+        if m is None or "%" not in code:
+            return code
+        drive, rest = m.group(1).upper() + ":", (m.group(2) or "/").replace("/", "\\")
+        values = {"userprofile": drive + rest, "homedrive": drive, "homepath": rest}
+        return re.sub(r"%([A-Za-z]+)%", lambda v: values.get(v.group(1).lower(), v.group(0)), code)
+
+    def _cmd_delete(self, first: str, args: list[str], depth: int, moved: bool) -> None:
+        """What cmd's `rd /s` and `del` remove, judged as `rm -r` and `rm` would be: a folder
+        outside the project is refused as `rm` is. (`rd` without `/s` takes only an empty folder.)
+        Only adds to the ask the line already has. After a `cd` in the same code, only a path
+        from a drive's top (`C:\\x`) is judged: a relative one points where this does not follow."""
+        switches = {a.lower() for a in args if a.startswith("/")}
+        paths = [a for a in args if a and not a.startswith("/")
+                 and (not moved or re.match(r"^[A-Za-z]:[\\/]", a))]
+        # `C:..` is a path from that drive's current folder: the project's, on the project's drive
+        # (and unknown on another, left to the ask)
+        here = re.fullmatch(r"/([a-z])(?:/.*)?", self.cwd) if self._windows and not moved else None
+        paths = [p[2:] or "." if here and re.match(r"^[A-Za-z]:(?![\\/])", p) and p[0].lower() == here.group(1)
+                 else p for p in paths]
+        if not paths or (first in ("rd", "rmdir") and "/s" not in switches):
+            return
+        if first not in ("rd", "rmdir", "del", "erase"):
+            return
+        recursive = first in ("rd", "rmdir") or "/s" in switches
+        self._judge("rm", (["-r"] if recursive else []) + ["-f", "--", *paths], depth + 1)
 
     def _scan_code(self, name: str, code: str) -> None:
         for text in secret_files.literals_in_code(code):

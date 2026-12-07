@@ -735,7 +735,8 @@ class _PowerShell:
                 if code is None:
                     j.flag("ask", "code.runtime", "`cmd` runs code known only at run time")
                 else:
-                    j._scan_code("cmd", code)
+                    j._scan_code("cmd", code)  # asks, as before
+                    j._cmd_line(code, depth, scanned=True)  # and is read as the Bash rules read it (`cmd //c …`)
             elif fed:  # `'rd /s /q C:\Users' | cmd`: cmd reads its code from the pipe
                 if c.get("pipe_from_text") is False:
                     j.flag("ask", "pipe.into_interpreter", "output of another command is run as `cmd` code")
@@ -743,6 +744,7 @@ class _PowerShell:
                     j.flag("ask", "code.stdin_runtime", "text known only at run time is fed into `cmd` as code")
                 else:
                     j._scan_code("cmd", text)
+                    j._cmd_line(text, depth, scanned=True)
             return
         if fed and name in j.rules.interpreters and not _code_or_file(name, args, j.rules):
             if c.get("pipe_from_text") is False:

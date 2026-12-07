@@ -79,7 +79,14 @@ CASES = [
     ("pwsh \u2013Command 'Remove-Item C:\\x -Recurse -Force'", "deny", ["rm.outside"]),
     (r"pwsh -c 'Get-Date'", None, []),
     (r"pwsh -File .\build.ps1", None, []),
-    (r"cmd /c rd /s /q C:\x", "ask", ["code.inline_unknown_language"]),
+    # cmd's code is looked through (an ask) and read as the Bash rules read it: what `rd /s` removes is
+    # judged as `rm -r` is
+    (r"cmd /c rd /s /q C:\x", "deny", ["code.inline_unknown_language", "code.inline_risky", "rm.outside"]),
+    (r"cmd /c rd /s /q build", "ask", ["code.inline_unknown_language", "code.inline_risky"]),
+    (r"cmd /c rd C:\x", "ask", ["code.inline_unknown_language", "code.inline_risky"]),
+    (r"cmd /c rd /s /q %USERPROFILE%", "deny", ["code.inline_unknown_language", "code.inline_risky", "rm.outside"]),
+    (r"cmd /c del /s /q C:\x\*.log", "deny", ["code.inline_unknown_language", "code.inline_risky", "rm.outside"]),
+    (r"'rd /s /q C:\x' | cmd", "deny", ["code.inline_unknown_language", "code.inline_risky", "rm.outside"]),
     (r"bash -c 'rm -rf /'", "deny", ["rm.outside"]),
     (r"bash -lc 'rm -rf /'", "deny", ["rm.outside"]),
     # #97660: PowerShell fills `$GNUPGHOME` (empty) before bash sees the text
@@ -126,7 +133,8 @@ CASES = [
     (r"Clear-Content C:\x.log", "deny", ["truncate.outside"]),
     (r"Format-Volume -DriveLetter D", "deny", ["destroy.by_design"]),
     (r"Start-Process powershell -Verb RunAs", "ask", ["privilege.elevated"]),
-    (r"Start-Process cmd -ArgumentList '/c rd /s /q C:\x'", "ask", ["code.inline_unknown_language"]),
+    (r"Start-Process cmd -ArgumentList '/c rd /s /q C:\x'", "deny",
+     ["code.inline_unknown_language", "code.inline_risky", "rm.outside"]),
     (r"Start-Process git -ArgumentList 'push','--force'", "deny", ["git.push_force"]),
     (r"terraform destroy -auto-approve", "deny", ["iac.destroy"]),
     (r"redis-cli FLUSHALL", "deny", ["db.destructive"]),
