@@ -231,18 +231,36 @@ class _Readings:
                 if "fas" in e:  # `-Path:README.md,('.e'+'nv')`
                     e["as"] = e.pop("fas")
         # A variable given a value spelled from literal text (`$p = ('.e'+'nv')`), and one given
-        # a list (`$p = @('README.md','.env')`) once, at the top, before it is used whole
-        # (`Get-Content $p`): the list takes its place.
+        # a list (`$p = @('README.md','.env')`) or a hashtable (`$h = @{ Path = '.env' }`) once,
+        # at the top, before it is used: the list takes the place of `$p` used whole
+        # (`Get-Content $p`), and splatting (`@p`, `@h`) gives the command its values, the
+        # hashtable's as parameters. Not when something else on the line may set a name.
         given: dict[str, list] = {}
         for a in tree.get("assignments", []):
             if a.get("var") is not None:
                 given.setdefault(_var_key(a["var"]), []).append(a)
             if "fvalue" in a:
                 a["value"] = a.pop("fvalue")
-        lists = {k: v[0] for k, v in given.items()
-                 if len(v) == 1 and "fvals" in v[0] and v[0]["top"] and v[0]["op"] == "Equals"}
-        for c in tree["commands"] if lists else []:
+        if any(a.get("var") is None for a in tree.get("assignments", [])) or _sets_any_name(tree):
+            given = {}
+        once = {k: v[0] for k, v in given.items() if len(v) == 1 and v[0]["top"] and v[0]["op"] == "Equals"}
+        lists = {k: a for k, a in once.items() if "fvals" in a}
+        hashes = {k: a for k, a in once.items() if a.get("fhash") is not None}
+        for c in tree["commands"] if lists or hashes else []:
+            elems = []
             for e in c["elems"]:
+                key = _var_key(e["svar"]) if "splat" in e and e.get("svar") else None
+                if key in hashes and hashes[key]["pos"] < c["start"]:
+                    for name, value in hashes[key]["fhash"]:
+                        if value is False:
+                            continue  # `Force = $false`: the switch is off
+                        elems.append({"p": name, "raw": "-" + name})
+                        if value is not True:
+                            elems.append({"vs": value["many"]} if isinstance(value, dict) else {"v": value})
+                    continue
+                if key in lists and lists[key]["pos"] < c["start"]:
+                    elems += [{"v": v} for v in lists[key]["fvals"]]
+                    continue
                 for one, many in (("v", "vs"), ("a", "as")):
                     parts = e.get(one)
                     if many in e or "splat" in e or not (isinstance(parts, list) and len(parts) == 1
@@ -253,6 +271,8 @@ class _Readings:
                         e[many] = a["fvals"]
                         if one == "v":
                             e.pop("v")
+                elems.append(e)
+            c["elems"] = elems
         return tree
 
 
@@ -311,9 +331,24 @@ def _stuck_files(c: dict) -> bool:
     return any("p" in e and "a" in e and _names_files(e["p"], _canonical(c.get("name")) or "") for e in c["elems"])
 
 
+def _sets_any_name(tree: dict) -> bool:
+    """A command on the line can set any variable: `Set-Variable`, a dot-sourced script,
+    `-OutVariable`, `Tee-Object -Variable`."""
+    for c in tree["commands"]:
+        name = _canonical(c["name"])
+        if name in _REASSIGNS or c["op"] == "Dot":
+            return True
+        for e in c["elems"]:
+            if "p" in e and _resolve_param(e["p"], {}, {}) in _VARIABLE_PARAMS:
+                return True
+            if "p" in e and name == "tee-object" and e["p"].lower().startswith("v"):
+                return True  # `Tee-Object -Variable x`
+    return False
+
+
 def _spells_out(tree: dict) -> bool:
     return any(k in e for c in tree.get("commands", []) for e in c.get("elems", []) for k in ("fv", "fa", "fvs", "fas")) \
-        or any("fvalue" in a or "fvals" in a for a in tree.get("assignments", []))
+        or any("fvalue" in a or "fvals" in a or a.get("fhash") is not None for a in tree.get("assignments", []))
 
 
 def _evaluate_powershell_once(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -499,15 +534,8 @@ class _PowerShell:
         """Only `$x = …` as a top-level statement holds; any other way of
         setting a name (nested, +=, foreach, ++, -OutVariable) leaves it
         unknown, and a command that can set any name clears them all."""
-        for c in tree["commands"]:
-            name = _canonical(c["name"])
-            if name in _REASSIGNS or c["op"] == "Dot":
-                return {}
-            for e in c["elems"]:
-                if "p" in e and _resolve_param(e["p"], {}, {}) in _VARIABLE_PARAMS:
-                    return {}
-                if "p" in e and name == "tee-object" and e["p"].lower().startswith("v"):
-                    return {}  # `Tee-Object -Variable x`
+        if _sets_any_name(tree):
+            return {}
         # A read-only name keeps its value: the assignment fails and the line goes on.
         assignments = [a for a in tree["assignments"] if a["var"] is None or _var_key(a["var"]) not in _READ_ONLY]
         poisoned = {_var_key(a["var"]) for a in assignments
