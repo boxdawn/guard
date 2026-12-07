@@ -1,16 +1,15 @@
 <div align="center">
   <img src="https://avatars.githubusercontent.com/u/317308737?s=160&v=4" width="80" alt="Boxdawn" />
   <h1>Boxdawn guard</h1>
-  <p><strong>Checks the Bash and PowerShell commands Claude Code and GitHub Copilot CLI run, before they run: denies or asks with the reason, or leaves no decision.</strong></p>
+  <p><strong>Checks the Bash and PowerShell commands Claude Code, GitHub Copilot CLI, Grok Build and OpenAI Codex CLI run, before they run: denies or asks with the reason, or leaves no decision.</strong></p>
   <p>
     <a href="https://github.com/boxdawn/guard/releases/latest"><img src="https://img.shields.io/github/v/release/boxdawn/guard?label=release" alt="Latest release" /></a>
     <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-FSL--1.1--ALv2-blue" alt="License: FSL-1.1-ALv2" /></a>
     <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, Linux" />
   </p>
   <p>
-    <a href="https://boxdawn.com">Website</a> ·
     <a href="#install">Install</a> ·
-    <a href="https://boxdawn.com/privacy">Privacy</a> ·
+    <a href="PRIVACY.md">Privacy</a> ·
     <a href="https://github.com/boxdawn/guard/issues">Report a bug</a>
   </p>
 </div>
@@ -176,10 +175,10 @@ Every release runs real Claude Code sessions against the installed plugin on all
 
 ## Privacy
 
-What the guard sends, keeps and deletes: [boxdawn.com/privacy](https://boxdawn.com/privacy).
+What the guard sends, keeps and deletes: [PRIVACY.md](PRIVACY.md).
 
 ## License
 
 [FSL-1.1-ALv2](LICENSE.md). Source-available; each version becomes Apache 2.0 two years after its release.
 
-Built by [Boxdawn](https://boxdawn.com).
+Built by [Boxdawn](https://github.com/boxdawn).

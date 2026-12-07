@@ -1,0 +1,44 @@
+# Privacy
+
+What Boxdawn guard sends, keeps and deletes, as of version 0.4.31. This covers the guard only. Questions: contact@boxdawn.com or [an issue](https://github.com/boxdawn/guard/issues).
+
+## In short
+
+- The guard judges each command on your machine. Without a Boxdawn API key, which is the default, it opens no connection to Boxdawn, and the commands, paths and files it checks do not leave your machine through it.
+- In Claude Code it keeps two things in the plugin's data folder on your machine: copies of your project's files, so you can bring them back, and a record of its denies and asks without the commands or their paths. Neither is sent anywhere.
+- With an API key on a paid plan, it fetches signed rules from Boxdawn at session start and sends Boxdawn a record of the denies and asks it gave on those rules, again without commands or paths.
+
+## Downloads from GitHub
+
+Installing and updating the guard are downloads your tool makes from Boxdawn's repositories on GitHub: [boxdawn/guard](https://github.com/boxdawn/guard), and [boxdawn/guard-copilot](https://github.com/boxdawn/guard-copilot) for GitHub Copilot CLI and OpenAI Codex CLI. The directory edition ([boxdawn/guard-plugin](https://github.com/boxdawn/guard-plugin)) instead downloads one file for your machine from a boxdawn/guard release at the first session start of each version, and uses it only if its SHA-256 matches the value written in the plugin. None of these requests carries a command, a path or a key; GitHub sees the IP address they come from.
+
+## Kept on your machine, in Claude Code
+
+**Snapshots** (`undo` in `/plugin`, on unless you turn it off). Before each Bash or PowerShell command, the guard saves a copy of the project's files in the plugin's data folder, ignored files such as `.env` included. Nothing is sent anywhere. At session start a project's copies older than 7 days are dropped, and its oldest ones while they take more than 2 GB, though the newest always stays; all copies of a project not used for 30 days are removed, with `undo` on or off. The copies are not hidden from the agent: it can read them, `.env` included. What is and is not saved: [Bring back files](README.md#bring-back-files).
+
+**Deny and ask record** (`judgment_log` in `/plugin`, on unless you turn it off). Each deny or ask one of the guard's rules gives on a Bash or PowerShell command is written as one line: when, which tool, the decision, the rule names and where each target sits (inside the project, outside it, …). The command, its paths and the reason text are not kept, and nothing in this record is sent anywhere. Each day's file is deleted at the first Bash or PowerShell call once the day is more than 30 days past (UTC). `/boxdawn-guard:log` ends with a summary you can paste into a public issue; it goes nowhere unless you paste it.
+
+**CI after a push** (`ci_notice` in `/plugin`, off unless you turn it on). After a `git push`, the guard reads the GitHub Actions runs of the pushed commit through the `gh` tool you have signed in. Those requests go to GitHub under your login; nothing goes to Boxdawn.
+
+What the guard keeps on your machine is in the plugin's data folder, `~/.claude/plugins/data/boxdawn-guard-boxdawn/` in Claude Code. Deleting that folder deletes it.
+
+## Other tools
+
+- **GitHub Copilot CLI, OpenAI Codex CLI and the Grok Build desktop app**: the guard takes no snapshots and keeps no deny and ask record. These editions have no setting for an API key, so they judge on the fixed rules and send nothing to Boxdawn.
+- **Grok Build terminal**: it runs the Claude Code plugin with every setting at its default and no API key, in its own data folder under `~/.grok/plugin-data/`. We have not checked there which of the copies and records above it makes.
+
+## With a Boxdawn API key
+
+A key is set in the plugin's settings (`/plugin configure boxdawn-guard@boxdawn`) and is meant for a paid plan.
+
+**Rules request.** At each session start the guard sends one request in the background to Boxdawn's service, which runs on Modal: the key in the `Authorization` header and an empty body, nothing else. Our server looks the key up by its hash, checks the project's plan, and records on the key's record the time it was last used. On a paid plan it returns a signed rules bundle, which the guard saves as `rules.json` in its data folder. The bundle carries a fingerprint derived from the key (an HMAC), not the key, and any rules your organization added on Boxdawn. A bundle is valid for 7 days; after that the guard goes back to its fixed rules. When our server refuses the key, the guard deletes `rules.json`.
+
+**Record sent to Boxdawn.** While the guard judges on a signed bundle, each deny or ask it gives on a Bash or PowerShell command is also written to `log/blocks-YYYYMMDD.jsonl` in its data folder: the time, the tool, the decision, whether an ask was turned into a deny, the rule ids, where each target sits, when the bundle expires and the guard's build. There is no field for the command, a path, a file name, a user or computer name, or the session. At session start, right after the rules are fetched, these lines are sent with the key and a random batch id, and deleted from your machine once our server confirms it has them; if it cannot be reached, they stay and go at the next session start. Our server keeps each line with the id of the key it came with and the time it arrived, in your project, and a daily job deletes lines older than the project's detail retention period. Members of the project can read these lines in Boxdawn's web app. To keep the record on your machine only, turn on `keep_blocks_local`; there, files older than 30 days are deleted.
+
+**What else our server sees.** Like any server, Boxdawn's service receives the IP address a request comes from; our code does not store it. If a lookup or a store fails, the server writes one line to its log naming the kind of error, without the key, a command or a path. Whether Modal's own request logs keep these requests, and for how long, we have not confirmed.
+
+**Deleting.** A revoked key is refused at the next session start, so both requests stop. Email contact@boxdawn.com from the address of the account the key belongs to, and we delete that key's record within seven days. Lines a deleted key sent stay with the project until its retention period deletes them.
+
+## Changes
+
+This file changes with the guard. Its history on GitHub is the record of what changed and when.
