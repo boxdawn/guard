@@ -33,7 +33,7 @@
         ]
       },
       {
-        "matcher": "run_command|run_workflow|read_file|write_file|edit_file",
+        "matcher": "run_command|run_workflow|edit_file",
         "hooks": [
           {
             "type": "command",

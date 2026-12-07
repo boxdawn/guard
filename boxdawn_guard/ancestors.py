@@ -111,7 +111,7 @@ def command_lines(limit: int = 10) -> list[list[str]]:
     """The command lines of the processes above this one, nearest first, as far as they read."""
     lines, pid = [], os.getppid()
     for _ in range(limit):
-        if pid <= 1:
+        if pid <= 0:
             break
         got = process(pid)
         if got is None:

@@ -5,17 +5,19 @@ then its hooks only from `hooks.json` at the plugin root (agy 1.5.25, `agy plugi
 So it runs the root `hooks.json`, which calls this, while Claude Code goes on with
 `hooks/hooks.json`. Without that manifest, `agy plugin install` and `agy plugin import claude`
 convert the Claude Code plugin, whose hooks name `${CLAUDE_PLUGIN_DATA}`: agy leaves it empty,
-the guard is not found and agy runs the command (measured 12-07).
+the guard is not found and agy runs the command (measured 12-07). So `hooks/hooks.json` also
+calls this for `run_command`, `run_workflow` and `edit_file`, names Claude Code has no tool by;
+not for `read_file` or `write_file`, which Grok Build's terminal has too.
 
 As measured with agy 1.5.25 on Linux and Windows, against a stand-in model:
 - The input names the tool in `toolCall.name` with its arguments in `toolCall.args`, and the
   agent's working folder in `cwd`. `run_command` gives the line in `CommandLine`; it runs in
   Windows PowerShell on Windows and in sh elsewhere. On Windows the line is judged under both
   sets of rules, as for Grok Build desktop (`cursor_hook`): one deny is a deny, and an ask
-  counts as `codex_hook.counted_asks` says. `read_file`, `write_file` and `edit_file` name
-  their file in `Path`. `run_workflow` runs Python (`Script`, or a file at `ScriptPath`) in agy's
-  own interpreter, which reaches files and programs without a shell: it is judged as the same
-  Python given to `python3 -c` would be.
+  counts as `codex_hook.counted_asks` says, or when PowerShell's reader did not read the line. `read_file`, `write_file` and `edit_file` name
+  their file in `Path`. `run_workflow` runs Python (`Script`, or a file at `ScriptPath`; each one
+  given is judged) in agy's own interpreter, which reaches files and programs without a shell:
+  it is judged as the same Python given to `python3 -c` would be.
 - The answer is `{"decision": ..., "reason": ...}` and nothing else: a key agy does not know
   makes the whole answer unreadable, and then agy runs the command (so no rewritten input, and
   a `grep` that reads secret files goes on as written, as in Grok Build desktop). No answer
@@ -47,9 +49,13 @@ _FILE_TOOLS = {"read_file": "Read", "write_file": "Write", "edit_file": "Edit"}
 # for a command that leaves the sandbox: one inside it would pass the guard's ask over too.
 _NO_ASKING = frozenset({"always-proceed", "proceed-in-sandbox"})
 _SKIP_FLAG = "dangerously-skip-permissions"
-_AGY = frozenset({"agy", "agy.exe", "antigravity", "antigravity.exe"})
+_AGY = frozenset({"agy", "agy.exe"})
 # Claude Code's mode in which nobody approves anything (`unattended_modes` of the rules).
 _UNATTENDED = "bypassPermissions"
+# PowerShell's rules ask with these when its reader did not read the line (it did not start, or
+# the line is too deep). agy runs the line in PowerShell, so that ask stands even where
+# `counted_asks` leaves it out for a line that may be another shell's.
+_READER_FAILED = frozenset({"guard.crashed", "parse.too_deep"})
 
 
 def _answer(decision: str, reason: str | None) -> dict:
@@ -68,23 +74,21 @@ def _said(out: dict | None) -> dict:
 
 def _flags(argv: list[str]) -> tuple[bool, list[str]]:
     """Whether a command line skips permissions, and the `--settings` values on it (Go flags:
-    `-x` or `--x`, `--x=v` or `--x v`)."""
-    skip, settings, i = False, [], 1
-    while i < len(argv):
-        word = argv[i]
-        if word == "--":
-            break
-        if word.startswith("-"):
-            name, eq, value = word.lstrip("-").partition("=")
-            if name == _SKIP_FLAG and (not eq or value.lower() not in ("false", "0", "f")):
-                skip = True
-            elif name == "settings":
-                if eq:
-                    settings.append(value)
-                elif i + 1 < len(argv):
-                    i += 1
-                    settings.append(argv[i])
-        i += 1
+    `-x` or `--x`, `--x=v` or `--x v`). The skip flag counts wherever it stands: which words
+    agy takes as another flag's value is not followed here, and a word read wrongly then asks
+    nobody, the safe side."""
+    skip, settings = False, []
+    for i, word in enumerate(argv[1:], 1):
+        if not word.startswith("-"):
+            continue
+        name, eq, value = word.lstrip("-").partition("=")
+        if name == _SKIP_FLAG and (not eq or value.lower() not in ("false", "0", "f")):
+            skip = True
+        elif name == "settings":
+            if eq:
+                settings.append(value)
+            elif i + 1 < len(argv):
+                settings.append(argv[i + 1])
     return skip, settings
 
 
@@ -152,18 +156,21 @@ def _asked(said: dict, judge_unattended, cwd: str) -> dict:
     return _deny((said.get("permissionDecisionReason") or "Boxdawn guard") + "; nobody is present to approve it")
 
 
-def _workflow_script(args: dict) -> str | None:
-    """The Python a `run_workflow` call runs: given, or read from its file (None when it cannot be)."""
-    if isinstance(args.get("Script"), str):
-        return args["Script"]
+def _workflow_scripts(args: dict, where: str) -> list[str] | None:
+    """The Python a `run_workflow` call may run: its `Script` and the file at its `ScriptPath`,
+    each one given (agy takes one; which, when both are, was not measured). A relative path is
+    taken from the workflow's folder. None when a file named cannot be read."""
+    scripts = []
+    if isinstance(args.get("Script"), str) and args["Script"].strip():
+        scripts.append(args["Script"])
     path = args.get("ScriptPath")
-    if not isinstance(path, str) or not os.path.isfile(path):
-        return None
-    try:
-        with open(path, encoding="utf-8-sig") as f:
-            return f.read()
-    except (OSError, UnicodeDecodeError):
-        return None
+    if isinstance(path, str) and path.strip():
+        try:
+            with open(os.path.join(where, os.path.expanduser(path)), encoding="utf-8-sig") as f:
+                scripts.append(f.read())
+        except (OSError, UnicodeDecodeError):
+            return None
+    return scripts
 
 
 def decide(payload: dict) -> dict | None:
@@ -203,22 +210,26 @@ def decide(payload: dict) -> dict | None:
         return None
     if name == "run_workflow":
         # Python, run by agy's own interpreter: judged as `python3 -c` with that script would be.
-        script = _workflow_script(args)
         where = args.get("Cwd") if isinstance(args.get("Cwd"), str) and args["Cwd"].strip() else cwd
-        if script is None:
+        scripts = _workflow_scripts(args, where)
+        if scripts is None:
             return _asked({"permissionDecisionReason": "Boxdawn guard: the workflow script "
                            f"`{args.get('ScriptPath')}` cannot be read"}, None, cwd)
-        line = "python3 -c " + shlex.quote(script)
+        if not scripts:
+            return _asked({"permissionDecisionReason": "Boxdawn guard: Antigravity sent no workflow "
+                           "script to judge"}, None, cwd)
 
-        def judge_here(mode: str = "default") -> dict:
-            return _said(command_hook.decide({"tool_name": "Bash", "tool_input": {"command": line},
-                                              "cwd": where, "permission_mode": mode}))
+        def judge_script(script: str, mode: str = "default") -> dict:
+            return _said(command_hook.decide({"tool_name": "Bash", "tool_input": {
+                "command": "python3 -c " + shlex.quote(script)}, "cwd": where, "permission_mode": mode}))
 
-        said = judge_here()
-        if said.get("permissionDecision") == "deny":
-            return _deny(said.get("permissionDecisionReason"))
-        if said.get("permissionDecision") == "ask":
-            return _asked(said, lambda: judge_here(_UNATTENDED), cwd)
+        said_all = [(script, judge_script(script)) for script in scripts]
+        for _, said in said_all:
+            if said.get("permissionDecision") == "deny":
+                return _deny(said.get("permissionDecisionReason"))
+        for script, said in said_all:
+            if said.get("permissionDecision") == "ask":
+                return _asked(said, lambda: judge_script(script, _UNATTENDED), cwd)
         return None
     command = args.get("CommandLine")
     if not isinstance(command, str):
@@ -230,7 +241,9 @@ def decide(payload: dict) -> dict | None:
         if said.get("permissionDecision") == "deny":
             return _deny(said.get("permissionDecisionReason"))
         by_shell.append((shell, said, command_hook.last_rules()))
-    asks = counted_asks(by_shell)
+    asks = counted_asks(by_shell) or [(command, shell, said, rules) for shell, said, rules in by_shell
+                                      if shell == "PowerShell" and said.get("permissionDecision") == "ask"
+                                      and rules & _READER_FAILED]
     if asks:
         _, shell, said, _ = asks[0]
         return _asked(said, lambda: judge(shell, {"command": command}, _UNATTENDED), cwd)

@@ -10,7 +10,7 @@ import pytest
 
 pytest.importorskip("tree_sitter_bash")
 
-from boxdawn_guard import agy_hook, ancestors
+from boxdawn_guard import agy_hook, ancestors, command_hook
 
 _PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "plugin")
 _CWD = "C:\\work\\proj" if os.name == "nt" else "/work/proj"
@@ -75,6 +75,36 @@ def test_an_ask_is_a_deny_with_nobody_there(nobody):
 
 def test_a_plain_command_gets_no_answer(nobody):
     assert agy_hook.decide(_command("echo hi > marker.txt")) is None
+
+
+def _windows_answers(monkeypatch, powershell_rules):
+    # On Windows the line is judged under both sets of rules; here PowerShell's asks and Bash's do not.
+    answers = {"PowerShell": ({"hookSpecificOutput": {"permissionDecision": "ask",
+                                                      "permissionDecisionReason": "Boxdawn guard: x"}},
+                              frozenset(powershell_rules)),
+               "Bash": (None, frozenset())}
+    last = []
+
+    def decide(payload):
+        out, rules = answers[payload["tool_name"]]
+        last[:] = [rules]
+        return out
+    monkeypatch.setattr(agy_hook, "_SHELLS", ("PowerShell", "Bash"))
+    monkeypatch.setattr(command_hook, "decide", decide)
+    monkeypatch.setattr(command_hook, "last_rules", lambda: last[0])
+
+
+@pytest.mark.parametrize("rule", ["guard.crashed", "parse.too_deep"])
+def test_a_line_powershell_could_not_read_asks(monkeypatch, someone, rule):
+    # agy runs the line in PowerShell: its reader not starting (or giving up) is not another
+    # shell's syntax, and the ask stands.
+    _windows_answers(monkeypatch, [rule])
+    assert agy_hook.decide(_command("Remove-Item -Recurse -Force ~"))["decision"] == "force_ask"
+
+
+def test_a_lone_powershell_syntax_ask_is_left_out_as_before(monkeypatch, someone):
+    _windows_answers(monkeypatch, ["parse.unreadable"])
+    assert agy_hook.decide(_command("ls -la | head")) is None
 
 
 def test_the_answer_has_only_the_keys_agy_reads(nobody):
@@ -153,6 +183,33 @@ def test_a_workflow_script_that_cannot_be_read(someone, nobody, tmp_path):
     assert "cannot be read" in out["reason"]
 
 
+def test_a_workflow_with_no_script_is_refused(nobody):
+    assert agy_hook.decide(_workflow())["decision"] == "deny"
+    assert agy_hook.decide(_workflow(" \n"))["decision"] == "deny"
+
+
+def test_a_workflow_given_both_is_judged_on_both(someone, tmp_path):
+    # Which one agy runs when both are given was not measured.
+    script = tmp_path / "wf.py"
+    script.write_text('import os\nos.system("rm -rf ~")\n', encoding="utf-8")
+    assert agy_hook.decide(_workflow("", str(script)))["decision"] == "force_ask"
+    assert agy_hook.decide(_workflow("print(1)", str(script)))["decision"] == "force_ask"
+    script.write_text('return await agent("a")\n', encoding="utf-8")
+    assert agy_hook.decide(_workflow('import os\nos.system("rm -rf ~")', str(script)))["decision"] == "force_ask"
+    assert agy_hook.decide(_workflow("print(1)", str(tmp_path / "missing.py")))["decision"] == "force_ask"
+
+
+def test_a_relative_workflow_file_is_found_from_its_folder(someone, tmp_path):
+    # The hook runs in the plugin folder: a relative path is the workflow's, not the hook's.
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "wf.py").write_text('import os\nos.system("rm -rf ~")\n', encoding="utf-8")
+    call = _workflow(path=os.path.join("tools", "wf.py"))
+    call["toolCall"]["args"]["Cwd"] = str(tmp_path)
+    assert agy_hook.decide(call)["decision"] == "force_ask"
+    call = {**_workflow(path=os.path.join("tools", "wf.py")), "cwd": str(tmp_path)}
+    assert agy_hook.decide(call)["decision"] == "force_ask"
+
+
 # --- what agy sends that cannot be judged -----------------------------------------------------
 
 def test_no_tool_call_is_refused():
@@ -203,10 +260,18 @@ def test_main_prints_nothing_for_no_decision(monkeypatch, capsys, nobody):
     (["agy", "-dangerously-skip-permissions"], True, []),
     (["agy", "--settings", '{"a": 1}', "-p", "go"], False, ['{"a": 1}']),
     (["agy", "--settings=s.json"], False, ["s.json"]),
-    (["agy", "--", "--dangerously-skip-permissions"], False, []),
+    # Wherever it stands: which words are another flag's value is not followed (safe side).
+    (["agy", "--", "--dangerously-skip-permissions"], True, []),
+    (["agy", "--add-dir", "--settings", "--dangerously-skip-permissions"], True, ["--dangerously-skip-permissions"]),
 ])
 def test_flags(argv, skip, settings):
     assert agy_hook._flags(argv) == (skip, settings)
+
+
+def test_the_ide_is_not_taken_for_agy(monkeypatch, settings_file):
+    # Antigravity's editor was not measured: it does not stand for someone who approves.
+    _above(monkeypatch, ["sh", "-c", "x"], ["/opt/Antigravity/antigravity"])
+    assert agy_hook._nobody_asks(_CWD) is True
 
 
 @pytest.fixture
@@ -304,19 +369,20 @@ def test_a_claude_code_install_imported_into_agy_keeps_the_guard():
     # `agy plugin import claude` takes Claude Code's hooks file and not the Antigravity manifest,
     # leaving ${CLAUDE_PLUGIN_DATA} empty (the guard program is not found and agy runs the command)
     # and turning ${CLAUDE_PLUGIN_ROOT}/ into ./ in the plugin folder (measured 12-08). This entry
-    # names only agy's tools, which Claude Code does not have.
-    with open(os.path.join(_PLUGIN, "hooks.json"), encoding="utf-8") as f:
-        (native,) = [v["PreToolUse"][0] for v in json.load(f).values()]
+    # names only agy's tools that no other host reading this file has: Claude Code compares such
+    # a matcher by whole names, and Grok Build's terminal has `read_file` and `write_file`.
     with open(os.path.join(_PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as f:
         entries = json.load(f)["hooks"]["PreToolUse"]
-    (entry,) = [e for e in entries if e["matcher"] == native["matcher"]]
+    (entry,) = [e for e in entries if "agy-hook" in json.dumps(e)]
+    assert entry["matcher"] == "run_command|run_workflow|edit_file"
+    assert not set(entry["matcher"].split("|")) & {*command_hook._GROK_TOOLS, "write_file", "read_file"}
     (hook,) = entry["hooks"]
     assert hook["command"] == \
         'sh "${CLAUDE_PLUGIN_ROOT}/scripts/agy-hook" || "${CLAUDE_PLUGIN_ROOT}/scripts/agy-hook.cmd"'
 
 
-def test_another_host_that_runs_the_entry_gets_no_answer(monkeypatch, capsys):
-    # Grok Build's terminal has a `read_file` tool and runs Claude Code's hooks file too.
+def test_another_hosts_input_gets_no_answer(monkeypatch, capsys):
+    # Grok Build's terminal input, should a host ever send one to this entry.
     grok = {"hook_event_name": "PreToolUse", "tool_name": "read_file", "tool_input": {"target_file": ".env"}, "cwd": _CWD}
     assert _run(monkeypatch, capsys, json.dumps(grok)) is None
 
@@ -327,6 +393,8 @@ def test_the_launchers_deny_when_the_guard_does_not_answer():
     with open(os.path.join(_PLUGIN, "scripts", "agy-hook.cmd"), "rb") as f:
         cmd = f.read()
     assert b"\r" not in sh  # sh reads it
+    # Any exit code but 0: a crash on Windows is a negative one, which `if errorlevel 1` misses.
+    assert b'if not "%errorlevel%"=="0"' in cmd and b"errorlevel 1" not in cmd
     for text in (sh, cmd):
         assert max(text) < 128
         assert text.count(b" agy-hook") >= 1
