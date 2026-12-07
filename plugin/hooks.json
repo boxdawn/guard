@@ -1,0 +1,16 @@
+{
+  "boxdawn-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|run_workflow|read_file|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh scripts/agy-hook || \"scripts/agy-hook.cmd\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

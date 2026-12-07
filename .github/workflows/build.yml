@@ -148,6 +148,20 @@ jobs:
           chmod +x codex/dist/*/bdxguard codex/dist/*/bdxguard.exe codex/scripts/codex.sh
           tar -czf boxdawn-guard-codex.tar.gz -C codex .
           ls -la boxdawn-guard-codex.tar.gz
+      # The Antigravity CLI plugin: plugin/'s Antigravity manifest, root hooks.json
+      # and launchers with the same builds (no skills: they call Claude Code's data
+      # folder). agy installs from git, so the release pushes this tree to
+      # boxdawn/guard-copilot as well, under antigravity/.
+      - name: assemble the Antigravity plugin
+        run: |
+          set -eu
+          rm -rf agy && mkdir -p agy/scripts
+          cp -R plugin/.antigravity-plugin plugin/hooks.json agy/
+          cp plugin/scripts/agy-hook plugin/scripts/agy-hook.cmd agy/scripts/
+          cp -R plugin/dist agy/dist
+          chmod +x agy/dist/*/bdxguard agy/dist/*/bdxguard.exe agy/scripts/agy-hook
+          tar -czf boxdawn-guard-antigravity.tar.gz -C agy .
+          ls -la boxdawn-guard-antigravity.tar.gz
       - run: npm install -g @anthropic-ai/claude-code
       - run: claude plugin validate ./plugin && claude plugin validate .
       - uses: actions/upload-artifact@v4
@@ -166,6 +180,11 @@ jobs:
         with:
           name: boxdawn-guard-codex
           path: boxdawn-guard-codex.tar.gz
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boxdawn-guard-antigravity
+          path: boxdawn-guard-antigravity.tar.gz
           retention-days: 7
 
   # Real Claude Code sessions against the installed plugin. A stand-in for the
@@ -224,6 +243,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: boxdawn-guard-codex
+      - uses: actions/download-artifact@v4
+        with:
+          name: boxdawn-guard-antigravity
       - name: tag matches the plugin version
         run: |
           v=$(python3 -c "import json; print(json.load(open('plugin/.claude-plugin/plugin.json'))['version'])")
@@ -262,12 +284,13 @@ jobs:
           export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/copilot_dist -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
           git clone -q git@github.com:boxdawn/guard-copilot.git dist-repo
           find dist-repo -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          mkdir dist-repo/plugin dist-repo/codex
+          mkdir dist-repo/plugin dist-repo/codex dist-repo/antigravity
           tar -xzf boxdawn-guard-copilot.tar.gz -C dist-repo/plugin
           tar -xzf boxdawn-guard-codex.tar.gz -C dist-repo/codex
+          tar -xzf boxdawn-guard-antigravity.tar.gz -C dist-repo/antigravity
           cp LICENSE.md dist-repo/
-          printf '%s\n' "# Boxdawn guard for GitHub Copilot CLI and OpenAI Codex CLI" "" \
-            "Built files only: plugin/ for Copilot CLI, codex/ for Codex CLI. Source, install steps and limits: https://github.com/boxdawn/guard" \
+          printf '%s\n' "# Boxdawn guard for GitHub Copilot CLI, OpenAI Codex CLI and Antigravity CLI" "" \
+            "Built files only: plugin/ for Copilot CLI, codex/ for Codex CLI, antigravity/ for Antigravity CLI. Source, install steps and limits: https://github.com/boxdawn/guard" \
             "" "This build: $GITHUB_REF_NAME, from boxdawn/guard $GITHUB_SHA." > dist-repo/README.md
           git -C dist-repo add -A
           git -C dist-repo -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \

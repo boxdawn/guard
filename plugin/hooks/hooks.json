@@ -31,6 +31,16 @@
             "args": []
           }
         ]
+      },
+      {
+        "matcher": "run_command|run_workflow|read_file|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/agy-hook\" || \"${CLAUDE_PLUGIN_ROOT}/scripts/agy-hook.cmd\"",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "PreSkillShellCommand": [

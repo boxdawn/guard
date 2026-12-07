@@ -1,3 +1,6 @@
 *.sh text eol=lf
 # Read by sh as well as PowerShell (Grok Build desktop): LF everywhere.
 plugin/scripts/cursor.ps1 text eol=lf
+# Antigravity CLI: read by sh on every system (LF), and by cmd on Windows (CRLF).
+plugin/scripts/agy-hook text eol=lf
+plugin/scripts/agy-hook.cmd text eol=crlf

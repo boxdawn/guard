@@ -39,6 +39,8 @@ elif sys.argv[1:2] == ["cursor-hook"]:
     from boxdawn_guard.cursor_hook import main
 elif sys.argv[1:2] == ["codex-hook"]:
     from boxdawn_guard.codex_hook import main
+elif sys.argv[1:2] == ["agy-hook"]:
+    from boxdawn_guard.agy_hook import main
 else:
     # An ordinary Write or Edit ends here, with the same no decision `command_hook` gives it,
     # before the judging code loads (most of the hook's time). Anything else reads on as before.
