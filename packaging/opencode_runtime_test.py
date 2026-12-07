@@ -39,7 +39,8 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-OPENCODE = {"v2": ("@opencode/cli", "2.4.5"), "v1": ("opencode-ai", "1.19.6")}
+# package, version, the prefix of its OS packages (@opencode/cli-windows-x64, opencode-linux-arm64)
+OPENCODE = {"v2": ("@opencode/cli", "2.4.5", "@opencode/cli"), "v1": ("opencode-ai", "1.19.6", "opencode")}
 TIMEOUT = 600  # OpenCode 1's first start installs its own package (minutes on a slow disk)
 HIDE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -236,11 +237,11 @@ def install_opencode(root: str) -> dict:
     oc_os, _ = platform_names()
     npm = shutil.which("npm")
     exes = {}
-    for ver, (pkg, version) in OPENCODE.items():
+    for ver, (pkg, version, os_prefix) in OPENCODE.items():
         prefix = os.path.join(root, ver)
         subprocess.run([npm, "install", "--prefix", prefix, "--no-audit", "--no-fund",
                         "--registry", "https://registry.npmjs.org/", f"{pkg}@{version}"], check=True, creationflags=HIDE)
-        name = f"{pkg}-{oc_os}"  # @opencode/cli-windows-x64, opencode-linux-arm64
+        name = f"{os_prefix}-{oc_os}"
         exe = os.path.join(prefix, "node_modules", *name.split("/"), "bin", "opencode" + (".exe" if os.name == "nt" else ""))
         if not os.path.isfile(exe):
             sys.exit(f"no OpenCode program at {exe}")
@@ -308,23 +309,25 @@ def main(folder: str) -> int:
     if "@boxdawn/oc" not in packages or f"@boxdawn/oc-{npm_os}" not in packages:
         sys.exit(f"{folder} lacks @boxdawn/oc or @boxdawn/oc-{npm_os}")
     root = os.path.realpath(tempfile.mkdtemp(prefix="bdxoc"))  # long names, not RUNNER~1
-    exes = install_opencode(root)
-    registry, served = start_registry(packages)
-    model = Model()
-    failed = 0
-    for i, (ver, auto) in enumerate([("v2", False), ("v2", True), ("v1", False), ("v1", True)]):
-        start = time.time()
-        failures = session(os.path.join(root, f"s{i}"), exes[ver], ver, auto, model, registry)
-        label = f"OpenCode {OPENCODE[ver][1]} run{' --auto' if auto else ''}"
-        print(f"{'FAIL' if failures else 'ok  '} {label} ({time.time() - start:.0f} s)")
-        for line in failures:
-            print("     " + line)
-        failed += bool(failures)
-    other = sorted(set(served) - {"@boxdawn/oc", f"@boxdawn/oc-{npm_os}"})
-    if other or f"@boxdawn/oc-{npm_os}" not in served:
-        print(f"FAIL the registry served {sorted(set(served))}")
-        failed += 1
-    shutil.rmtree(root, ignore_errors=True)
+    try:
+        exes = install_opencode(root)
+        registry, served = start_registry(packages)
+        model = Model()
+        failed = 0
+        for i, (ver, auto) in enumerate([("v2", False), ("v2", True), ("v1", False), ("v1", True)]):
+            start = time.time()
+            failures = session(os.path.join(root, f"s{i}"), exes[ver], ver, auto, model, registry)
+            label = f"OpenCode {OPENCODE[ver][1]} run{' --auto' if auto else ''}"
+            print(f"{'FAIL' if failures else 'ok  '} {label} ({time.time() - start:.0f} s)", flush=True)
+            for line in failures:
+                print("     " + line)
+            failed += bool(failures)
+        other = sorted(set(served) - {"@boxdawn/oc", f"@boxdawn/oc-{npm_os}"})
+        if other or f"@boxdawn/oc-{npm_os}" not in served:
+            print(f"FAIL the registry served {sorted(set(served))}")
+            failed += 1
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
     return 1 if failed else 0
 
 
