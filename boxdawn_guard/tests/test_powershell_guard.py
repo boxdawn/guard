@@ -87,6 +87,10 @@ CASES = [
     (r"cmd /c rd /s /q %USERPROFILE%", "deny", ["code.inline_unknown_language", "code.inline_risky", "rm.outside"]),
     (r"cmd /c del /s /q C:\x\*.log", "deny", ["code.inline_unknown_language", "code.inline_risky", "rm.outside"]),
     (r"'rd /s /q C:\x' | cmd", "deny", ["code.inline_unknown_language", "code.inline_risky", "rm.outside"]),
+    # a secret file named on the line does not stop the rest being read; cmd's `~` is a folder named so
+    (r"""cmd /c 'rd /s /q C:\x ".env"'""", "deny",
+     ["secret.read", "code.inline_unknown_language", "code.inline_risky", "rm.outside"]),
+    (r"cmd /c rd /s /q ~", "ask", ["code.inline_unknown_language", "code.inline_risky"]),
     (r"bash -c 'rm -rf /'", "deny", ["rm.outside"]),
     (r"bash -lc 'rm -rf /'", "deny", ["rm.outside"]),
     # #97660: PowerShell fills `$GNUPGHOME` (empty) before bash sees the text

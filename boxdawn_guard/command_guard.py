@@ -995,7 +995,8 @@ class _Judge:
             if self._is_secret(text):
                 if not scanned:  # else the caller's look-through said it
                     self.flag("ask", "secret.read", f"`cmd` code names the secret file `{text}`", self._where(text))
-                return
+                scanned = True  # that ask stands, and what the code removes is still judged
+                break
         expanded = self._cmd_home(code)
         if expanded != code:
             if not scanned:  # as before: a line with `%` is not read word by word
@@ -1117,12 +1118,14 @@ class _Judge:
 
     def _cmd_home(self, code: str) -> str:
         """cmd code with `%USERPROFILE%`, `%HOMEDRIVE%` and `%HOMEPATH%` given this home folder's
+        value, and a name whose value the caller read (`known_env`: `%APPDATA%`, `%TEMP%`…) that
         value (Windows only); any other `%…%` is left, and keeps the line unread."""
         m = re.fullmatch(r"/([a-z])(/.*)?", self.home) if self._windows else None
         if m is None or "%" not in code:
             return code
         drive, rest = m.group(1).upper() + ":", (m.group(2) or "/").replace("/", "\\")
-        values = {"userprofile": drive + rest, "homedrive": drive, "homepath": rest}
+        values = {k.lower(): v for k, v in self.known_env.items()}
+        values.update(userprofile=drive + rest, homedrive=drive, homepath=rest)
         return re.sub(r"%([A-Za-z]+)%", lambda v: values.get(v.group(1).lower(), v.group(0)), code)
 
     def _cmd_delete(self, first: str, args: list[str], depth: int, moved: bool) -> None:
@@ -1133,6 +1136,8 @@ class _Judge:
         switches = {a.lower() for a in args if a.startswith("/")}
         paths = [a for a in args if a and not a.startswith("/")
                  and (not moved or re.match(r"^[A-Za-z]:[\\/]", a))]
+        # cmd does not read `~` as the home folder: `rd /s /q ~` takes a folder named `~` here
+        paths = [".\\" + p if p.startswith("~") else p for p in paths]
         # `C:..` is a path from that drive's current folder: the project's, on the project's drive
         # (and unknown on another, left to the ask)
         here = re.fullmatch(r"/([a-z])(?:/.*)?", self.cwd) if self._windows and not moved else None

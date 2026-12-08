@@ -401,6 +401,28 @@ def test_cmd_other_percent_names_stay_unread(command):
     assert evaluate(command, **WIN).decision == "ask"
 
 
+KNOWN_WIN = {"TEMP": "C:\\Users\\u\\AppData\\Local\\Temp", "APPDATA": "C:\\Users\\u\\AppData\\Roaming"}
+
+
+@pytest.mark.parametrize("command, also", [
+    ("cmd //c 'rd /s /q %APPDATA%'", None), ("cmd //c 'rd /s /q %USERPROFILE% %TEMP%'", None),
+    ("cmd //c 'rd /s /q C:\\Users\\u \".env\"'", "secret.read"),
+])
+def test_cmd_known_values_and_a_secret_name_do_not_hide_what_is_removed(command, also):
+    # A name whose value the hook passes is read as that value, and a secret file named on the line
+    # keeps its ask without stopping the rest of the line being read (a review, 12-08)
+    v = evaluate(command, known_env=KNOWN_WIN, **WIN)
+    rules = {f.rule for f in v.findings}
+    assert v.decision == "deny" and "rm.outside" in rules and (also is None or also in rules)
+
+
+@pytest.mark.parametrize("command", ["cmd //c 'rd /s /q ~'", "cmd //c 'rd /s /q %TEMP%\\x'"])
+def test_cmd_tilde_is_a_folder_here_and_temp_stays_scratch(command):
+    # cmd does not read `~` as the home folder; a folder in the temp root is the scratch it was
+    v = evaluate(command, known_env=KNOWN_WIN, **WIN)
+    assert v.decision == "ask" and "rm.outside" not in {f.rule for f in v.findings}
+
+
 @pytest.mark.parametrize("command", [
     "cmd <<EOF\ncd \\Users\nrm -rf u\nEOF", "cmd <<EOF\ncd \\Users\nrd /s /q u\nEOF",
 ])
