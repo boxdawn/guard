@@ -452,8 +452,9 @@ jobs:
   # (npm-latest.yml), so OpenCode users get a release when Claude Code users do.
   # Not for a release candidate: its build would hold the version number for
   # good (npm never takes a version twice). Its own job, so a failure here
-  # (the token, npm) is run again alone; a version already there is left as it
-  # is. Without the token the other releases go on alone.
+  # (npm, its access) is run again alone; a version already there is left as it
+  # is. How it publishes (trusted publishing, or the token of the release that
+  # creates the packages) and when it does nothing: packaging/npm_publish.sh.
   npm:
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-rc.')
     needs: release
@@ -461,32 +462,20 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      id-token: write  # npm's trusted publishing
     steps:
       - uses: actions/checkout@v4
+      # Trusted publishing needs Node 22.14 or later and npm 11.5.1 or later.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm install -g npm@11
       - uses: actions/download-artifact@v4
         with:
           name: boxdawn-guard-opencode
           path: opencode
       - name: npm packages for OpenCode
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -eu
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::warning::NPM_TOKEN is not set: no OpenCode packages for $GITHUB_REF_NAME"
-            exit 0
-          fi
-          v=$(python3 -c "import json; print(json.load(open('plugin-opencode/package.json'))['version'])")
-          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match the OpenCode package version $v"; exit 1
-          fi
-          printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > ~/.npmrc
-          # The OS packages first: the plugin's optional dependencies name them.
-          for f in $(ls opencode/boxdawn-oc-*-"$v".tgz) "opencode/boxdawn-oc-$v.tgz"; do
-            name=$(tar -xOzf "$f" package/package.json | python3 -c "import json, sys; print(json.load(sys.stdin)['name'])")
-            if npm view "$name@$v" version > /dev/null 2>&1; then
-              echo "$name@$v is already published"
-            else
-              npm publish "$f" --access public --tag next
-            fi
-          done
+          NPM_OIDC: ${{ vars.NPM_OIDC }}
+          NPM_FIRST_TOKEN: ${{ secrets.NPM_FIRST_TOKEN }}
+        run: bash packaging/npm_publish.sh opencode
