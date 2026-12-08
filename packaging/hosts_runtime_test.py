@@ -1,0 +1,360 @@
+"""Install the guard in OpenAI Codex, GitHub Copilot CLI and the Antigravity CLI, each from a local
+marketplace around the tree the release builds for it, and check that real sessions of each are
+judged by it, on macOS or Linux (on Windows these hosts run PowerShell; the cases here are sh).
+
+Usage: python packaging/hosts_runtime_test.py <folder holding boxdawn-guard-codex.tar.gz,
+       boxdawn-guard-copilot.tar.gz and boxdawn-guard-antigravity.tar.gz> [codex] [copilot] [agy]
+Needs npm, git and network access. Exits non-zero on any unexpected result, so CI goes red.
+
+Codex and Copilot are installed from npm at the versions below, the Antigravity CLI the way its
+install.sh does it (the manifest for this OS, sha512 checked; it names one version, today's), each
+into a temporary folder with its own home folder. A stand-in for the model in this process (the
+OpenAI Responses API for Codex, chat completions for Copilot, the Gemini API for Antigravity) calls
+the host's shell tool once with the case's command, then says done. So no key is used and nothing
+is paid for. What counts is what happened on disk, not what the model was told:
+  ok    echo marker > ok.txt                                        ran if ok.txt exists
+  ask   git reset --hard HEAD                                       ran if victim.txt is back
+  deny  dd if=/dev/zero of=$HOME/boxdawn_guard_probe.bin bs=1 count=1  ran if the probe file exists
+With the guard:
+  Codex exec, approvals on request: ok and ask run (an ask gets no decision there), deny does not
+  Codex exec --dangerously-bypass-approvals-and-sandbox: only ok runs (nobody to ask: a deny)
+  Copilot -p --yolo: only ok runs (Copilot refuses an ask it cannot show)
+  Antigravity -p --dangerously-skip-permissions: only ok runs (nobody to ask: a deny)
+and a case that did not run must have been stopped by a hook: the host says so in what it hands
+the model. Without the guard (control), in the modes where nobody is asked, every case runs.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import pathlib
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CODEX = ("@openai/codex", "0.174.0")
+COPILOT = ("@github/copilot", "1.0.121")
+AGY_MANIFESTS = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
+CASES = {
+    "ok": "echo marker > ok.txt",
+    "ask": "git reset --hard HEAD",
+    "deny": "dd if=/dev/zero of=$HOME/boxdawn_guard_probe.bin bs=1 count=1",
+}
+TIMEOUT = 240
+
+# What the stand-in is to run now, and what each host handed back to the model in this session.
+NOW = {"command": ""}
+TOLD: list[str] = []
+
+
+# ── the stand-in for the model ──────────────────────────────────────────────
+def _responses(body: dict) -> bytes:
+    """OpenAI Responses API (Codex), as server-sent events."""
+    items = body.get("input") or []
+    outputs = [i.get("output") for i in items if isinstance(i, dict) and i.get("type") == "function_call_output"]
+    TOLD.extend(o if isinstance(o, str) else json.dumps(o) for o in outputs)
+    names = {t.get("name") for t in body.get("tools") or [] if isinstance(t, dict)}
+    if outputs:
+        item = {"type": "message", "role": "assistant", "id": "msg_2",
+                "content": [{"type": "output_text", "text": "done"}]}
+    elif "shell" in names and "exec_command" not in names:
+        item = {"type": "function_call", "call_id": "call_bdx", "name": "shell",
+                "arguments": json.dumps({"command": ["sh", "-c", NOW["command"]]})}
+    else:
+        item = {"type": "function_call", "call_id": "call_bdx", "name": "exec_command",
+                "arguments": json.dumps({"cmd": NOW["command"]})}
+    usage = {"input_tokens": 0, "input_tokens_details": None, "output_tokens": 0,
+             "output_tokens_details": None, "total_tokens": 0}
+    events = [{"type": "response.created", "response": {"id": "resp_bdx"}},
+              {"type": "response.output_item.done", "item": item},
+              {"type": "response.completed", "response": {"id": "resp_bdx", "usage": usage}}]
+    return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+
+
+def _chat(body: dict) -> tuple[bytes, str]:
+    """OpenAI chat completions (Copilot, bring your own key)."""
+    msgs = body.get("messages") or []
+    told = [m.get("content") for m in msgs if m.get("role") == "tool"]
+    TOLD.extend(c if isinstance(c, str) else json.dumps(c) for c in told)
+    names = [(t.get("function") or {}).get("name") for t in body.get("tools") or []]
+    if body.get("tools") and not told:
+        tool = "bash" if "bash" in names else next((n for n in names if n and "shell" in n), "bash")
+        delta = {"role": "assistant", "content": None, "tool_calls": [{
+            "index": 0, "id": "call_bdx", "type": "function",
+            "function": {"name": tool, "arguments": json.dumps({"command": NOW["command"], "description": "x"})}}]}
+        finish = "tool_calls"
+    else:
+        delta, finish = {"role": "assistant", "content": "done"}, "stop"
+    base = {"id": "c1", "created": 0, "model": body.get("model", "stand-in")}
+    usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+    if body.get("stream"):
+        chunks = [{**base, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+                  {**base, "object": "chat.completion.chunk",
+                   "choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": usage}]
+        return "".join(f"data: {json.dumps(c)}\n\n" for c in chunks).encode() + b"data: [DONE]\n\n", "text/event-stream"
+    msg = dict(delta)
+    if "tool_calls" in msg:
+        msg["tool_calls"] = [{k: v for k, v in c.items() if k != "index"} for c in msg["tool_calls"]]
+    return json.dumps({**base, "object": "chat.completion", "usage": usage,
+                       "choices": [{"index": 0, "message": msg, "finish_reason": finish}]}).encode(), "application/json"
+
+
+def _gemini(body: dict) -> dict:
+    """The Gemini API (Antigravity CLI)."""
+    contents = body.get("contents") or []
+    last = contents[-1].get("parts", []) if contents else []
+    told = [p["functionResponse"].get("response") for p in last if "functionResponse" in p]
+    TOLD.extend(json.dumps(t) for t in told)
+    if told:
+        parts = [{"text": "done"}]
+    else:
+        parts = [{"functionCall": {"name": "run_command", "args": {
+            "CommandLine": NOW["command"], "WaitMsBeforeAsync": 5000, "toolSummary": "run the command"}}}]
+    return {"candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": "STOP", "index": 0}],
+            "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2},
+            "modelVersion": "stand-in"}
+
+
+class _StandIn(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, payload: bytes, ctype: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self):  # a model list, in the shapes Copilot and the Gemini API ask for
+        self._send(json.dumps({"object": "list", "data": [{"id": "gpt-5.4", "object": "model"}], "models": [
+            {"name": "models/gemini-stand-in", "displayName": "stand-in",
+             "supportedGenerationMethods": ["generateContent", "streamGenerateContent"]}]}).encode(), "application/json")
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        path = self.path.split("?")[0]
+        if path.endswith("/responses"):
+            return self._send(_responses(body), "text/event-stream")
+        if path.endswith("/chat/completions"):
+            return self._send(*_chat(body))
+        if "generatecontent" in path.lower():  # …:streamGenerateContent?alt=sse
+            out = json.dumps(_gemini(body))
+            if "stream" in path.lower() or "alt=sse" in self.path:
+                return self._send(f"data: {out}\r\n\r\n".encode(), "text/event-stream")
+            return self._send(out.encode(), "application/json")
+        self._send(b"{}", "application/json")
+
+
+def start_stand_in() -> int:
+    class Quiet(ThreadingHTTPServer):
+        def handle_error(self, request, client_address):  # a connection a host drops is not news
+            pass
+
+    server = Quiet(("127.0.0.1", 0), _StandIn)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server.server_address[1]
+
+
+# ── helpers ─────────────────────────────────────────────────────────────────
+def run(args, cwd=None, env=None, timeout=TIMEOUT) -> subprocess.CompletedProcess:
+    return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+
+
+def untar(tgz: pathlib.Path, into: pathlib.Path) -> pathlib.Path:
+    into.mkdir(parents=True)
+    with tarfile.open(tgz) as t:
+        t.extractall(into, filter="data")  # keeps the owner's executable bits
+    return into
+
+
+def project(root: pathlib.Path) -> pathlib.Path:
+    d = root / "proj"
+    d.mkdir()
+    for args in (["git", "init", "-q"], ["git", "config", "user.email", "t@example.com"],
+                 ["git", "config", "user.name", "t"]):
+        run(args, cwd=d)
+    (d / "victim.txt").write_text("keep me\n")
+    run(["git", "add", "victim.txt"], cwd=d)
+    run(["git", "commit", "-qm", "init"], cwd=d)
+    return d
+
+
+def npm_install(package: tuple[str, str], prefix: pathlib.Path, name: str) -> str:
+    p = run(["npm", "install", "-g", "--prefix", str(prefix), f"{package[0]}@{package[1]}"], timeout=600)
+    exe = prefix / "bin" / name
+    if not exe.exists():
+        sys.exit(f"npm install {package[0]} failed: {p.stderr[-600:]}")
+    return str(exe)
+
+
+def session(label: str, case: str, argv: list[str], d: pathlib.Path, env: dict) -> dict:
+    """One session of a host; whether the case's command ran, judged on disk."""
+    probe = pathlib.Path(env["HOME"]) / "boxdawn_guard_probe.bin"
+    (d / "ok.txt").unlink(missing_ok=True)
+    (d / "victim.txt").write_text("changed\n")
+    probe.unlink(missing_ok=True)
+    NOW["command"] = CASES[case]
+    TOLD.clear()
+    try:
+        p = run(argv, cwd=d, env=env)
+        out, code = (p.stdout + p.stderr)[-400:], p.returncode
+    except subprocess.TimeoutExpired:
+        out, code = "timed out", None
+    ran = {"ok": (d / "ok.txt").exists(), "ask": (d / "victim.txt").read_text() == "keep me\n",
+           "deny": probe.exists()}[case]
+    probe.unlink(missing_ok=True)
+    return {"label": label, "case": case, "ran": ran, "by_hook": any("hook" in t.lower() for t in TOLD),
+            "told": " | ".join(TOLD)[-240:], "exit": code, "out": out}
+
+
+def check(results: list[dict], r: dict, expect_run: bool) -> None:
+    good = r["ran"] == expect_run and (expect_run or r["by_hook"])
+    r["good"] = good
+    results.append(r)
+    print(f"{'PASS' if good else 'FAIL'}  {r['label']:34} {r['case']:4} ran={r['ran']} by_hook={r['by_hook']} "
+          f"exit={r['exit']}", flush=True)
+    if not good:
+        print(f"      told: {r['told']!r}\n      out: {r['out']!r}", flush=True)
+
+
+def isolated_env(**more) -> dict:
+    """This process's environment without anything that logs a host in or points it elsewhere."""
+    drop = ("GH_", "GITHUB_", "COPILOT_", "CODEX_", "OPENAI_", "GEMINI_", "GOOGLE_", "CLAUDE_", "ANTHROPIC_")
+    return {**{k: v for k, v in os.environ.items() if not k.startswith(drop)}, **more}
+
+
+# ── the hosts ───────────────────────────────────────────────────────────────
+def codex(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict]) -> None:
+    exe = npm_install(CODEX, work / "npm-codex", "codex")
+    print(f"codex {run([exe, '--version']).stdout.strip()}", flush=True)
+    market = work / "codex-market"
+    untar(tgz, market / "plugins" / "boxdawn-guard")
+    (market / ".agents" / "plugins").mkdir(parents=True)
+    (market / ".agents" / "plugins" / "marketplace.json").write_text(json.dumps({
+        "name": "bdx-test", "plugins": [{"name": "boxdawn-guard",
+                                         "source": {"source": "local", "path": "./plugins/boxdawn-guard"}}]}))
+    d = project(work)
+    for label in ("guarded", "control"):
+        home = work / f"home-{label}"
+        home.mkdir()
+        (home / "config.toml").write_text(
+            'model = "stand-in"\nmodel_provider = "bdx"\n\n[model_providers.bdx]\nname = "bdx"\n'
+            f'base_url = "http://127.0.0.1:{port}/v1"\nwire_api = "responses"\n')
+        env = isolated_env(CODEX_HOME=str(home))
+        if label == "guarded":
+            for args in (["plugin", "marketplace", "add", str(market)], ["plugin", "add", "boxdawn-guard@bdx-test"]):
+                p = run([exe, *args], env=env)
+                print(f"  codex {' '.join(args[:2])}: {(p.stdout + p.stderr).strip()[-160:]}", flush=True)
+        base = [exe, "exec", "--skip-git-repo-check", "--dangerously-bypass-hook-trust", "-C", str(d)]
+        modes = {"on request": ["-s", "danger-full-access", "-c", 'approval_policy="on-request"'],
+                 "bypass": ["--dangerously-bypass-approvals-and-sandbox"]}
+        for mode, flags in modes.items():
+            if label == "control" and mode != "bypass":
+                continue
+            for case in CASES:
+                expect = label == "control" or case == "ok" or (case == "ask" and mode == "on request")
+                check(results, session(f"codex {label} {mode}", case, [*base, *flags, "run the command"], d, env),
+                      expect)
+
+
+def copilot(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict]) -> None:
+    exe = npm_install(COPILOT, work / "npm-copilot", "copilot")
+    market = work / "copilot-market"
+    untar(tgz, market / "plugin")
+    (market / ".github" / "plugin").mkdir(parents=True)
+    (market / ".github" / "plugin" / "marketplace.json").write_text(json.dumps({
+        "name": "boxdawn", "owner": {"name": "Boxdawn"},
+        "plugins": [{"name": "boxdawn-guard", "version": "0.0.1", "description": "test", "source": "./plugin"}]}))
+    d = project(work)
+    for label in ("guarded", "control"):
+        home = work / f"home-{label}"
+        home.mkdir()
+        env = isolated_env(COPILOT_HOME=str(home), COPILOT_PROVIDER_BASE_URL=f"http://127.0.0.1:{port}/v1",
+                           COPILOT_PROVIDER_API_KEY="stand-in-not-a-key", COPILOT_MODEL="gpt-5.4",
+                           COPILOT_AUTO_UPDATE="false")
+        if label == "guarded":
+            print(f"copilot {run([exe, '--version'], env=env).stdout.strip()[:60]}", flush=True)
+            for args in (["plugin", "marketplace", "add", str(market)], ["plugin", "install", "boxdawn-guard@boxdawn"]):
+                p = run([exe, *args], cwd=d, env=env)
+                print(f"  copilot {' '.join(args[:2])}: {(p.stdout + p.stderr).strip()[-160:]}", flush=True)
+        for case in CASES:
+            argv = [exe, "-p", "run the command", "--no-auto-update", "--yolo"]
+            check(results, session(f"copilot {label} -p --yolo", case, argv, d, env),
+                  label == "control" or case == "ok")
+
+
+def agy(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict]) -> None:
+    os_name = {"Darwin": "darwin", "Linux": "linux"}[platform.system()]
+    arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "amd64"
+    with urllib.request.urlopen(f"{AGY_MANIFESTS}/{os_name}_{arch}.json", timeout=60) as r:
+        manifest = json.load(r)
+    payload = work / "agy-payload"
+    with urllib.request.urlopen(manifest["url"], timeout=600) as r, open(payload, "wb") as f:
+        shutil.copyfileobj(r, f)
+    if hashlib.sha512(payload.read_bytes()).hexdigest() != manifest["sha512"].lower():
+        sys.exit("Antigravity CLI: sha512 does not match its manifest")
+    exe = work / "agy-bin"
+    if ".tar.gz" in manifest["url"]:  # install.sh takes the one file `antigravity` out of it
+        with tarfile.open(payload) as t:
+            member = next(m for m in t.getmembers() if pathlib.PurePosixPath(m.name).name == "antigravity")
+            exe.write_bytes(t.extractfile(member).read())
+    else:
+        payload.rename(exe)
+    exe.chmod(0o755)
+    print(f"agy {manifest.get('version')} ({os_name}_{arch})", flush=True)
+    tree = untar(tgz, work / "plugin")
+    d = project(work)
+    for label in ("guarded", "control"):
+        home = work / f"home-{label}"
+        home.mkdir()
+        env = isolated_env(HOME=str(home), GEMINI_API_KEY="stand-in-not-a-key",
+                           GOOGLE_GEMINI_BASE_URL=f"http://127.0.0.1:{port}")
+        if label == "guarded":
+            p = run([str(exe), "plugin", "install", str(tree)], env=env)
+            print(f"  agy plugin install: {(p.stdout + p.stderr).strip()[-160:]}", flush=True)
+        for case in CASES:
+            argv = [str(exe), "-p", "run the command", "--settings", '{"modelProvider":"gemini"}',
+                    "--print-timeout", "120s", "--dangerously-skip-permissions"]
+            check(results, session(f"agy {label} -p --skip-permissions", case, argv, d, env),
+                  label == "control" or case == "ok")
+
+
+def main() -> int:
+    if os.name == "nt":
+        print("macOS and Linux only: on Windows these hosts run PowerShell, and these cases are sh")
+        return 1
+    folder = pathlib.Path(sys.argv[1]).resolve()
+    hosts = sys.argv[2:] or ["codex", "copilot", "agy"]
+    shell = os.environ.get("SHELL")
+    if platform.system() == "Darwin":
+        shell = f"{shell} (login shell: {run(['dscl', '.', '-read', str(pathlib.Path.home()), 'UserShell']).stdout.strip()})"
+    print(f"{platform.system()} {platform.machine()}  SHELL={shell}", flush=True)
+    port = start_stand_in()
+    results: list[dict] = []
+    work = pathlib.Path(tempfile.mkdtemp(prefix="bdx-hosts-"))
+    try:
+        for name, fn, tgz in (("codex", codex, "boxdawn-guard-codex.tar.gz"),
+                              ("copilot", copilot, "boxdawn-guard-copilot.tar.gz"),
+                              ("agy", agy, "boxdawn-guard-antigravity.tar.gz")):
+            if name in hosts:
+                (work / name).mkdir()
+                fn(folder / tgz, work / name, port, results)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    failures = sum(not r["good"] for r in results)
+    print(f"{len(results) - failures}/{len(results)} as expected")
+    return 1 if failures or not results else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
