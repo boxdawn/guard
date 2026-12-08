@@ -58,7 +58,7 @@ claude plugin marketplace add boxdawn/guard
 claude plugin install boxdawn-guard@boxdawn
 ```
 
-The plugin carries builds for Windows x64, macOS (Apple silicon and Intel) and Linux (x64 and ARM64). The first session start puts the one for your machine in the plugin's data folder. All told, that is about 110 MB to download and about 350 MB on disk.
+The plugin carries builds for Windows x64, macOS (Apple silicon and Intel) and Linux (x64 and ARM64). The first session start puts the one for your machine in the plugin's data folder. All told, that is about 110 MB to download and, on disk, about 350 MB on Windows and 390 MB on Linux.
 
 Start a new Claude Code session after installing: a session that was already open does not pick up the guard. After uninstalling or reinstalling, restart any session that was open; until then its Bash and PowerShell calls are blocked, because the guard blocks a command whenever it cannot run.
 
