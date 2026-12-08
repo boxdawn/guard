@@ -279,8 +279,36 @@ def test_1_denies_a_change_to_an_opencode_config_with_nobody_there(nobody):
     assert out["decision"] == "deny" and "nobody is present" in out["reason"]
 
 
-def test_1_with_someone_there_leaves_a_change_to_an_opencode_config_to_opencode(someone):
-    assert opencode_hook.decide(_edit(["opencode.json"], api=1)) is None
+def test_1_with_someone_there_denies_a_change_to_an_opencode_config(someone):
+    # 12-08 decision: 1 cannot ask and lets edits through by default, so the person makes it by hand.
+    out = opencode_hook.decide(_edit(["opencode.json"], api=1))
+    assert out["decision"] == "deny" and "make the change yourself" in out["reason"]
+    assert "nobody is present" not in out["reason"]
+    assert opencode_hook.decide(_edit(["notes.txt"], api=1)) is None
+
+
+@pytest.mark.parametrize("command", ["echo '{}' > opencode.json", "cp x.js .opencode/plugins/y.js"])
+def test_1_with_someone_there_denies_a_shell_command_writing_an_opencode_config(someone, command):
+    out = opencode_hook.decide(_call(command, api=1))
+    assert out["decision"] == "deny" and "OpenCode config" in out["reason"], out
+    assert "make the change yourself" in out["reason"]
+    assert opencode_hook.decide(_call("echo x > notes.txt", api=1)) is None
+
+
+def test_1_with_someone_there_denies_only_for_the_config_rule(monkeypatch, someone):
+    _verdicts(monkeypatch, "ask", {"opencode.settings"})
+    assert opencode_hook.decide(_call("anything", api=1)) == {
+        "decision": "deny", "reason": "Boxdawn guard: ask Bash; " + opencode_hook._BY_HAND}
+    _verdicts(monkeypatch, "ask", {"git.reset_hard"})
+    assert opencode_hook.decide(_call("anything", api=1)) is None
+
+
+def test_1_says_to_change_it_by_hand_in_korean(monkeypatch, someone):
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
+    out = opencode_hook.decide(_edit(["opencode.json"], api=1))
+    assert out["decision"] == "deny" and "직접 고치세요" in out["reason"], out
+    out = opencode_hook.decide(_call("echo '{}' > opencode.json", api=1))
+    assert out["decision"] == "deny" and "직접 고치세요" in out["reason"], out
 
 
 @pytest.mark.parametrize("head", ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "  *** Move to: "])

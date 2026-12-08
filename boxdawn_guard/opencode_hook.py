@@ -24,7 +24,8 @@ measured with both on Windows and Linux against a stand-in model (12-07, 12-08):
   into a refusal. So an ask is an ask, even about a secret file.
 - 1 cannot ask: its `permission.ask` hook is never called, and a permission the person set to ask
   is answered by `--auto` without them. So, as for Codex, an ask is no decision when someone is
-  there (but for a secret file read or sent: a deny), and a deny when nobody is. Nothing in the
+  there (but for a secret file read or sent, or a change to an OpenCode config: a deny), and a deny
+  when nobody is. Nothing in the
   input says which, so the command line of the OpenCode process above this one is read: `run`
   (its `--interactive` is read by nothing in 1.19.6 `cli/cmd/run.ts`: the interactive one is
   `opencode --mini`), any of `--auto`, `--yolo` and `--dangerously-skip-permissions` (one switch
@@ -37,7 +38,8 @@ measured with both on Windows and Linux against a stand-in model (12-07, 12-08):
   `edit` permission naming the files (`core/src/file-write.ts`, `tool/plugin/patch.ts`), sent here
   as `paths`; in 1 the `write` and `edit` tools' `filePath` and the file headers of an
   `apply_patch` (`patch`, its text). A shell command that writes one asks too (`command_guard`,
-  for OpenCode only: `BDX_GUARD_HOST`).
+  for OpenCode only: `BDX_GUARD_HOST`). 1, which cannot ask and lets edits through by default,
+  refuses such a change even with someone there, who is told to make it by hand (decided 12-08).
 
 Nothing in OpenCode lists or puts back snapshots, nor shows the judgment record, so neither is
 kept here (as for Copilot, Codex, Grok Build desktop and Antigravity).
@@ -63,6 +65,9 @@ _PATCH_HEADS = ("*** Add File:", "*** Delete File:", "*** Update File:", "*** Mo
 _BLANKS = (" \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0           "
            "     　﻿")
 _CANNOT_READ = "Boxdawn guard: OpenCode sent an input the guard cannot read; refusing"
+# OpenCode 1 with someone there: a change to its config is refused, as it cannot be asked about.
+_SETTINGS_RULE = "opencode.settings"
+_BY_HAND = "OpenCode 1.x cannot ask you first: make the change yourself if you mean it"
 
 
 def _answer(decision: str, reason: str | None) -> dict:
@@ -150,9 +155,8 @@ def _decide_edit(payload: dict, api: int, cwd: str) -> dict | None:
               "this guard off")
     if api == 2:
         return _answer("ask", "Boxdawn guard: " + command_hook._said([reason], ()))
-    if _nobody_there(_opencode_command_line()):
-        return _deny("Boxdawn guard: " + command_hook._said([reason, _NOBODY], ()))
-    return None
+    why = _NOBODY if _nobody_there(_opencode_command_line()) else _BY_HAND
+    return _deny("Boxdawn guard: " + command_hook._said([reason, why], ()))
 
 
 def decide(payload: dict) -> dict | None:
@@ -214,6 +218,9 @@ def decide(payload: dict) -> dict | None:
         for _, _, said, rules in asked:
             if rules & _SECRET_RULES:
                 return _deny(said.get("permissionDecisionReason"))
+            if _SETTINGS_RULE in rules:
+                return _deny((said.get("permissionDecisionReason") or "Boxdawn guard") + "; "
+                             + command_hook._said([_BY_HAND], ()))
         return None
     if unread:
         reason = "Boxdawn guard: " + command_hook._said([unread], ())
