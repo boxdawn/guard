@@ -234,6 +234,14 @@ jobs:
       - name: real sessions against the installed plugin
         shell: bash
         run: python packaging/runtime_test.py assembled
+      # The runners' login shell is bash; a Mac's is zsh unless changed, and
+      # Claude Code runs commands in the shell SHELL names.
+      - name: the same sessions with zsh as the user's shell
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          SHELL: /bin/zsh
+        run: python packaging/runtime_test.py assembled
 
   # Real OpenCode sessions (2 and 1) against the OpenCode packages, installed
   # by OpenCode from a registry inside the test; a stand-in for the model calls
