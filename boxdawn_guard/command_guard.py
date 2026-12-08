@@ -41,9 +41,9 @@ from tree_sitter import Language, Node, Parser
 
 from boxdawn_guard import secret_files
 from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apart to load fast
-    _CLAUDE_SETTINGS, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS, _path_text, _posix_text,
-    _text_where, _turns_guard_off, changes_guard_off, opencode_dirs, opencode_host, writes_guard_off,
-    writes_opencode_off)
+    _CLAUDE_SETTINGS, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS, _path_text,
+    _posix_text, _text_where, _turns_guard_off, changes_droid_off, changes_guard_off, opencode_dirs,
+    opencode_host, writes_droid_off, writes_guard_off, writes_opencode_off)
 
 Value = Optional[str]  # None: only known at run time
 
@@ -234,7 +234,8 @@ RULE_IDS = frozenset({
     "device.app_data", "device.wipe", "device.flash", "wsl.unregister",
     "db.reset", "git.discard_changes", "git.stash_drop", "git.stash", "git.alias", "git.config_command", "rm.history", "iac.auto_approve",
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused",
-    "claude.plugin_off", "claude.settings", "opencode.settings", "code.encoded", "disk.erase", "backup.delete",
+    "claude.plugin_off", "claude.settings", "droid.settings", "opencode.settings", "code.encoded", "disk.erase",
+    "backup.delete",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -335,8 +336,8 @@ def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rule
                        unattended: bool = False, claude_dirs: Optional[dict] = None) -> Verdict:
     """Claude Code's file tools: no shell to read, only the paths they were given. A reading
     tool asks for a secret file; a writing tool asks for a file whose change can turn this
-    guard off (`_turns_guard_off`), judged on the path as written: nothing is looked up but a
-    Windows short (8.3) name (`writes_guard_off`).
+    guard off (`_turns_guard_off`, and Factory Droid's `settings_paths._droid_config`), judged on
+    the path as written: nothing is looked up but a Windows short (8.3) name (`writes_guard_off`).
     `claude_dirs`: the session's `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_PLUGIN_CACHE_DIR`,
     `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA`, those that are set."""
     judge = _Judge(cwd=cwd, home=home, rules=rules)
@@ -347,6 +348,12 @@ def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rule
                     not any(f.rule == "claude.settings" for f in judge.findings):
                 judge.flag("ask", "claude.settings",
                            f"`{tool}` changes `{path}`, a Claude Code settings or plugin file: a change there "
+                           "can turn hooks, plugins and this guard off",
+                           _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
+            if writes_droid_off(path, cwd=cwd, home=home) and \
+                    not any(f.rule == "droid.settings" for f in judge.findings):
+                judge.flag("ask", "droid.settings",
+                           f"`{tool}` changes `{path}`, a Factory Droid settings or plugin file: a change there "
                            "can turn hooks, plugins and this guard off",
                            _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
         elif judge._is_secret(path, glob_matches_dots=True):
@@ -1426,12 +1433,18 @@ class _Judge:
 
     def _settings_change(self, named: str, glob: bool, where: str) -> None:
         """Every caller of `_where` writes, removes or moves what it names (a secret file's place aside):
-        a Claude Code or OpenCode settings or plugin file asks."""
+        a Claude Code, Factory Droid or OpenCode settings or plugin file asks."""
+        looked: tuple = ({}, {})  # where paths and folders lead on disk, looked up once for both checks
         if not any(f.rule == "claude.settings" for f in self.findings) \
-                and (_claude_settings(named) or self._claude_change(named, glob)):
+                and (_claude_settings(named) or self._claude_change(named, glob, looked)):
             self.flag("ask", "claude.settings",
                       f"`{named}` is a Claude Code settings file: a change there can turn hooks, plugins and this guard off",
                       where)
+        if not any(f.rule == "droid.settings" for f in self.findings) \
+                and (_droid_settings(named) or self._droid_change(named, glob, looked)):
+            self.flag("ask", "droid.settings",
+                      f"`{named}` is a Factory Droid settings or plugin file: a change there can turn hooks, plugins "
+                      "and this guard off", where)
         if opencode_host() and not any(f.rule == "opencode.settings" for f in self.findings) \
                 and self._opencode_change(named, glob):
             self.flag("ask", "opencode.settings",
@@ -1456,21 +1469,30 @@ class _Judge:
 
         return self._changes_from_workdirs(named, glob, changes, lambda n, p: _opencode_settings(n, pattern=p))
 
-    def _claude_change(self, named: str, glob: bool) -> bool:
+    def _claude_change(self, named: str, glob: bool, looked: Optional[tuple] = None) -> bool:
         """Whether writing, moving or removing `named` changes a Claude Code settings or plugin file
         (`settings_paths.writes_guard_off`, as the file tools are judged, and where the path leads on
         this disk; for what a glob matches, where its folder leads: `settings_paths.changes_guard_off`),
         or a folder for what can be put in it, from each folder the command may be in: a `.claude`
-        path written whole is `_claude_settings`, by its name."""
+        path written whole is `_claude_settings`, by its name. `looked`: (paths, folders) already
+        looked up on disk, and those this looks up."""
+        return self._turns_off(named, glob, looked, changes_guard_off, _claude_settings)
+
+    def _droid_change(self, named: str, glob: bool, looked: Optional[tuple] = None) -> bool:
+        """As `_claude_change`, for a Factory Droid settings, hooks or plugin file
+        (`settings_paths.changes_droid_off`; by its name: `_droid_settings`)."""
+        return self._turns_off(named, glob, looked, changes_droid_off, _droid_settings)
+
+    def _turns_off(self, named: str, glob: bool, looked: Optional[tuple], check, by_name) -> bool:
         home = self._native(self.home)
-        real_folders: dict = {}
+        paths, folders = looked if looked is not None else ({}, {})
 
         def changes(path: str, base: str, matched: bool = False) -> bool:
             path, base = self._native(self._joined(path, base)), self._native(base)
-            return changes_guard_off(path, cwd=base, home=home, windows=self._windows,
-                                     real_folders=real_folders if matched else None)
+            return check(path, cwd=base, home=home, windows=self._windows,
+                         real_folders=folders if matched else None, looked=paths)
 
-        return self._changes_from_workdirs(named, glob, changes, lambda n, p: _claude_settings(n))
+        return self._changes_from_workdirs(named, glob, changes, lambda n, p: by_name(n))
 
     def _changes_from_workdirs(self, named: str, glob: bool, changes, by_name) -> bool:
         """`changes(path, folder, matched)` for `named` from each folder the command may be in; by its
@@ -3302,6 +3324,22 @@ def _claude_settings(path: str) -> bool:
         return True
     return len(parts) >= 2 and parts[-2] == ".claude" and any(
         fnmatch.fnmatchcase(n, parts[-1]) for n in _CLAUDE_SETTINGS)
+
+
+def _droid_settings(path: str) -> bool:
+    """A Factory Droid settings or hooks file (`settings.json`, `settings.local.json` or `hooks.json` in
+    a `.factory` folder, its `hooks/hooks.json`), a glob that may name one, anything in a
+    `.factory/plugins` folder, or the `.factory` or `.factory/hooks` folder itself
+    (`settings_paths._droid_config`), by its name. Compared without letter case."""
+    parts = [p for p in path.lower().split("/") if p not in ("", ".")]
+    if parts[-1:] == [".factory"] or parts[-2:] == [".factory", "hooks"]:
+        return True
+    if len(parts) >= 2 and parts[-2] == ".factory" and \
+            any(fnmatch.fnmatchcase(n, parts[-1]) for n in _DROID_FILES + ("hooks", "plugins")):
+        return True
+    if parts[-3:-1] == [".factory", "hooks"] and fnmatch.fnmatchcase("hooks.json", parts[-1]):
+        return True
+    return any(a == ".factory" and b == "plugins" for a, b in zip(parts, parts[1:]))
 
 
 def _opencode_settings(path: str, pattern: bool = False) -> bool:

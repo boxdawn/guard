@@ -29,7 +29,7 @@ from boxdawn_guard import block_log, judgment_log, messages_ko, secret_files, un
 from boxdawn_guard.command_guard import evaluate, evaluate_file_tool
 from boxdawn_guard.rules_bundle import load_stored
 from boxdawn_guard.powershell_guard import evaluate_powershell
-from boxdawn_guard.settings_paths import WRITING_TOOLS, claude_dirs as _claude_dirs, writes_guard_off
+from boxdawn_guard.settings_paths import WRITING_TOOLS, claude_dirs as _claude_dirs, writes_droid_off, writes_guard_off
 
 
 # Reading with these is no less a read, but they get no `onFailure: block`: a
@@ -389,8 +389,9 @@ def _decide(payload: dict) -> dict | None:
             paths = [p for p in paths if isinstance(p, str) and p.strip()]
             cwd = payload.get("cwd")
             cwd = cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()
-            if not any(writes_guard_off(p, cwd=cwd, home=os.path.expanduser("~"), claude_dirs=_claude_dirs())
-                       for p in paths):
+            home = os.path.expanduser("~")
+            if not any(writes_guard_off(p, cwd=cwd, home=home, claude_dirs=_claude_dirs())
+                       or writes_droid_off(p, cwd=cwd, home=home) for p in paths):
                 return None
         else:
             paths = [g for p in paths if isinstance(p, str) for g in _globs(p.strip())]
