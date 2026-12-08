@@ -1,0 +1,9 @@
+{
+  "name": "boxdawn-guard",
+  "displayName": "Boxdawn guard",
+  "version": "0.4.34",
+  "description": "Judges each shell command, and each secret file read or written by name, before Antigravity runs it: deny, ask, or no decision.",
+  "author": "Boxdawn",
+  "homepage": "https://github.com/boxdawn/guard",
+  "license": "FSL-1.1-ALv2"
+}
