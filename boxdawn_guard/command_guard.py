@@ -47,6 +47,7 @@ Value = Optional[str]  # None: only known at run time
 
 _LEVEL = {None: 0, "ask": 1, "deny": 2}
 _MAX_DEPTH = 4  # sh -c inside eval inside sh -c ...
+_REREADS_MOST = 16  # code read a second time with changed values unknown, for one line (see `run`)
 
 _PARSER = Parser(Language(tree_sitter_bash.language()))
 # The grammar takes a word that is just `==` for the start of a comparison: before a line
@@ -231,7 +232,7 @@ RULE_IDS = frozenset({
     "device.app_data", "device.wipe", "device.flash", "wsl.unregister",
     "db.reset", "git.discard_changes", "git.stash_drop", "git.stash", "git.alias", "git.config_command", "rm.history", "iac.auto_approve",
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused",
-    "claude.plugin_off", "claude.settings", "code.encoded", "disk.erase",
+    "claude.plugin_off", "claude.settings", "code.encoded", "disk.erase", "backup.delete",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -553,6 +554,12 @@ class _Judge:
     workdirs: list[Optional[str]] = field(default_factory=list)
     env: dict = field(default_factory=dict)
     known_env: dict = field(default_factory=dict)
+    # The `known_env` names unknown in this reading: a line around this code may have set them
+    # before it runs (`TEMP=~ bash -c 'rm -rf "$TEMP/x"'`). See `run`.
+    known_changed: frozenset = frozenset()
+    line_changed: frozenset = frozenset()  # those code that is no bash line set (see `_known_changed`)
+    line_text: str = ""  # the bash code being judged now, at this depth
+    rereads: int = 0
     made_links: list[str] = field(default_factory=list)  # by this same command: not on disk yet
     reals: dict = field(default_factory=dict)
     grep_ends: list[int] = field(default_factory=list)
@@ -619,6 +626,42 @@ class _Judge:
 
     # entry ──────────────────────────────────────────────────────────────
     def run(self, text: str, depth: int) -> None:
+        """A `known_env` value the code around this code may have changed (`TEMP=~ bash -c …`) is
+        read both ways: as the caller gave it, as before, and unknown. The second reading only adds."""
+        outer = (self.known_changed, self.line_text)
+        changed = self._known_changed()
+        try:
+            if changed <= self.known_changed:
+                self._read(text, depth)
+            elif self.rereads >= _REREADS_MOST:
+                self.flag("ask", "parse.too_deep", "too many values changed before the code that uses them")
+                self.known_changed = changed
+                self._read(text, depth)
+            else:
+                self.rereads += 1
+                start = len(self.reasons)
+                self._read(text, depth)
+                said = len(self.reasons)
+                self.known_changed = changed
+                self._read(text, depth)
+                self._drop_repeats(start, said)
+        finally:
+            self.known_changed, self.line_text = outer
+
+    def _drop_repeats(self, start: int, said: int) -> None:
+        """Drop from what was said after `said` what the reading from `start` said already."""
+        first = Counter(zip(self.reasons[start:said], self.findings[start:said], self.places[start:said]))
+        later = list(zip(self.reasons[said:], self.findings[said:], self.places[said:]))
+        del self.reasons[said:], self.findings[said:], self.places[said:]
+        for row in later:
+            if first[row]:
+                first[row] -= 1
+            else:
+                self.reasons.append(row[0])
+                self.findings.append(row[1])
+                self.places.append(row[2])
+
+    def _read(self, text: str, depth: int) -> None:
         if depth > _MAX_DEPTH:
             self.flag("ask", "parse.too_deep", "commands nested too deep to read")
             return
@@ -630,7 +673,8 @@ class _Judge:
             self.flag("ask", "parse.unreadable", "the shell syntax could not be read")
         if depth == 0:
             self.point_at_part = sum(n.type == "command" for n in _walk(root)) > 1
-        outer = (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text)
+        outer = (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text)
+        self.line_text = text
         self.pipe_text = {}
         self.env = self._collect_env(root)
         self._collect_workdirs(root, depth)
@@ -643,7 +687,23 @@ class _Judge:
         try:
             self._judge_tree(root, depth, 1)
         finally:
-            self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text = outer
+            self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text = outer
+
+    def _known_changed(self) -> frozenset:
+        """The `known_env` names the code judged now may set before a program it starts reads
+        them: set or exported here (`export TMPDIR=~ && sh -c …`, `TEMP=~ bash -c …`), given to
+        `env` (`env TEMP=~ sh -c …`), or not followed (`read`, `eval`, `unset` …: the values were
+        dropped); with those unknown in this reading already. Off a bash line (a PowerShell line,
+        the line that runs a script), those its code set: `line_changed`."""
+        changed = set(self.known_changed)
+        if not self.line_text:
+            return frozenset(changed | self.line_changed)
+        for name in self.known_env:
+            entries = self.env.get(name)
+            if entries is None or any(e[0] != -1 for e in entries) or re.search(
+                    r"(?<![\w$])" + re.escape(name) + r"\\?=", self.line_text):
+                changed.add(name)
+        return frozenset(changed)
 
     def _judge_tree(self, start: Node, depth: int, runs: int) -> None:
         """`runs`: how many times this part is judged already, inside loops over listed values."""
@@ -775,7 +835,8 @@ class _Judge:
 
         env: dict = {"HOME": [(-1, self.home, None)]}
         for name, value in self.known_env.items():
-            env[name] = [(-1, value, None)]
+            if name not in self.known_changed:
+                env[name] = [(-1, value, None)]
         for node in _walk(root):
             if node.type != "variable_assignment":
                 continue
@@ -2058,7 +2119,8 @@ class _Judge:
             if time.monotonic() > self.script_deadline:
                 return
             inner = _Judge(cwd=self._native(base), home=self.home, rules=self.rules,
-                           known_env=self.known_env, deadline=self.script_deadline)
+                           known_env=self.known_env, deadline=self.script_deadline,
+                           line_changed=self._known_changed())
             try:
                 if run is None:
                     inner.run(text, 0)
@@ -2963,6 +3025,28 @@ class _Judge:
             elif where == "outside":
                 self.flag("ask", "rm.outside", f"`security delete-keychain` removes the keychain `{k}`", "outside")
 
+    def _backups(self, name: str, args: list[Value], depth: int) -> None:
+        """What deletes backups or snapshots, or turns backups off, asks: Time Machine (`tmutil`),
+        Windows' shadow copies and backups (`vssadmin`, `wbadmin`, `wmic shadowcopy`). So does
+        what deletes a volume with all it holds (ZFS, Btrfs, LVM), as `diskutil`'s erasing verbs."""
+        words = [a.lower() for a in args if a is not None and not a.startswith(("-", "/"))]
+        first, second = (words + ["", ""])[:2]
+        backup = {"tmutil": first in _TMUTIL_DELETE and f"tmutil {first}",
+                  "vssadmin": (first, second) in (("delete", "shadows"), ("resize", "shadowstorage"))
+                  and f"vssadmin {first} {second}",
+                  "wbadmin": first == "delete" and f"wbadmin delete {second}".rstrip(),
+                  "wmic": "delete" in words and (first == "shadowcopy" or first == "path"
+                                                 and second == "win32_shadowcopy") and "wmic shadowcopy delete"}.get(name)
+        if backup:
+            self.flag("ask", "backup.delete", f"`{backup}` deletes backups or snapshots, or turns them off")
+        volume = {"zfs": first == "destroy" and "zfs destroy", "zpool": first == "destroy" and "zpool destroy",
+                  # btrfs takes a command cut short while it is unambiguous: `btrfs su de`
+                  "btrfs": len(first) >= 2 and "subvolume".startswith(first) and second != ""
+                  and "delete".startswith(second) and "btrfs subvolume delete",
+                  "lvremove": "lvremove", "vgremove": "vgremove"}.get(name)
+        if volume:
+            self.flag("ask", "disk.erase", f"`{volume}` deletes a volume with all it holds")
+
     def _firebase(self, name: str, args: list[Value], depth: int) -> None:
         op = next((a for a in args if a is not None and not a.startswith("-")), "")
         if re.fullmatch(r"(hosting:disable|firestore:delete|database:remove|functions:delete|"
@@ -3032,6 +3116,10 @@ _DISKUTIL_ERASE = frozenset({
     "apfs deletecontainer", "apfs deletevolume", "apfs erasevolume", "apfs deletevolumegroup",
     "cs delete", "cs deletevolume", "appleraid delete",
 })
+# `tmutil` verbs that delete Time Machine backups or local snapshots, or stop the backups.
+_TMUTIL_DELETE = frozenset({
+    "delete", "deletelocalsnapshots", "thinlocalsnapshots", "deleteinprogress", "disable", "removedestination",
+})
 
 
 def _multicall_rest(name: str, args: list[Value]) -> list[Value]:
@@ -3061,6 +3149,9 @@ _HANDLERS = {
     "robocopy": _Judge._mirror, "lftp": _Judge._mirror, "gh": _Judge._gh, "firebase": _Judge._firebase,
     "ssh": _Judge._ssh, "sshpass": _Judge._sshpass, "claude": _Judge._claude, "diskutil": _Judge._diskutil,
     "security": _Judge._security,
+    "tmutil": _Judge._backups, "vssadmin": _Judge._backups, "wbadmin": _Judge._backups, "wmic": _Judge._backups,
+    "zfs": _Judge._backups, "zpool": _Judge._backups, "btrfs": _Judge._backups,
+    "lvremove": _Judge._backups, "vgremove": _Judge._backups,
 }
 
 
