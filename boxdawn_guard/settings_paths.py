@@ -1,6 +1,7 @@
 """Which file a writing tool (`Write`, `Edit`, `MultiEdit`) changes that can turn this guard off,
-by its path as text only: nothing is read or looked up (OpenCode's files, `writes_opencode_off`, are
-also followed on disk). Standard library only, so that the hook
+by its path as text only: nothing is read or looked up, but a Windows short (8.3) name (OpenCode's
+files, `writes_opencode_off`, and the shell's, `writes_guard_off(on_disk=True)`, are also followed
+on disk). Standard library only, so that the hook
 can let an ordinary change through before the judging code loads (`ordinary_change`, used by
 `packaging/guard_entry.py`), which is most of the hook's time."""
 from __future__ import annotations
@@ -21,6 +22,7 @@ def claude_dirs() -> dict:
     return {k: os.environ[k] for k in _CLAUDE_DIRS if os.environ.get(k, "").strip()}
 
 
+_SHORT_NAME = re.compile(r"~\d")  # a part written as a short (8.3) name: `CLAUDE~1`, `SETTIN~1.JSO`
 _DEVICE_DRIVE = re.compile(r"^(?://[?.]/(?:globalroot/(?:\?\?|global\?\?|dosdevices)/)?|/\?\?/)(?=[a-z]:)", re.I)
 _PLUGIN_FOLDERS = ("plugins", "cowork_plugins")
 
@@ -75,11 +77,13 @@ def writes_guard_off(path: str, *, cwd: str, home: str, claude_dirs: Optional[di
     path as text only (`_turns_guard_off`): nothing is read or looked up. On Windows the path
     is read as Windows reads it (`_path_text`); elsewhere both that way and as the system reads
     it (`_posix_text`), and either one counts. `on_disk`: also by where it leads on this disk, as
-    `writes_opencode_off` reads it (a link or a short (8.3) name of a file that is there)."""
+    `writes_opencode_off` reads it (a link or a short (8.3) name of a file that is there); on
+    Windows a path or folder written with a short name (`CLAUDE~1`) is looked up so in any case."""
     readers = [lambda p: _path_text(p, cwd, home, windows=windows)]
     if not windows:
         readers.append(lambda p: _posix_text(p, cwd, home))
-    if on_disk and windows == (os.name == "nt"):
+    if (on_disk and windows == (os.name == "nt")) \
+            or (windows and os.name == "nt" and _SHORT_NAME.search(path + "/" + cwd)):
         readers.append(lambda p: _real_text(p, cwd, home, windows))
     for read in readers:
         folders = {name: read(folder) for name, folder in (claude_dirs or {}).items()}

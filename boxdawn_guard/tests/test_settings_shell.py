@@ -105,6 +105,29 @@ def test_a_short_name_of_a_settings_file_that_is_there(tmp_path):
         assert judged(command, cwd=cwd, home=home) == ("ask", True), command
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="short (8.3) names are Windows'")
+def test_a_file_tool_given_a_short_name_of_a_settings_file(tmp_path):
+    """Write and Edit look a path up on disk only when a part of it is written as a short name."""
+    import json
+
+    from boxdawn_guard.command_guard import evaluate_file_tool
+    from boxdawn_guard.settings_paths import ordinary_change
+    proj = tmp_path / "proj"
+    (proj / ".claude").mkdir(parents=True)
+    (proj / ".claude" / "settings.json").write_text("{}")
+    short = _short(str(proj / ".claude" / "settings.json")).replace("\\", "/")
+    if short.endswith("/settings.json") or "/.claude/" in short:
+        pytest.skip("this volume makes no short names")
+    cwd = str(proj).replace("\\", "/")
+    for path in (short, ".claude/" + short.rsplit("/", 1)[-1], short.rsplit("/", 2)[-2] + "/settings.json"):
+        v = evaluate_file_tool("Write", [path], cwd=cwd, home=str(tmp_path), rules=RULES)
+        assert v.decision == "ask", path
+        payload = {"tool_name": "Write", "tool_input": {"file_path": path}, "cwd": cwd}
+        assert not ordinary_change(json.dumps(payload).encode()), path
+    v = evaluate_file_tool("Write", ["notes~1.txt"], cwd=cwd, home=str(tmp_path), rules=RULES)
+    assert v.decision is None
+
+
 @needs_helper
 @pytest.mark.parametrize("command", [
     "Set-Location .claude; Set-Content settings.json '{}'",

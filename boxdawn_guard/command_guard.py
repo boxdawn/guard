@@ -334,7 +334,8 @@ def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rule
                        unattended: bool = False, claude_dirs: Optional[dict] = None) -> Verdict:
     """Claude Code's file tools: no shell to read, only the paths they were given. A reading
     tool asks for a secret file; a writing tool asks for a file whose change can turn this
-    guard off (`_turns_guard_off`), judged on the path as written: nothing is looked up.
+    guard off (`_turns_guard_off`), judged on the path as written: nothing is looked up but a
+    Windows short (8.3) name (`writes_guard_off`).
     `claude_dirs`: the session's `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_PLUGIN_CACHE_DIR`,
     `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA`, those that are set."""
     judge = _Judge(cwd=cwd, home=home, rules=rules)
