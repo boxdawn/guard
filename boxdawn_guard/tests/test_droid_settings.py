@@ -128,6 +128,12 @@ def test_claude_codes_own_session_asks_too(droid_home):
     assert "Factory Droid settings or plugin file" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
+def test_a_spelled_out_secret_file_beside_it_keeps_its_rule():
+    # Both readings ask; the secret file only the second reads stays, for hosts that refuse it (Codex).
+    v = evaluate("cat $'.env'; echo x > .factory/settings.json", cwd=CWD, home=HOME, rules=RULES)
+    assert v.decision == "ask" and {f.rule for f in v.findings} == {"droid.settings", "secret.read"}
+
+
 def test_windows_paths():
     cwd, home = "C:/Users/me/proj", "C:/Users/me"
     for command in ("echo x > 'C:\\Users\\me\\.factory\\settings.json'", "echo x > .FACTORY/Settings.Local.json",
