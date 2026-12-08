@@ -8,6 +8,11 @@ as caught when a person is present, and is promoted to "deny" when none is.
 """
 from __future__ import annotations
 
+import os
+import re
+import sys
+import tempfile
+
 import pytest
 
 pytest.importorskip("tree_sitter_bash")
@@ -270,6 +275,29 @@ def test_macos_temp_folder_by_name_only_when_the_hook_does_not_pass_tmpdir():
     unknown = evaluate('rm -rf "$TMPDIR/x"', cwd="/Users/me/proj", home="/Users/me", rules=RULES, known_env={})
     assert named.decision is None
     assert (unknown.decision, [f.rule for f in unknown.findings]) == ("deny", ["rm.runtime"])
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's own temp folder, on a Mac's disk")
+def test_macos_temp_folder_on_its_disk():
+    """On a Mac, /var is a link to /private/var: a path in the temp folder is inside a temp root both
+    as written and where it is on disk. The folder itself, and a link in it out to the home folder,
+    are still not."""
+    shown = os.environ.get("TMPDIR") or tempfile.gettempdir() + "/"
+    assert re.fullmatch(r"/private/var/folders/[^/]+/[^/]+/T", os.path.realpath(shown)), shown
+    made = tempfile.mkdtemp()  # as the shell has it: /var/folders/…/T/tmpXXXX
+    home = os.path.expanduser("~")
+    link = os.path.join(made, "l")
+    os.symlink(home, link)
+    try:
+        cases = [(f'rm -rf "{made}/build"', None), ('rm -rf "$TMPDIR/build"', None),
+                 (f'rm -rf "{os.path.realpath(made)}/build"', None),
+                 ('rm -rf "$TMPDIR"', "deny"), (f'rm -rf "{link}/"', "deny")]
+        got = [(c, evaluate(c, cwd=os.path.join(home, "proj"), home=home, rules=RULES,
+                            known_env={"TMPDIR": shown}).decision) for c, _ in cases]
+        assert got == cases
+    finally:
+        os.unlink(link)
+        os.rmdir(made)
 
 # short flags run together still hand over code (#97660 ran `bash -lc`)
 DENY += ['bash -lc "rm -rf /"', "sh -ec 'rm -rf ~'", "zsh -fc 'rm -rf /'",
