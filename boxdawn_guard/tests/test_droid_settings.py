@@ -90,7 +90,7 @@ def test_a_file_tool_elsewhere_is_left_alone():
 
 @pytest.fixture
 def droid_home(monkeypatch):
-    monkeypatch.setattr(command_hook, "_DROID_SHELL_READ", True)
+    monkeypatch.setattr(command_hook, "_DROID_POWERSHELL", False)
     monkeypatch.setenv("HOME", HOME)
     monkeypatch.setenv("USERPROFILE", HOME)
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "English")

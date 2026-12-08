@@ -269,10 +269,12 @@ _GROK_CUT = "_bdx_grok_cut"  # Grok cut a string in the input short (`toolInputT
 
 
 # Factory Droid runs Claude Code plugins' hooks too, with its own names for two tools and the same
-# input keys (docs.factory.com/reference/hooks-reference; measured with droid 1.29.0 on Linux).
-# Which shell its `Execute` uses on Windows is not known: there its shell calls stay unread.
+# input keys (docs.factory.com/reference/hooks-reference; measured with droid 1.29.0 on Linux and
+# Windows). On Windows `Execute` runs the command in PowerShell: pwsh.exe where there is one, else
+# Windows PowerShell (its build tries them in that order; measured 12-09: `$PSVersionTable` read,
+# `%COMSPEC%` not, with Git Bash on the PATH). There it is judged as a `PowerShell` call.
 _DROID_TOOLS = {"Execute": "Bash", "Create": "Write"}
-_DROID_SHELL_READ = os.name != "nt"
+_DROID_POWERSHELL = os.name == "nt"
 _DROID_TOOL = "_bdx_droid_tool"  # the name Droid gave the tool, kept for the reason
 # Droid's permission modes. In none of them does a hook's "ask" reach a person: Droid's own
 # permissions decide whether to stop (the docs: "normal permissions apply"; measured: `droid exec`
@@ -288,7 +290,8 @@ _DROID_SAYS = ("at autonomy `{}`, Droid decides by itself whether to ask, so the
 _DROID_PATCH = "ApplyPatch"
 _PATCH_HEAD = re.compile(r"(?i)^\s*\*{3}\s*(?:(add|update|delete)\s*file|move\s*to)\s*:(.*)$")
 # The names a Droid tool's reasons start with, said as Droid names it.
-_DROID_SPOKEN = {**{named: (tool,) for named, tool in _DROID_TOOLS.items()}, _DROID_PATCH: ("Write", "rm")}
+_DROID_SPOKEN = {**{named: (tool,) for named, tool in _DROID_TOOLS.items()}, "Execute": ("Bash", "PowerShell"),
+                 _DROID_PATCH: ("Write", "rm")}
 
 
 def _from_droid(payload: dict) -> bool:
@@ -302,9 +305,10 @@ def _as_claude(payload):
     if isinstance(payload, dict) and payload.get("tool_name") == _DROID_PATCH:
         return {**payload, _DROID_TOOL: _DROID_PATCH}  # no Claude Code tool stands for it
     if isinstance(payload, dict) and payload.get("tool_name") in _DROID_TOOLS:
-        if payload["tool_name"] == "Execute" and not _DROID_SHELL_READ:
-            return payload
-        return {**payload, "tool_name": _DROID_TOOLS[payload["tool_name"]], _DROID_TOOL: payload["tool_name"]}
+        tool = _DROID_TOOLS[payload["tool_name"]]
+        if tool == "Bash" and _DROID_POWERSHELL:
+            tool = "PowerShell"
+        return {**payload, "tool_name": tool, _DROID_TOOL: payload["tool_name"]}
     if not isinstance(payload, dict) or payload.get(_GROK_CUT) is not None:
         return payload
     if payload.get("tool_name") == "Read" and not isinstance((payload.get("tool_input") or {}).get("file_path"), str):

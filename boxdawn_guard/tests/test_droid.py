@@ -4,6 +4,8 @@ permission modes does a hook's ask reach the person (Droid's own permissions dec
 read-only tools through, and `droid exec` ran the call), so a Droid call's ask is a deny."""
 from __future__ import annotations
 
+import os
+
 import pytest
 
 pytest.importorskip("tree_sitter_bash")
@@ -30,7 +32,7 @@ def why(out):
 
 @pytest.fixture(autouse=True)
 def _posix_home(monkeypatch):
-    monkeypatch.setattr(command_hook, "_DROID_SHELL_READ", True)
+    monkeypatch.setattr(command_hook, "_DROID_POWERSHELL", False)
     monkeypatch.setenv("HOME", "/home/me")
     monkeypatch.setenv("USERPROFILE", "/home/me")
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "English")
@@ -129,12 +131,23 @@ def test_going_back_to_a_snapshot_says_why_in_droids_terms():
     assert "at autonomy `auto-high`" in why(out) and "nobody is present" not in why(out)
 
 
-def test_on_windows_its_shell_calls_stay_unread(monkeypatch):
-    # Which shell `Execute` uses there is not known.
-    monkeypatch.setattr(command_hook, "_DROID_SHELL_READ", False)
-    assert command_hook.decide(droid("Execute", "auto-high", command="git push --force", summary="x")) is None
-    assert said(command_hook.decide(droid("Create", "auto-high", file_path=CWD + "/.claude/settings.json",
-                                          content="{}"))) == "deny"
+def test_on_windows_execute_is_a_powershell_call(monkeypatch):
+    # There `Execute` runs PowerShell: pwsh.exe, else Windows PowerShell (measured with droid 1.29.0).
+    monkeypatch.setattr(command_hook, "_DROID_POWERSHELL", True)
+    seen = command_hook._as_claude(droid("Execute", "auto-high", command="git push --force", summary="x"))
+    assert seen["tool_name"] == "PowerShell" and seen[command_hook._DROID_TOOL] == "Execute"
+    assert command_hook._as_claude(droid("Create", "auto-high", file_path="x", content=""))["tool_name"] == "Write"
+
+
+@pytest.mark.skipif(not (os.environ.get("BDX_PSPARSE") and os.path.isfile(os.environ["BDX_PSPARSE"])),
+                    reason="BDX_PSPARSE (bdxpsparse.exe) not built")
+def test_on_windows_a_powershell_line_is_judged_and_named_as_droid_names_the_tool(monkeypatch):
+    monkeypatch.setattr(command_hook, "_DROID_POWERSHELL", True)
+    out = command_hook.decide(droid("Execute", "auto-high", command="git push --force origin main", summary="x"))
+    assert said(out) == "deny" and "`PowerShell`" not in why(out)
+    out = command_hook.decide(droid("Execute", "auto-high", command="git reset --hard", summary="x"))
+    assert said(out) == "deny" and "at autonomy `auto-high`" in why(out)
+    assert said(command_hook.decide(droid("Execute", "auto-high", command="Get-ChildItem", summary="x"))) is None
 
 
 def test_main_reads_droids_input(monkeypatch, capsys):
