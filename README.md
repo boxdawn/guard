@@ -6,7 +6,7 @@
     <a href="https://github.com/boxdawn/guard/releases/latest"><img src="https://img.shields.io/github/v/release/boxdawn/guard?label=release" alt="Latest release" /></a>
     <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-FSL--1.1--ALv2%20(source--available)-blue" alt="License: FSL-1.1-ALv2, source-available" /></a>
     <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, Linux" />
-    <img src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Copilot%20CLI%20%7C%20Grok%20Build%20%7C%20Codex%20CLI-79A9E8" alt="Claude Code, GitHub Copilot CLI, Grok Build, OpenAI Codex CLI" />
+    <img src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Copilot%20CLI%20%7C%20Grok%20Build%20%7C%20Codex%20CLI%20%7C%20Antigravity%20CLI-79A9E8" alt="Claude Code, GitHub Copilot CLI, Grok Build, OpenAI Codex CLI, Antigravity CLI" />
   </p>
   <p>
     <a href="#install">Install</a> ·
@@ -113,6 +113,33 @@ File edits (`apply_patch`) and Codex's other tools get no decision. When the gua
 </details>
 
 <details>
+<summary><b>Antigravity CLI</b></summary>
+
+Since 0.4.35.
+
+```
+agy plugin install https://github.com/boxdawn/guard-copilot/tree/v0.4.35/antigravity
+```
+
+agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.35`: it replaces the installed copy.
+
+The same rules judge, before agy runs it:
+
+- each shell command (`run_command`). On Windows agy runs commands in Windows PowerShell, so each is judged under both the PowerShell and the Bash rules, as in Grok Build's desktop app;
+- the Python of each workflow (`run_workflow`), which agy runs in its own interpreter: judged as `python3 -c` with that code would be;
+- the file a `read_file`, `write_file` or `edit_file` call names, as Claude Code's Read, Write and Edit.
+
+When the guard asks, agy puts the command to you, even when one of your allow rules covers it. With nobody there to approve (`--dangerously-skip-permissions`, or Tool Permission `always-proceed` or `proceed-in-sandbox`), agy would run it without asking, so an ask is a deny. agy does not tell a hook which of these applies. The guard reads the command line of the agy that started it, and agy's settings file, on each call; when it finds no agy, it takes nobody to be there.
+
+agy runs a command when its hook fails or runs past its 30 seconds. The guard's launcher denies when the guard program does not answer, but if the launcher itself cannot start, agy runs the command. Messages are in English, or in Korean on a Korean system. No snapshots and no deny and ask record in agy.
+
+`agy plugin import claude` brings over the Claude Code plugin's hooks file rather than this edition. Imported from Claude Code's guard 0.4.35, the guard denied `git push --force` in our tests, but that hooks file does not cover `read_file`; imported from an earlier version, the guard did not run at all. Install with the line above instead.
+
+Tested with agy 1.5.25 and a stand-in model, installed with the line above on Windows and on Linux (WSL). With `--dangerously-skip-permissions`, `git push --force` and reading `.env` (by a command and by `read_file`) were denied, and `echo` ran. With allow rules for those commands and no flag, reading `.env` was put to the person; `agy -p`, which cannot ask, refused it. agy's interactive approval prompt was checked on Linux only. Not run on macOS, nor with a Google account.
+
+</details>
+
+<details>
 <summary><b>For a team or company</b></summary>
 
 An administrator can turn the guard on for everyone with Claude Code's [managed settings](https://code.claude.com/docs/en/managed-settings): the file `/etc/claude-code/managed-settings.json` on Linux and WSL, `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `C:\Program Files\ClaudeCode\managed-settings.json` on Windows, or the same settings through MDM. As in [plugins for organizations](https://code.claude.com/docs/en/plugins/org):
@@ -148,6 +175,7 @@ Using the guard? Tell us in one line: [github.com/boxdawn/guard/discussions/141]
 | **GitHub Copilot CLI** | Commands from its `powershell` and `bash` tools; typing into a running shell (`write_powershell`, `write_bash`) always asks | Yes | Yes, when you run `/boxdawn-guard:undo` in a session; putting files back asks you, and is refused in `copilot -p` and autopilot | Copilot CLI 1.0.106 and 1.0.121, Windows · 1.0.121, Linux (WSL) |
 | **Grok Build** (formerly Cursor) | Desktop app: shell commands, and a secret-file read is denied · Terminal: shell (not on Windows: there its shell calls get no decision), file-read and search calls | Desktop app: yes for shell commands; the app's own card may not show the reason · Terminal: not checked | Desktop: No · Terminal: not checked | Desktop: Cursor 3.28.7, Windows (four commands) · Terminal: grok 2.0.9 and 2.0.13, Linux (WSL) |
 | **OpenAI Codex CLI** | Shell commands only | No. Codex takes no ask: what the guard denies is denied; what it would ask about goes on to Codex's own approvals when someone is there, and is denied when nobody is there. Reading or sending a secret file is denied either way. | No | Codex CLI 0.174.0, Windows and Linux (WSL) |
+| **Antigravity CLI** | Shell commands · workflow scripts (`run_workflow`) · the file a `read_file`, `write_file` or `edit_file` call names | Yes, even past your allow rules. With nobody there to approve (`--dangerously-skip-permissions`, Tool Permission `always-proceed` or `proceed-in-sandbox`) an ask becomes a deny | No | agy 1.5.25, Windows and Linux (WSL) |
 
 Each agent's own limits are under its install steps above. The rules are the same everywhere.
 
