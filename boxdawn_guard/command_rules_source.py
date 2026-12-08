@@ -101,7 +101,10 @@ def default_command_rules() -> CommandRules:
         # Claude Code's memory folders: the agent is meant to write its notes
         # there. Only these; the rest of ~/.claude (settings, credentials,
         # this guard's own install) stays outside.
+        # macOS gives each user a temp folder of their own (its $TMPDIR, where
+        # mktemp makes things): /var/folders/<2>/<name>/T, /private/var/… on disk.
         scratch_dirs=("/tmp", "/var/tmp", "/private/tmp", "~/AppData/Local/Temp",
+                      "/var/folders/*/*/T", "/private/var/folders/*/*/T",
                       "~/.claude/projects/*/memory"),
         unattended_modes=frozenset({"bypassPermissions", "dontAsk"}),
     )
