@@ -270,6 +270,12 @@ CASES = [
     (r"$h = @{ Path = 'README.md' }; Get-Content @h", None, []),
     (r"$h = @{ Path = '.env' }; $h.Path = 'x'; Get-Content @h", None, []),  # changed before it is used
     (r"$h = @{ Path = '.env' }; Set-Variable h @{ Path = 'x' }; Get-Content @h", None, []),
+    # another start of -File (`-fi`) is still read on past, as before
+    (r"pwsh -fi -c 'git push -f origin main'", "deny", ["git.push_force"]),
+    (r"powershell -fil -nop -c 'Get-Content .env'", "ask", ["secret.read"]),
+    (r"pwsh -fi -ec RwBlAHQALQBEAGEAdABlAA==", "ask", ["code.encoded"]),
+    (r"'git push -f origin main' | pwsh -fi -NoProfile", "deny", ["git.push_force"]),
+    (r"Start-Process pwsh -ArgumentList '-fi','-c','git push -f origin main'", "deny", ["git.push_force"]),
 ]
 
 

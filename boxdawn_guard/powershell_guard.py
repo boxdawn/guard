@@ -906,7 +906,12 @@ class _PowerShell:
                 rest = args[i + 1:]
                 if fed and (not rest or rest[0] == "-" or rest[0] in _STDIN_FILES):
                     self._run_or_ask(text, depth)
-                return
+                    if flag not in ("file", "f"):
+                        fed = False  # read once
+                if flag in ("file", "f"):
+                    return
+                # Any other start of the name (`-fi`) was read as an unknown switch, and what came
+                # after it judged (`pwsh -fi -c …`): it still is, a new reading only adds.
         if fed:
             self._run_or_ask(text, depth)
 
