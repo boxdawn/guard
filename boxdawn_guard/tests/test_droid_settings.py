@@ -146,6 +146,26 @@ def test_an_apply_patch_names_itself_and_deletes_as_rm(droid_home):
     assert reason.count("run it yourself") == 1
 
 
+@pytest.mark.parametrize("brk", ["\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", " ", " "])
+def test_a_line_break_python_knows_inside_a_header_path_hides_nothing(droid_home, brk):
+    # A patch is split at `\n`: `a<break>/../.factory/settings.json` is the settings file.
+    for head in ("*** Add File: ", "*** Update File: ", "*** Delete File: "):
+        out = command_hook.decide(patch(head + "a" + brk + "/../.factory/settings.json", "+{}"))
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny", (head, brk)
+
+
+def test_a_file_moved_away_from_outside_the_project_is_refused(droid_home):
+    out = command_hook.decide(patch("*** Update File: ../../outside.txt", "*** Move to: in.txt", "@@", "-a", "+b"))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert command_hook.last_rules() == {"rm.outside"}
+
+
+@pytest.mark.parametrize("name", ["*.py", "a[1].txt", "x?y.txt", "src/[slug].py", "*"])
+def test_a_deleted_name_with_pattern_characters_is_that_name(droid_home, name):
+    assert command_hook.decide(patch("*** Delete File: " + name)) is None
+    assert command_hook.decide(patch("*** Delete File: ../" + name))["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
 def test_an_ordinary_apply_patch_is_left_alone(droid_home):
     assert command_hook.decide(patch("*** Add File: src/a.py", "+x", "*** Update File: README.md", "@@",
                                      "*** Delete File: src/old.py", "*** Update File: b.py",

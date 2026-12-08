@@ -284,7 +284,7 @@ _DROID_SAYS = ("at autonomy `{}`, Droid decides by itself whether to ask, so the
 # Droid's `ApplyPatch`, which GPT-5 models get in place of Create and Edit: `{"input": <the patch>}`, with
 # the files in its headers relative to the folder Droid runs in; a deny applies none of it (measured with
 # droid 1.29.0 on Linux, 12-09). A file it adds, changes or moves to is judged as one `Write` writes, a
-# file it deletes as one `rm` removes. Headers are read more loosely than a patch is.
+# file it deletes or moves away as one `rm` removes. Headers are read more loosely than a patch is.
 _DROID_PATCH = "ApplyPatch"
 _PATCH_HEAD = re.compile(r"(?i)^\s*\*{3}\s*(?:(add|update|delete)\s*file|move\s*to)\s*:(.*)$")
 # The names a Droid tool's reasons start with, said as Droid names it.
@@ -523,12 +523,20 @@ def _patch_files(tool_input) -> tuple[list[str], list[str]] | None:
     if not isinstance(patch, str):
         return None
     written, deleted = [], []
-    for line in patch.splitlines():
-        head = _PATCH_HEAD.match(line)
-        path = head.group(2).strip() if head else ""
-        if path:
-            (deleted if (head.group(1) or "").lower() == "delete" else written).append(path)
-    return written, deleted
+    # Lines as split at `\n` alone (as a patch is) and at every line break Python knows, both read.
+    for lines in (patch.split("\n"), patch.splitlines()):
+        updated = None
+        for line in lines:
+            head = _PATCH_HEAD.match(line)
+            path = head.group(2).strip() if head else ""
+            if not path:
+                continue
+            kind = (head.group(1) or "move").lower()
+            (deleted if kind == "delete" else written).append(path)
+            if kind == "move" and updated:
+                deleted.append(updated)  # a file moved away is gone from where it was
+            updated = path if kind == "update" else None
+    return list(dict.fromkeys(written)), list(dict.fromkeys(deleted))
 
 
 def _patch_verdict(written: list[str], deleted: list[str], known_env: dict, where: dict):
@@ -537,7 +545,10 @@ def _patch_verdict(written: list[str], deleted: list[str], known_env: dict, wher
     if written:
         parts.append(evaluate_file_tool("Write", written, claude_dirs=_claude_dirs(), **where))
     if deleted:
-        parts.append(evaluate("rm -f -- " + " ".join(shlex.quote(p) for p in deleted), known_env=known_env, **where))
+        # A patch names each file as it is: `*`, `?` and `[`, which the shell rules read as a pattern
+        # even quoted, stand in as a plain letter (no such name is a settings file either).
+        line = "rm -f -- " + " ".join(shlex.quote(re.sub(r"[*?\[]", "_", p)) for p in deleted)
+        parts.append(evaluate(line, known_env=known_env, **where))
     parts = [v for v in parts if v.decision is not None]
     if len(parts) < 2:
         return parts[0] if parts else None
