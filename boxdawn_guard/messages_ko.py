@@ -14,6 +14,8 @@ _TABLE = (
     ("the guard could not read this command ({})", "차단기가 이 명령을 읽지 못했습니다 ({0})"),
     ("the guard could not read the code `{}` runs", "`{0}`: 실행할 코드를 차단기가 읽지 못했습니다"),
     ("commands nested too deep to read", "명령이 너무 깊게 겹쳐 있어 읽지 못했습니다"),
+    ("too many values changed before the code that uses them",
+     "값을 바꾼 뒤 그 값을 쓰는 코드가 너무 많아 다 읽지 못했습니다"),
     ("the shell syntax could not be read", "이 명령은 문법을 읽지 못해 안전한지 확인하지 못했습니다"),
     ("the PowerShell syntax could not be read", "이 PowerShell 명령은 문법을 읽지 못해 안전한지 확인하지 못했습니다"),
     ("the PowerShell reader of this guard is missing", "차단기의 PowerShell 판독기가 없습니다"),

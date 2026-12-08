@@ -46,6 +46,14 @@ def test_a_name_left_alone_keeps_its_value(command):
     assert bash(command) is None
 
 
+def test_past_sixteen_second_readings_the_line_asks():
+    line = "; ".join(["TMPDIR=~ bash -c 'true'"] * 16)
+    assert bash(line) is None
+    v = evaluate(line + "; TMPDIR=~ bash -c 'true'", cwd="/work/proj", home="/home/me", rules=RULES,
+                 known_env=dict(TMP))
+    assert v is not None and v.decision == "ask" and [f.rule for f in v.findings] == ["parse.too_deep"]
+
+
 _helper = os.environ.get("BDX_PSPARSE")
 needs_reader = pytest.mark.skipif(not (_helper and os.path.isfile(_helper)),
                                   reason="BDX_PSPARSE (bdxpsparse.exe) not built")
