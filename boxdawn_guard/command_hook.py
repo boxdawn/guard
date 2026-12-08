@@ -268,8 +268,27 @@ _GROK_CD = "_bdx_grok_cd"  # the `cd -- … && ` put in front for judging, taken
 _GROK_CUT = "_bdx_grok_cut"  # Grok cut a string in the input short (`toolInputTruncated`)
 
 
+# Factory Droid runs Claude Code plugins' hooks too, with its own names for two tools and the same
+# input keys (docs.factory.com/reference/hooks-reference; measured with droid 1.29.0 on Linux).
+# Which shell its `Execute` uses on Windows is not known: there its shell calls stay unread.
+_DROID_TOOLS = {"Execute": "Bash", "Create": "Write"}
+_DROID_SHELL_READ = os.name != "nt"
+_DROID_TOOL = "_bdx_droid_tool"  # the name Droid gave the tool, kept for the reason
+# Droid's permission modes. In none of them does a hook's "ask" reach a person: Droid's own
+# permissions decide whether to stop (the docs: "normal permissions apply"; measured: `droid exec`
+# runs it), and those let read-only tools through unasked. So a Droid call's ask is a deny; one
+# known by its tool name to come from Droid is one whatever its mode says.
+_DROID_MODES = frozenset({"off", "spec", "auto-low", "auto-medium", "auto-high"})
+_DROID_SAYS = ("at autonomy `{}`, Droid decides by itself whether to ask, so the guard cannot ask you: "
+               "run it yourself if you mean it")
+
+
 def _as_claude(payload):
-    """A Grok Build hook input as the Claude Code one it stands for; anything else as it is."""
+    """A Grok Build or Droid hook input as the Claude Code one it stands for; anything else as it is."""
+    if isinstance(payload, dict) and payload.get("tool_name") in _DROID_TOOLS:
+        if payload["tool_name"] == "Execute" and not _DROID_SHELL_READ:
+            return payload
+        return {**payload, "tool_name": _DROID_TOOLS[payload["tool_name"]], _DROID_TOOL: payload["tool_name"]}
     if not isinstance(payload, dict) or payload.get(_GROK_CUT) is not None:
         return payload
     if payload.get("tool_name") == "Read" and not isinstance((payload.get("tool_input") or {}).get("file_path"), str):
@@ -390,11 +409,13 @@ def _decide(payload: dict) -> dict | None:
     rules, bundle_exp = load_stored(data_dir)
     known_env = {k: os.environ[k] for k in ("TEMP", "TMP", "TMPDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
                  if os.environ.get(k)}
+    mode = payload.get("permission_mode")
+    droid = payload.get(_DROID_TOOL) is not None or (isinstance(mode, str) and mode in _DROID_MODES)
     where = {
         "cwd": payload.get("cwd") or os.getcwd(),
         "home": os.path.expanduser("~"),
         "rules": rules,
-        "unattended": payload.get("permission_mode") in rules.unattended_modes,
+        "unattended": droid or mode in rules.unattended_modes,
     }
     global _last_verdict
     if tool in _FILE_TOOLS:
@@ -422,7 +443,8 @@ def _decide(payload: dict) -> dict | None:
             return {"hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny" if where["unattended"] else "ask",
-                "permissionDecisionReason": "Boxdawn guard: " + _said(reasons, verdict.places if asked else ()),
+                "permissionDecisionReason": "Boxdawn guard: " + _said(_for_droid(reasons, payload) if droid else reasons,
+                                                                      verdict.places if asked else ()),
                 **{k: v for k, v in kept_out.items() if k in ("updatedInput", "additionalContext")},
             }}
     if verdict is None or verdict.decision is None:
@@ -444,8 +466,25 @@ def _decide(payload: dict) -> dict | None:
     return {"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": verdict.decision,
-        "permissionDecisionReason": "Boxdawn guard: " + _said(verdict.reasons, verdict.places),
+        "permissionDecisionReason": "Boxdawn guard: " + _said(
+            _for_droid(verdict.reasons, payload) if droid else verdict.reasons, verdict.places),
     }}
+
+
+def _for_droid(reasons, payload):
+    """A Droid call's reasons in Droid's terms: the ask that became a deny says why, and the tool
+    is named as Droid named it."""
+    mode = payload.get("permission_mode")
+    mode = mode if isinstance(mode, str) and mode else "unknown"
+    named = payload.get(_DROID_TOOL)
+    out = []
+    for r in reasons:
+        if r == "nobody is present to approve it":
+            r = _DROID_SAYS.format(mode)
+        elif named and r.startswith(f"`{_DROID_TOOLS[named]}` "):
+            r = f"`{named}` " + r[len(_DROID_TOOLS[named]) + 3:]
+        out.append(r)
+    return out
 
 
 def _copies_to_go_back_to(payload: dict, data_dir: str | None) -> bool:
