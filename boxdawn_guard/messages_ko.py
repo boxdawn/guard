@@ -151,6 +151,10 @@ _TABLE = (
     ("`firebase {}` deletes or takes down cloud resources", "`firebase {0}`: 클라우드 자원을 지우거나 내립니다"),
     ("`{}` runs code written in Base64", "`{0}`: Base64 로 감춘 코드를 실행합니다"),
     ("`{}` erases a disk or volume", "`{0}`: 디스크나 볼륨을 지웁니다"),
+    ("`{}` reads secrets held in the macOS keychain", "`{0}`: macOS 키체인에 든 비밀을 읽습니다"),
+    ("`security delete-keychain` removes the keychain `{}`", "`security delete-keychain`: 키체인을 지웁니다: `{0}`"),
+    ("`security delete-keychain` removes a keychain known only at run time",
+     "`security delete-keychain`: 실행해야만 알 수 있는 키체인을 지웁니다"),
     ("`{}` makes a new file system on a disk, erasing what it held",
      "`{0}`: 디스크에 새 파일 시스템을 만들어 있던 내용을 지웁니다"),
     # phones and other devices
