@@ -3812,7 +3812,9 @@ def _powershell_runs_stdin(name: str, args: list[Value], rules: CommandRules) ->
         # `-c` as the last word: the bash grammar drops a lone `-` before a here-document
         return code[1] == "-" or code[0] == len(args) - 1
     at = _script_candidates(name, args, rules)
-    return not at or args[at[-1]] == "-"
+    # `pwsh -File /dev/stdin` is taken as stdin: Windows PowerShell 5.1 refuses a file without
+    # the .ps1 ending, pwsh on Linux was not checked, and reading it can only add a decision
+    return not at or args[at[-1]] == "-" or args[at[-1]] in _STDIN_FILES
 
 
 def _ps_decoded(value: Value) -> Value:
