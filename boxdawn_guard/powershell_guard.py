@@ -984,6 +984,8 @@ class _PowerShell:
         if _provider(t):
             return "outside"
         if re.match(r"^[A-Za-z]:(?![\\/])", t) and len(t) > 2:
+            if t[:2].lower() == self.j.cwd[:2].lower():  # on this drive, from the folder the line is in
+                self.j._settings_change(t[2:].replace("\\", "/"), bool(re.search(r"[*?\[]", t)), "unknown")
             return "unknown"  # C:file is relative to that drive's own current directory
         return self.j._where(t, removes_link)
 

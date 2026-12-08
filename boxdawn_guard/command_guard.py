@@ -42,7 +42,8 @@ from tree_sitter import Language, Node, Parser
 from boxdawn_guard import secret_files
 from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apart to load fast
     _CLAUDE_SETTINGS, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS, _path_text, _posix_text,
-    _text_where, _turns_guard_off, opencode_dirs, opencode_host, writes_guard_off, writes_opencode_off)
+    _text_where, _turns_guard_off, changes_guard_off, opencode_dirs, opencode_host, writes_guard_off,
+    writes_opencode_off)
 
 Value = Optional[str]  # None: only known at run time
 
@@ -1384,6 +1385,7 @@ class _Judge:
         named = target
         keep_last = removes_link and not re.search(r"[*?\[]", target) and not target.endswith("/")
         if target.startswith("~") and not (target == "~" or target.startswith("~/")):
+            self._settings_change(named, bool(re.search(r"[*?\[]", target)), "outside")
             return "outside"  # ~user
         glob = re.search(r"[*?\[]", target)
         through_glob = None
@@ -1419,18 +1421,22 @@ class _Judge:
                     self.flag("ask", "link.same_command", f"`{target}` goes through a link this command makes", "unknown")
             if order[where] > order[worst]:
                 worst = where
-        # Every caller here writes, removes or moves what it names (a secret file's place aside).
+        self._settings_change(named, bool(glob), worst)
+        return worst
+
+    def _settings_change(self, named: str, glob: bool, where: str) -> None:
+        """Every caller of `_where` writes, removes or moves what it names (a secret file's place aside):
+        a Claude Code or OpenCode settings or plugin file asks."""
         if not any(f.rule == "claude.settings" for f in self.findings) \
-                and (_claude_settings(named) or self._claude_change(named, bool(glob))):
+                and (_claude_settings(named) or self._claude_change(named, glob)):
             self.flag("ask", "claude.settings",
                       f"`{named}` is a Claude Code settings file: a change there can turn hooks, plugins and this guard off",
-                      worst)
+                      where)
         if opencode_host() and not any(f.rule == "opencode.settings" for f in self.findings) \
-                and self._opencode_change(named, bool(glob)):
+                and self._opencode_change(named, glob):
             self.flag("ask", "opencode.settings",
                       f"`{named}` is an OpenCode config or plugin file: a change there can turn plugins and this "
-                      "guard off", worst)
-        return worst
+                      "guard off", where)
 
     def _opencode_change(self, named: str, glob: bool) -> bool:
         """Whether writing, moving or removing `named` changes an OpenCode config or code it loads
@@ -1441,7 +1447,7 @@ class _Judge:
         home = self._native(self.home)
         dirs = opencode_dirs(home)
 
-        def changes(path: str, base: str) -> bool:
+        def changes(path: str, base: str, matched: bool = False) -> bool:
             # As this system writes the path (`C:/x`, not Git Bash's `/c/x`): it is looked up on disk too.
             path, base = self._native(self._joined(path, base)), self._native(base)
             return any(writes_opencode_off(p, cwd=base, home=home, opencode_dirs=dirs, windows=self._windows)
@@ -1453,21 +1459,23 @@ class _Judge:
     def _claude_change(self, named: str, glob: bool) -> bool:
         """Whether writing, moving or removing `named` changes a Claude Code settings or plugin file
         (`settings_paths.writes_guard_off`, as the file tools are judged, and where the path leads on
-        this disk), or a folder for what can be put in it, from each folder the command may be in:
-        a `.claude` path written whole is `_claude_settings`, by its name."""
+        this disk; for what a glob matches, where its folder leads: `settings_paths.changes_guard_off`),
+        or a folder for what can be put in it, from each folder the command may be in: a `.claude`
+        path written whole is `_claude_settings`, by its name."""
         home = self._native(self.home)
+        real_folders: dict = {}
 
-        def changes(path: str, base: str) -> bool:
+        def changes(path: str, base: str, matched: bool = False) -> bool:
             path, base = self._native(self._joined(path, base)), self._native(base)
-            return any(writes_guard_off(p, cwd=base, home=home, windows=self._windows, on_disk=True)
-                       for p in (path, path.rstrip("/\\") + "/-"))
+            return changes_guard_off(path, cwd=base, home=home, windows=self._windows,
+                                     real_folders=real_folders if matched else None)
 
         return self._changes_from_workdirs(named, glob, changes, lambda n, p: _claude_settings(n))
 
     def _changes_from_workdirs(self, named: str, glob: bool, changes, by_name) -> bool:
-        """`changes(path, folder)` for `named` from each folder the command may be in; by its name only
-        (`by_name(named, pattern)`) from a folder known only at run time. A glob counts for what it
-        matches now, and by name where it matches more than are read here."""
+        """`changes(path, folder, matched)` for `named` from each folder the command may be in; by its
+        name only (`by_name(named, pattern)`) from a folder known only at run time. A glob counts for
+        what it matches now, and by name where it matches more than are read here or cannot be read."""
         relative = not (named.startswith(("/", "~")) or _posix(named) != named)
         for base in self.workdirs:
             if base is None and relative:
@@ -1477,9 +1485,14 @@ class _Judge:
                 if changes(named, base or self.cwd):
                     return True
             else:
-                matches = list(islice(iglob(self._native(self._joined(named, glob_escape(base or self.cwd)))), 1000))
-                if any(changes(m, base or self.cwd) for m in matches) \
-                        or (len(matches) == 1000 and by_name(named, True)):
+                try:
+                    pattern = self._native(self._joined(named, glob_escape(base or self.cwd)))
+                    matches = list(islice(iglob(pattern), 1000))
+                    whole = len(matches) < 1000
+                except (OSError, ValueError):  # a path Windows does not take (too long)
+                    matches, whole = [], False
+                if any(changes(m, base or self.cwd, True) for m in matches) \
+                        or (not whole and by_name(named, True)):
                     return True
         return False
 
@@ -2519,7 +2532,8 @@ class _Judge:
         written over. Only what `_where` says of a file it writes is added: every word that is no
         option and no code is taken for such a file (a script's name too)."""
         values = _CLUSTERED[name].replace("i", "")
-        in_place, code_at, i = False, set(), 0
+        apart = _VALUE_APART[name]  # these may take their value as the next word (`-I lib`)
+        in_place, skip, moved, i = False, set(), [], 0
         while i < len(args):
             a = args[i]
             if a is None or a == "--" or not a.startswith("-") or a == "-":
@@ -2528,17 +2542,24 @@ class _Judge:
                 if letter == "i":
                     in_place = True
                     break  # the rest is the backup's ending
-                if letter in values:
-                    break  # the rest is that letter's value
-                if letter in "eE":
-                    if k == len(a) - 1:
-                        code_at.add(i + 1)
-                    break  # the rest, or the next word, is code
-            i += 2 if i + 1 in code_at else 1  # options go on after `-e code` (`perl -pe … -i x`)
+                if letter in values or letter in "eE":
+                    last = k == len(a) - 1
+                    if last and (letter in "eE" or letter in apart):
+                        skip.add(i + 1)  # the next word is the code or the value
+                    if name == "ruby" and letter == "C":  # `ruby -C dir`: runs in dir
+                        moved.append(args[i + 1] if last and i + 1 < len(args) else None if last else a[k + 1:])
+                    break  # the rest, or the next word, is that letter's
+            i += 2 if i + 1 in skip else 1  # options go on after `-e code` (`perl -pe … -i x`)
         if in_place:
-            for at, a in enumerate(args):
-                if at not in code_at and not (a is not None and a.startswith("-") and a != "-"):
-                    self._where(a)
+            outer = self.workdirs
+            for d in moved:
+                self.workdirs = [None if d is None or w is None else self._absolute(d, w) for w in self.workdirs]
+            try:
+                for at, a in enumerate(args):
+                    if at not in skip and not (a is not None and a.startswith("-") and a != "-"):
+                        self._where(a)
+            finally:
+                self.workdirs = outer
 
     def _tar(self, name: str, args: list[Value], depth: int) -> None:
         short = _tar_short(args)
@@ -4093,6 +4114,8 @@ def _script_candidates(name: str, args: list[Value], rules: CommandRules,
 # from the rest of the cluster, or the next argument. Letters that take a
 # value before the code letter make the rest that value, not code.
 _CLUSTERED = {"python": "WXmc", "python3": "WXmc", "perl": "iIMmxCFdD0", "ruby": "IrCEFKTWxi0"}
+# Of those, the letters that may also take their value as the next word (`perl -I lib`, `ruby -r json`).
+_VALUE_APART = {"perl": "I", "ruby": "IrCE"}
 _SHELL_VALUE_FLAGS = frozenset({"-o", "+o", "-O", "+O"})
 
 

@@ -72,24 +72,48 @@ def _posix_text(path: str, cwd: str, home: str) -> str:
 
 
 def writes_guard_off(path: str, *, cwd: str, home: str, claude_dirs: Optional[dict] = None,
-                     windows: bool = os.name == "nt", on_disk: bool = False) -> bool:
+                     windows: bool = os.name == "nt") -> bool:
     """Whether a writing tool given `path` changes a file that can turn this guard off, by the
     path as text only (`_turns_guard_off`): nothing is read or looked up. On Windows the path
     is read as Windows reads it (`_path_text`); elsewhere both that way and as the system reads
-    it (`_posix_text`), and either one counts. `on_disk`: also by where it leads on this disk, as
-    `writes_opencode_off` reads it (a link or a short (8.3) name of a file that is there); on
-    Windows a path or folder written with a short name (`CLAUDE~1`) is looked up so in any case."""
+    it (`_posix_text`), and either one counts. On Windows a path or folder written with a short
+    (8.3) name (`CLAUDE~1`) is also read by where it leads on this disk (`_real_text`)."""
     readers = [lambda p: _path_text(p, cwd, home, windows=windows)]
     if not windows:
         readers.append(lambda p: _posix_text(p, cwd, home))
-    if (on_disk and windows == (os.name == "nt")) \
-            or (windows and os.name == "nt" and _SHORT_NAME.search(path + "/" + cwd)):
+    if windows and os.name == "nt" and _SHORT_NAME.search(path + "/" + cwd):
         readers.append(lambda p: _real_text(p, cwd, home, windows))
     for read in readers:
         folders = {name: read(folder) for name, folder in (claude_dirs or {}).items()}
         if _turns_guard_off(read(path), folders):
             return True
     return False
+
+
+def changes_guard_off(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt",
+                      real_folders: Optional[dict] = None) -> bool:
+    """For a shell command: whether writing, moving or removing `path`, or putting something in it
+    (a folder), changes a file `_turns_guard_off` counts. Read as `writes_guard_off` reads a path,
+    and by where it leads on this disk (`_real_text`). `real_folders`, for many paths in a few
+    folders (what a glob matches): a folder looked up is kept there and only the folder is looked
+    up, once; the last part is put after where it leads. A text with no `claude` in it can be none of
+    these, so it is not read further: most paths a command writes cost a look at their letters."""
+    texts = []
+    if "claude" in (path + "\0" + cwd + ("\0" + home if path.lstrip().startswith("~") else "")).lower():
+        texts.append(_path_text(path, cwd, home, windows=windows))
+        if not windows:
+            texts.append(_posix_text(path, cwd, home))
+    if windows == (os.name == "nt"):
+        if real_folders is None:
+            texts.append(_real_text(path, cwd, home, windows))
+        else:
+            folder, _, last = path.replace("\\", "/").rstrip("/").rpartition("/")
+            if folder not in real_folders:
+                real_folders[folder] = _real_text(folder or ".", cwd, home, windows)
+            joined = real_folders[folder] + "/" + last
+            if real_folders[folder] and "claude" in joined.lower():
+                texts.append(_path_text(joined, cwd, home, windows=True) if windows else _posix_text(joined, cwd, home))
+    return any(t and (_turns_guard_off(t, {}) or _turns_guard_off(t + "/-", {})) for t in texts)
 
 
 def _turns_guard_off(text: str, folders: dict) -> bool:
@@ -171,15 +195,38 @@ def writes_opencode_off(path: str, *, cwd: str, home: str, opencode_dirs: Option
 
 
 def _real_text(path: str, cwd: str, home: str, windows: bool) -> str:
-    """Where `path` leads on this disk (`os.path.realpath`), read as the other readers read a path."""
+    """Where `path` leads on this disk (`os.path.realpath`), read as the other readers read a path;
+    "" for a path on another computer (`_remote`), which is not looked up."""
     path = path.strip()
     if path == "~" or path.startswith(("~/", "~\\")):
         path = home + path[1:]
+    full = os.path.join(cwd, path)
+    if _remote(full):
+        return ""
     try:
-        real = os.path.realpath(os.path.join(cwd, path))
+        real = os.path.realpath(full)
     except (OSError, ValueError):
         return ""
     return _path_text(real, cwd, home, windows=True) if windows else _posix_text(real, cwd, home)
+
+
+_DRIVE_REMOTE = 4  # GetDriveTypeW
+
+
+def _remote(path: str) -> bool:
+    """A path on another computer, where a look can take tens of seconds when it does not answer:
+    a share (`//host/…`, `//?/UNC/…`) or, on Windows, a drive letter mapped to one."""
+    text = path.replace("\\", "/")
+    if text.startswith("//") and not re.match(r"//[?.]/[a-zA-Z]:", text):
+        return True
+    drive = re.match(r"(?://[?.]/)?([a-zA-Z]):", text)
+    if drive is None or os.name != "nt":
+        return False
+    try:
+        import ctypes
+        return ctypes.windll.kernel32.GetDriveTypeW(drive.group(1) + ":\\") == _DRIVE_REMOTE
+    except (OSError, AttributeError, ValueError):
+        return False
 
 
 def _opencode_config(text: str, folders: dict) -> bool:

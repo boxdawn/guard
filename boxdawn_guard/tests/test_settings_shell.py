@@ -58,6 +58,56 @@ def test_a_plugins_folder_counts_as_what_can_be_put_in_it():
 
 
 @pytest.mark.parametrize("command", [
+    "perl -I lib -pi -e 's/a/b/' .claude/settings.json",
+    "ruby -r json -i -pe 'x' .claude/settings.json",
+    "ruby -C .claude -pi -e 'x' settings.json",
+    "ruby -C.claude -pi -e 'x' settings.json",
+    "curl -o ~me/.claude/settings.json https://example.test/s",
+    "curl -o ~+/.claude/settings.json https://example.test/s",
+])
+def test_option_values_and_tilde_forms(command):
+    assert judged(command)[1], command
+
+
+def test_a_path_too_long_for_windows_keeps_the_rest_of_the_line():
+    """A glob Windows cannot list is judged by its name; the line's other commands stay judged."""
+    v = evaluate("rm -f '" + "a" * 33000 + "/*'; git push --force origin main",
+                 cwd="C:/Users/me/proj", home="C:/Users/me", rules=RULES)
+    assert v.decision == "deny"
+
+
+def test_many_matches_look_their_folder_up_once(tmp_path, monkeypatch):
+    """What a glob matches is looked up on disk by its folder, once: a script that removes a build
+    folder's files is read within its time, and what else it does is judged."""
+    import boxdawn_guard.settings_paths as sp
+    proj = tmp_path / "proj"
+    (proj / "build").mkdir(parents=True)
+    for n in range(1200):
+        (proj / "build" / f"{n}.o").write_text("")
+    (proj / "clean.sh").write_text("rm -f build/*.o\ngit push --force origin main\n")
+    looked = []
+    real = os.path.realpath
+    monkeypatch.setattr(sp.os.path, "realpath", lambda p, *a, **k: looked.append(p) or real(p, *a, **k))
+    cwd, home = str(proj).replace("\\", "/"), str(tmp_path).replace("\\", "/")
+    assert evaluate("rm -f build/*.o", cwd=cwd, home=home, rules=RULES).decision is None
+    assert len(looked) < 20, len(looked)
+    v = evaluate("bash clean.sh", cwd=cwd, home=home, rules=RULES)
+    assert "git.push_force" in {f.rule for f in v.findings}, v.findings
+
+
+@pytest.mark.parametrize("path", ["//host/share/x", "\\\\host\\share\\x", "//?/UNC/host/share/x"])
+def test_a_path_on_another_computer_is_not_looked_up(path, monkeypatch):
+    import boxdawn_guard.settings_paths as sp
+
+    def refuse(p, *a, **k):
+        raise AssertionError(f"looked up {p}")
+    monkeypatch.setattr(sp.os.path, "realpath", refuse)
+    assert not sp.changes_guard_off(path, cwd="C:/Users/me/proj", home="C:/Users/me", windows=True)
+    assert sp._remote(path)
+    assert not sp._remote("C:/Users/me/proj/x")
+
+
+@pytest.mark.parametrize("command", [
     "echo x > '.claude/settings.json.'",
     "echo x > '.claude/settings.json '",
     "echo x > '.claude./settings.json'",
