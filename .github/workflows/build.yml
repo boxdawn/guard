@@ -1,202 +1,19 @@
 name: build
 
+# A throwaway branch (test/macos-first-install), never merged: this file stands in for the release build
+# here so that a manual run measures only a new user's first install on the two macOS runners.
+# The guard comes from the real marketplace (boxdawn/guard); the model API is a local stand-in
+# (measure/stand_in.py), so no key is used and nothing is paid for.
+
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 jobs:
-  # Private-repo Actions minutes are counted per OS (macOS and Windows
-  # several times Linux), so a pull request or a push to main builds on
-  # Linux only. A manual run and a release tag build all five, with the
-  # plugin and the real-session test. Run one by hand before merging.
-  binary:
+  first-install:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) && '["windows-latest", "macos-latest", "macos-15-intel", "ubuntu-latest", "ubuntu-24.04-arm"]' || '["ubuntu-latest"]') }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install -e ".[dev]" "pyinstaller==6.22.3"
-      - run: python -c "import tree_sitter_bash"
-      # The PowerShell reader (Windows only). With BDX_REQUIRE_PSPARSE the
-      # PowerShell tests fail instead of skipping when it is missing.
-      - name: build PowerShell reader
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          powershell -NoProfile -File packaging/psparse/build.ps1 build/psparse
-          Add-Content -Encoding ascii $env:GITHUB_ENV "BDX_PSPARSE=$pwd\build\psparse\bdxpsparse.exe"
-          Add-Content -Encoding ascii $env:GITHUB_ENV "BDX_REQUIRE_PSPARSE=1"
-      - run: python -m pytest boxdawn_guard -q
-      # PyInstaller does not cross-compile: each OS builds its own binary.
-      - run: pyinstaller packaging/bdxguard.spec --noconfirm
-      - name: PowerShell reader next to the binary
-        if: runner.os == 'Windows'
-        shell: bash
-        run: cp build/psparse/bdxpsparse.exe dist/bdxguard/
-      # Fails the job if the binary's output differs from the Python code's
-      # on any sample command.
-      - name: binary matches the Python code
-        shell: bash
-        run: |
-          exe=dist/bdxguard/bdxguard
-          [ -f "$exe.exe" ] && exe="$exe.exe"
-          python packaging/check_binary.py "$exe" 21
-      # The built binary records a deny on this machine, keeps the command out
-      # of the record, and `log` prints it by reason.
-      - name: binary keeps and shows the judgment record
-        shell: bash
-        run: |
-          exe=dist/bdxguard/bdxguard
-          [ -f "$exe.exe" ] && exe="$exe.exe"
-          d=$(mktemp -d)
-          echo '{"tool_name":"Bash","tool_input":{"command":"rm -rf /bdx-ci-marker"},"cwd":"/work/proj"}' \
-            | CLAUDE_PLUGIN_DATA="$d" "$exe" | grep -q '"deny"'
-          # Not `! grep`: `set -e` does not stop on a negated command.
-          if grep -rq bdx-ci-marker "$d/judged"; then exit 1; fi
-          out=$(CLAUDE_PLUGIN_DATA="$d" "$exe" log)
-          echo "$out"
-          case "$out" in *"1 deny and ask decisions"*"rm.outside"*) ;; *) exit 1 ;; esac
-      # `undo` in a real Claude Code session with the built binary: a script the
-      # agent runs damages a project, and a person's `undo restore` puts every
-      # file back. The model API is a stand-in inside the test, so no key is
-      # used and nothing is paid for.
-      - run: npm install -g @anthropic-ai/claude-code
-      - name: undo in a real session
-        shell: bash
-        run: python packaging/undo_session_test.py dist/bdxguard
-      # The built binary reaches the real server over TLS (a Python build can
-      # lack CA certificates on macOS). A made-up key must come back refused
-      # (401); a TLS or network failure says "unreachable" and fails the job.
-      - name: binary reaches the rules server
-        shell: bash
-        run: |
-          exe=dist/bdxguard/bdxguard
-          [ -f "$exe.exe" ] && exe="$exe.exe"
-          d=$(mktemp -d)
-          out=$(CLAUDE_PLUGIN_OPTION_API_KEY=bdk_ci_not_a_key CLAUDE_PLUGIN_DATA="$d" "$exe" fetch-rules 2>&1)
-          echo "$out"
-          case "$out" in *"refused (401)"*) ;; *) exit 1 ;; esac
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bdxguard-${{ runner.os }}-${{ runner.arch }}
-          path: dist/bdxguard
-          retention-days: 7
-
-  # One plugin carries every OS's build; place.sh / place.ps1 pick one at
-  # session start. BUILD_ID is what they compare to skip a re-copy, VERSION
-  # what keeps an older plugin folder from replacing a newer build.
-  plugin:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    needs: binary
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-      - name: assemble plugin/dist
-        run: |
-          set -eu
-          v=$(python3 -c "import json; print(json.load(open('plugin/.claude-plugin/plugin.json'))['version'])")
-          for pair in Windows-X64:windows-x64 macOS-ARM64:macos-arm64 macOS-X64:macos-x64 Linux-X64:linux-x64 Linux-ARM64:linux-arm64; do
-            src="artifacts/bdxguard-${pair%%:*}"
-            dst="plugin/dist/${pair##*:}"
-            test -d "$src"
-            mkdir -p plugin/dist
-            cp -R "$src" "$dst"
-            echo "$GITHUB_SHA" > "$dst/BUILD_ID"
-            echo "$v" > "$dst/VERSION"
-          done
-          # upload-artifact drops the executable bit
-          chmod +x plugin/dist/*/bdxguard plugin/dist/*/bdxguard.exe plugin/scripts/place.sh
-          (cd plugin && zip -qr ../boxdawn-guard-plugin.zip .)
-          sha256sum boxdawn-guard-plugin.zip | tee boxdawn-guard-plugin.zip.sha256
-          ls -la boxdawn-guard-plugin.zip
-      # The GitHub Copilot CLI plugin: the same builds and place scripts under
-      # plugin-copilot's own manifest and hooks. Copilot installs from a git
-      # ref, not a zip, so the release pushes this tree to boxdawn/guard-copilot.
-      - name: assemble the Copilot plugin
-        run: |
-          set -eu
-          rm -rf copilot && mkdir copilot
-          cp -R plugin-copilot/. copilot/
-          cp -R plugin/scripts copilot/scripts
-          cp -R plugin/dist copilot/dist
-          chmod +x copilot/dist/*/bdxguard copilot/dist/*/bdxguard.exe copilot/scripts/place.sh
-          tar -czf boxdawn-guard-copilot.tar.gz -C copilot .
-          ls -la boxdawn-guard-copilot.tar.gz
-      # The OpenAI Codex CLI plugin: the same builds under plugin-codex's own
-      # manifest, hooks and launcher (no skills: they call Claude Code's data
-      # folder). Codex installs from git, not a zip, so the release pushes this
-      # tree to boxdawn/guard-copilot as well, under codex/.
-      - name: assemble the Codex plugin
-        run: |
-          set -eu
-          rm -rf codex && mkdir codex
-          cp -R plugin-codex/. codex/
-          cp -R plugin/dist codex/dist
-          chmod +x codex/dist/*/bdxguard codex/dist/*/bdxguard.exe codex/scripts/codex.sh
-          tar -czf boxdawn-guard-codex.tar.gz -C codex .
-          ls -la boxdawn-guard-codex.tar.gz
-      # The Antigravity CLI plugin: plugin/'s Antigravity manifest, root hooks.json
-      # and launchers with the same builds (no skills: they call Claude Code's data
-      # folder). agy installs from git, so the release pushes this tree to
-      # boxdawn/guard-copilot as well, under antigravity/.
-      - name: assemble the Antigravity plugin
-        run: |
-          set -eu
-          rm -rf agy && mkdir -p agy/scripts
-          cp -R plugin/.antigravity-plugin plugin/hooks.json agy/
-          cp plugin/scripts/agy-hook plugin/scripts/agy-hook.cmd agy/scripts/
-          cp -R plugin/dist agy/dist
-          chmod +x agy/dist/*/bdxguard agy/dist/*/bdxguard.exe agy/scripts/agy-hook
-          tar -czf boxdawn-guard-antigravity.tar.gz -C agy .
-          ls -la boxdawn-guard-antigravity.tar.gz
-      - run: npm install -g @anthropic-ai/claude-code
-      - run: claude plugin validate ./plugin && claude plugin validate .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: boxdawn-guard-plugin
-          path: |
-            boxdawn-guard-plugin.zip
-            boxdawn-guard-plugin.zip.sha256
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        with:
-          name: boxdawn-guard-copilot
-          path: boxdawn-guard-copilot.tar.gz
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        with:
-          name: boxdawn-guard-codex
-          path: boxdawn-guard-codex.tar.gz
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        with:
-          name: boxdawn-guard-antigravity
-          path: boxdawn-guard-antigravity.tar.gz
-          retention-days: 7
-
-  # Real Claude Code sessions against the installed plugin. A stand-in for the
-  # model API inside the test answers them, so no key is used and nothing is
-  # paid for (packaging/runtime_test.py).
-  runtime:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    needs: plugin
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+        os: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -204,156 +21,20 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v4
+      - uses: actions/setup-node@v4
         with:
-          name: boxdawn-guard-plugin
-      - name: unpack plugin
-        shell: bash
-        run: mkdir assembled && cd assembled && unzip -q ../boxdawn-guard-plugin.zip
+          node-version: 22
+      - run: pip install pyte==0.8.2
       - run: npm install -g @anthropic-ai/claude-code
-      # A failure to start Claude Code at all shows up here with its own
-      # output instead of as 14 empty failures.
-      - name: claude starts
-        shell: bash
-        run: claude --version
-      - name: real sessions against the installed plugin
-        shell: bash
-        run: python packaging/runtime_test.py assembled
-
-  # A tag v<version> (or v<version>-rc.N) publishes, after the real-session
-  # test above passed on every OS: the zip and its sha256 become a GitHub
-  # release, and a branch release/<tag> points the marketplace at that zip
-  # (archive source, sha256 pinned). Users get it only when someone opens
-  # and merges a PR from that branch.
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: runtime
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: boxdawn-guard-plugin
-      - uses: actions/download-artifact@v4
-        with:
-          name: boxdawn-guard-copilot
-      - uses: actions/download-artifact@v4
-        with:
-          name: boxdawn-guard-codex
-      - uses: actions/download-artifact@v4
-        with:
-          name: boxdawn-guard-antigravity
-      - name: tag matches the plugin version
-        run: |
-          v=$(python3 -c "import json; print(json.load(open('plugin/.claude-plugin/plugin.json'))['version'])")
-          case "$GITHUB_REF_NAME" in
-            "v$v"|"v$v"-rc.*) ;;
-            *) echo "::error::tag $GITHUB_REF_NAME does not match plugin version $v"; exit 1 ;;
-          esac
-          sha256sum -c boxdawn-guard-plugin.zip.sha256
-      # The Copilot plugin goes to its own public repository, one tag per
-      # release, so this repository (which Claude Code clones for the
-      # marketplace) does not grow by every build. Without the deploy key the
-      # Claude release goes on alone.
-      - name: Copilot plugin repository
-        id: copilot
+      - name: machine
+        run: sw_vers; uname -m; sysctl -n hw.memsize hw.ncpu; df -h "$RUNNER_TEMP" | tail -1
+      # zsh, as a Mac's own default shell (the runners' is bash).
+      - name: first install from the real marketplace
         env:
-          KEY: ${{ secrets.COPILOT_DIST_DEPLOY_KEY }}
-        run: |
-          set -eu
-          if [ -z "$KEY" ]; then
-            echo "::warning::COPILOT_DIST_DEPLOY_KEY is not set: no Copilot build for $GITHUB_REF_NAME"
-            echo "pushed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          v=$(python3 -c "import json; print(json.load(open('plugin-copilot/plugin.json'))['version'])")
-          case "$GITHUB_REF_NAME" in
-            "v$v"|"v$v"-rc.*) ;;
-            *) echo "::error::tag $GITHUB_REF_NAME does not match the Copilot plugin version $v"; exit 1 ;;
-          esac
-          vc=$(python3 -c "import json; print(json.load(open('plugin-codex/.codex-plugin/plugin.json'))['version'])")
-          if [ "$vc" != "$v" ]; then
-            echo "::error::the Codex plugin version $vc differs from the Copilot plugin version $v"; exit 1
-          fi
-          mkdir -p ~/.ssh
-          printf '%s\n' "$KEY" > ~/.ssh/copilot_dist
-          chmod 600 ~/.ssh/copilot_dist
-          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/copilot_dist -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-          git clone -q git@github.com:boxdawn/guard-copilot.git dist-repo
-          find dist-repo -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          mkdir dist-repo/plugin dist-repo/codex dist-repo/antigravity
-          tar -xzf boxdawn-guard-copilot.tar.gz -C dist-repo/plugin
-          tar -xzf boxdawn-guard-codex.tar.gz -C dist-repo/codex
-          tar -xzf boxdawn-guard-antigravity.tar.gz -C dist-repo/antigravity
-          cp LICENSE.md dist-repo/
-          printf '%s\n' "# Boxdawn guard for GitHub Copilot CLI, OpenAI Codex CLI and Antigravity CLI" "" \
-            "Built files only: plugin/ for Copilot CLI, codex/ for Codex CLI, antigravity/ for Antigravity CLI. Source, install steps and limits: https://github.com/boxdawn/guard" \
-            "" "This build: $GITHUB_REF_NAME, from boxdawn/guard $GITHUB_SHA." > dist-repo/README.md
-          git -C dist-repo add -A
-          git -C dist-repo -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -qm "boxdawn-guard $GITHUB_REF_NAME, built from boxdawn/guard $GITHUB_SHA"
-          git -C dist-repo tag "$GITHUB_REF_NAME"
-          git -C dist-repo push -q origin HEAD:main "refs/tags/$GITHUB_REF_NAME"
-          echo "pushed=true" >> "$GITHUB_OUTPUT"
-      - name: GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          pre=""; case "$GITHUB_REF_NAME" in *-rc.*) pre="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" boxdawn-guard-plugin.zip boxdawn-guard-plugin.zip.sha256 \
-            $pre --title "boxdawn-guard $GITHUB_REF_NAME" \
-            --notes "Built from $GITHUB_SHA. sha256: $(cut -d' ' -f1 boxdawn-guard-plugin.zip.sha256)"
-      - name: marketplace branch
-        env:
-          COPILOT_PUSHED: ${{ steps.copilot.outputs.pushed }}
-        run: |
-          git fetch -q origin main
-          git switch -q -c "release/$GITHUB_REF_NAME" origin/main
-          python3 - <<'PY'
-          import json, os
-          path = ".claude-plugin/marketplace.json"
-          m = json.load(open(path))
-          tag = os.environ["GITHUB_REF_NAME"]
-          sha = open("boxdawn-guard-plugin.zip.sha256").read().split()[0]
-          (entry,) = [e for e in m["plugins"] if e["name"] == "boxdawn-guard"]
-          entry["source"] = {
-              "source": "archive",
-              "url": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/boxdawn-guard-plugin.zip",
-              "sha256": sha,
-          }
-          with open(path, "w") as f:
-              json.dump(m, f, indent=2)
-              f.write("\n")
-          # Copilot reads .github/plugin/marketplace.json when there is one.
-          if os.environ.get("COPILOT_PUSHED") == "true":
-              v = json.load(open("plugin-copilot/plugin.json"))["version"]
-              os.makedirs(".github/plugin", exist_ok=True)
-              with open(".github/plugin/marketplace.json", "w") as f:
-                  json.dump({"name": m["name"], "owner": m["owner"], "plugins": [{
-                      "name": "boxdawn-guard", "version": v,
-                      "description": "Judges each shell command before GitHub Copilot CLI runs it: deny, ask, or no decision.",
-                      "source": {"source": "github", "repo": "boxdawn/guard-copilot", "ref": tag, "path": "plugin"},
-                  }]}, f, indent=2)
-                  f.write("\n")
-              # Codex reads .agents/plugins/marketplace.json before .claude-plugin/'s, and
-              # installs from git (not an archive): the codex/ tree pushed above.
-              os.makedirs(".agents/plugins", exist_ok=True)
-              with open(".agents/plugins/marketplace.json", "w") as f:
-                  json.dump({"name": m["name"], "plugins": [{
-                      "name": "boxdawn-guard",
-                      "source": {"source": "git-subdir", "url": "https://github.com/boxdawn/guard-copilot.git",
-                                 "path": "codex", "ref": tag},
-                  }]}, f, indent=2)
-                  f.write("\n")
-          PY
-          git add -A .claude-plugin
-          if [ -d .github/plugin ]; then git add -A .github/plugin; fi
-          if [ -d .agents/plugins ]; then git add -A .agents/plugins; fi
-          git diff --cached
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -qm "release: point the marketplace at $GITHUB_REF_NAME"
-          git push -q origin "release/$GITHUB_REF_NAME"
-          echo "Open a PR: https://github.com/$GITHUB_REPOSITORY/compare/main...release/$GITHUB_REF_NAME"
+          SHELL: /bin/zsh
+        run: python measure/first_install_mac.py "$(command -v claude)" "$RUNNER_TEMP/fi"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: first-install-${{ matrix.os }}
+          path: ${{ runner.temp }}/fi/out
