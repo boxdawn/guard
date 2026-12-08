@@ -59,10 +59,25 @@ def test_nobody_present_makes_the_ask_a_deny():
 
 
 def test_the_reason_points_at_the_line_it_is_on():
-    v = evaluate('D=/home/u/.bashrc; D="a\nb" &\necho hi > "$D"', **KW)
-    assert v.decision == "ask" and v.places == ((3, 'echo hi > "$D"'),)
+    v = evaluate('D=/home/u/.bashrc; D="a\nb\nc" &\nls\necho hi > "$D"', **KW)
+    assert (v.decision, [f.rule for f in v.findings]) == ("ask", ["redirect.outside"])
+    assert v.places == ((5, 'echo hi > "$D"'),)
     v = evaluate('D=/home/u/.bashrc\nD=/dev/null &\nls\necho hi > "$D"', **KW)
     assert v.decision == "ask" and v.places == ((4, 'echo hi > "$D"'),)
+
+
+def test_a_reason_both_readings_give_is_said_once():
+    v = evaluate("X=1 & rm -rf ~", **KW)
+    assert v.decision == "deny" and len(v.reasons) == 1
+
+
+@pytest.mark.parametrize("command", [
+    "X=1 & grep -rn TODO src",
+    "X=abcdefghijklmnopq & cd tmp && rm -rf src; grep -r foo .",
+])
+def test_where_a_grep_ends_is_counted_in_the_line_typed(command):
+    v = evaluate(command, **KW)
+    assert v.grep_ends == (command.rindex("grep") + len("grep"),)
 
 
 @pytest.mark.parametrize("command", [

@@ -1067,6 +1067,7 @@ class _Judge:
     line_changed: frozenset = frozenset()  # those code that is no bash line set (see `_known_changed`)
     line_text: str = ""  # the bash code being judged now, at this depth
     rereads: int = 0
+    background_rereads: int = 0  # code read once more for its assignments run in the background (`run`)
     made_links: list[str] = field(default_factory=list)  # by this same command: not on disk yet
     reals: dict = field(default_factory=dict)
     secret_answers: dict = field(default_factory=dict)  # `_is_secret`'s, by its question
@@ -1139,20 +1140,28 @@ class _Judge:
 
         A variable set in the background at the top of this code (`X=… &`) is set in a subshell:
         what runs after it has the value from before. The code is read as it is, which takes the
-        value as set, and once more with each such assignment as `:`. That reading only adds too."""
+        value as set, and once more with each such assignment as one that sets nothing the code
+        uses. That reading only adds too. In a script read from disk it is done for the script's
+        own text only, after the first reading, so it never leaves the first reading unfinished."""
         start = len(self.reasons)
         self._run(text, depth)
-        if "=" not in text or not _BACKGROUND.search(text) or depth > _MAX_DEPTH:
+        if "=" not in text or not _BACKGROUND.search(text) or depth > _MAX_DEPTH or (self.deadline and depth):
             return
         quiet = _without_background_sets(text)
         if quiet is None:
             return
-        if self.rereads >= _REREADS_MOST:
+        if self.background_rereads >= _REREADS_MOST:
             self.flag("ask", "parse.too_deep", "too many values set in the background to read")
             return
-        self.rereads += 1
-        said = len(self.reasons)
-        self._run(quiet, depth)
+        self.background_rereads += 1
+        said, ends = len(self.reasons), len(self.grep_ends)
+        try:
+            self._run(quiet, depth)
+        except _OutOfTime:  # a script's time ran out: what the first reading found stands
+            del self.reasons[said:], self.findings[said:], self.places[said:]
+            return
+        finally:
+            del self.grep_ends[ends:]  # where a `grep` ends in the rewritten code, not in the line typed
         self._drop_repeats(start, said)
 
     def _run(self, text: str, depth: int) -> None:
@@ -2686,7 +2695,7 @@ class _Judge:
         refused = []
         for base, text in self._script_texts(path, shebang=direct):
             if time.monotonic() > self.script_deadline:
-                return
+                break  # what the texts read in full refused still counts
             inner = _Judge(cwd=self._native(base), home=self.home, rules=self.rules,
                            known_env=self.known_env, deadline=self.script_deadline,
                            line_changed=self._known_changed())
@@ -2696,7 +2705,7 @@ class _Judge:
                 else:
                     run(inner, text)
             except _OutOfTime:
-                return  # too much to read in time: the line is judged as it was
+                break  # too much to read in time: this text is left out, as if unread
             refused += [(f, r) for f, r in zip(inner.findings, inner.reasons)
                         if f.level == "deny" and f.rule != "rm.runtime"]
         if not refused:
@@ -3774,8 +3783,8 @@ _BACKGROUND = re.compile(r"(?<![&>|])&(?![&>])")
 
 def _without_background_sets(text: str) -> Optional[str]:
     """`text` with each assignment run in the background at its top level (`X=… &`, `export X=… &`)
-    as `:`, line breaks kept as `\\` and a line break so each line keeps its number; None when it
-    has none."""
+    as one of a name nothing uses (an assignment, as before: not counted as a command), its line
+    breaks kept as `\\` and a line break so each line keeps its number; None when it has none."""
     data = text.encode("utf-8")
     spans = []
     for node in _parse(text).root_node.named_children:
@@ -3788,7 +3797,7 @@ def _without_background_sets(text: str) -> Optional[str]:
     if not spans:
         return None
     for start, end in reversed(spans):
-        data = data[:start] + b":" + b"\\\n" * data[start:end].count(b"\n") + data[end:]
+        data = data[:start] + b"_bdx_background=_" + b"\\\n" * data[start:end].count(b"\n") + data[end:]
     return data.decode("utf-8", "replace")
 
 
