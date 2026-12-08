@@ -156,6 +156,9 @@ _TABLE = (
      "OpenCode 설정·플러그인 파일을 바꿉니다: `{0}`. 바꾸면 플러그인과 이 차단기가 꺼질 수 있습니다"),
     ("OpenCode 1.x cannot ask you first: make the change yourself if you mean it",
      "OpenCode 1.x 는 먼저 물을 수 없습니다. 바꾸려면 직접 고치세요"),
+    ("at autonomy `{}`, Droid decides by itself whether to ask, so the guard cannot ask you: "
+     "run it yourself if you mean it",
+     "자율 수준 `{0}` 에서는 Droid 가 물을지 스스로 정해서, 이 차단기가 대신 물을 수 없습니다. 하려면 직접 실행하세요"),
     ("`firebase {}` deletes or takes down cloud resources", "`firebase {0}`: 클라우드 자원을 지우거나 내립니다"),
     ("`{}` runs code written in Base64", "`{0}`: Base64 로 감춘 코드를 실행합니다"),
     ("`{}` erases a disk or volume", "`{0}`: 디스크나 볼륨을 지웁니다"),

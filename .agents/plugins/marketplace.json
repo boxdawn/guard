@@ -7,7 +7,7 @@
         "source": "git-subdir",
         "url": "https://github.com/boxdawn/guard-copilot.git",
         "path": "codex",
-        "ref": "v0.4.35"
+        "ref": "v0.4.36"
       }
     }
   ]

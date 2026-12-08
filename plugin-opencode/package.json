@@ -1,6 +1,6 @@
 {
   "name": "@boxdawn/oc",
-  "version": "0.4.35",
+  "version": "0.4.36",
   "description": "Boxdawn guard for OpenCode: judges each shell command, and each change to OpenCode's config, before it runs.",
   "type": "module",
   "main": "index.js",
@@ -16,10 +16,10 @@
     "url": "git+https://github.com/boxdawn/guard.git"
   },
   "optionalDependencies": {
-    "@boxdawn/oc-win32-x64": "0.4.35",
-    "@boxdawn/oc-darwin-arm64": "0.4.35",
-    "@boxdawn/oc-darwin-x64": "0.4.35",
-    "@boxdawn/oc-linux-x64": "0.4.35",
-    "@boxdawn/oc-linux-arm64": "0.4.35"
+    "@boxdawn/oc-win32-x64": "0.4.36",
+    "@boxdawn/oc-darwin-arm64": "0.4.36",
+    "@boxdawn/oc-darwin-x64": "0.4.36",
+    "@boxdawn/oc-linux-x64": "0.4.36",
+    "@boxdawn/oc-linux-arm64": "0.4.36"
   }
 }
