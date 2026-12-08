@@ -279,6 +279,44 @@ def git_subcommand(args: list) -> Optional[str]:
     return None
 
 
+# macOS `security`: a find prints the password with `-w` (alone) or `-g` (with the item);
+# `dump-keychain` prints what the keychain holds, its secret data too with `-d`.
+# On macOS Claude Code keeps its login there, not in `.claude/.credentials.json`.
+KEYCHAIN = "the macOS keychain"
+_KEYCHAIN_FINDS = frozenset({"find-generic-password", "find-internet-password"})
+_KEYCHAIN_VALUE_LETTERS = "acCdDGjlpPrst"  # a find's options that take a value
+
+
+def security_command(args: list) -> tuple[Optional[str], list]:
+    """The `security` command and its words, past `security`'s own options (`-p` takes a prompt)."""
+    i = 0
+    while i < len(args) and args[i] is not None and args[i].startswith("-"):
+        i += 2 if args[i] == "-p" else 1
+    return (args[i], args[i + 1:]) if i < len(args) else (None, [])
+
+
+def keychain_shown(args: list) -> bool:
+    """`security …` prints a password, or what the keychain holds."""
+    verb, rest = security_command(args)
+    if verb == "dump-keychain":
+        return True
+    if verb not in _KEYCHAIN_FINDS:
+        return False
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        i += 1
+        if a is None or not a.startswith("-") or a == "-":
+            continue
+        for at, letter in enumerate(a[1:], 1):
+            if letter in "wg":
+                return True
+            if letter in _KEYCHAIN_VALUE_LETTERS:
+                i += at == len(a) - 1  # the value is the next word
+                break
+    return False
+
+
 def sent_paths(name: str, args: list) -> list[str]:
     """The files this program is told to upload. A sender given a path any other
     way (`curl -o .env`, `ssh host 'ls ~/.ssh'`, `rsync --exclude=.env`) sends nothing."""

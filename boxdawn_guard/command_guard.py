@@ -1347,6 +1347,8 @@ class _Judge:
         reads what it is given unless it is known not to show the file: a list
         of readers is what `xxd .env` walks past."""
         lowered = name.lower()
+        if lowered == "security":
+            return [secret_files.KEYCHAIN] if secret_files.keychain_shown(args) else []
         if lowered in secret_files.SENDERS:
             return [p for p in secret_files.sent_paths(lowered, args) if self._is_secret(p)]
         if lowered in secret_files.METADATA_ONLY or lowered in secret_files.USES_WITHOUT_SHOWING:
@@ -1400,7 +1402,9 @@ class _Judge:
         return False
 
     def _flag_secret(self, name: str, path: str) -> None:
-        if name.lower() in secret_files.SENDERS:
+        if path == secret_files.KEYCHAIN:
+            self.flag("ask", "secret.read", f"`{name}` reads secrets held in the macOS keychain", "outside")
+        elif name.lower() in secret_files.SENDERS:
             self.flag("deny", "secret.send", f"`{name}` sends the secret file `{path}` out", self._where(path))
         else:
             self.flag("ask", "secret.read", f"`{name}` reads the secret file `{path}`", self._where(path))
@@ -2895,6 +2899,22 @@ class _Judge:
         if verb.lower() in _DISKUTIL_ERASE:
             self.flag("ask", "disk.erase", f"`diskutil {verb}` erases a disk or volume")
 
+    def _security(self, name: str, args: list[Value], depth: int) -> None:
+        """macOS `security delete-keychain` removes keychain files; a bare name is one in
+        ~/Library/Keychains. Asks, not denies: a CI script removes the keychain it made.
+        What prints a secret is read in `_named_secrets`."""
+        verb, rest = secret_files.security_command(args)
+        if verb != "delete-keychain":
+            return
+        for k in [k for k in rest if k is None or not k.startswith("-")]:
+            path = None if k is None else k if "/" in k else f"~/Library/Keychains/{k}"
+            where = self._where(path)
+            if where == "unknown":
+                self.flag("ask", "rm.runtime",
+                          "`security delete-keychain` removes a keychain known only at run time", "unknown")
+            elif where == "outside":
+                self.flag("ask", "rm.outside", f"`security delete-keychain` removes the keychain `{k}`", "outside")
+
     def _firebase(self, name: str, args: list[Value], depth: int) -> None:
         op = next((a for a in args if a is not None and not a.startswith("-")), "")
         if re.fullmatch(r"(hosting:disable|firestore:delete|database:remove|functions:delete|"
@@ -2992,6 +3012,7 @@ _HANDLERS = {
     "podman": _Judge._infra, "podman-compose": _Judge._infra,
     "robocopy": _Judge._mirror, "lftp": _Judge._mirror, "gh": _Judge._gh, "firebase": _Judge._firebase,
     "ssh": _Judge._ssh, "sshpass": _Judge._sshpass, "claude": _Judge._claude, "diskutil": _Judge._diskutil,
+    "security": _Judge._security,
 }
 
 
