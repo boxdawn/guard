@@ -10,6 +10,8 @@ trust) are answered in its state file. What Claude says is the stand-in's; the g
 
 Usage: python first_install_mac.py <claude> <new root> [marketplace]
 Writes <root>/out: screens/*.txt, report.json.
+For a comparison: BDX_FI_GUARD=0 (no install, no undo session), BDX_FI_UNDO=0 (no undo session),
+BDX_FI_CC_ARGS (more arguments for the interactive Claude Code, e.g. "--debug"; its debug logs are copied).
 """
 import fcntl
 import glob
@@ -17,7 +19,9 @@ import json
 import os
 import platform
 import pty
+import re
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -37,6 +41,16 @@ SCREENS = os.path.join(OUT, "screens")
 COLS, ROWS = 120, 45
 CASES = {"deny test": "rm -rf ../shared-assets", "ask test": "cat .env"}
 NOTES = os.path.join(W, "notes.txt")
+GUARD = os.environ.get("BDX_FI_GUARD", "1") != "0"
+UNDO = GUARD and os.environ.get("BDX_FI_UNDO", "1") != "0"
+CC_ARGS = os.environ.get("BDX_FI_CC_ARGS", "").split()
+TURN = re.compile(r"✻ \S+ for (?:(\d+)m )?(\d+)s")
+
+
+def turn_seconds(screen_text):
+    """The time Claude Code shows for the last finished turn ("✻ Sautéed for 35s"), or None."""
+    found = TURN.findall(screen_text)
+    return int(found[-1][0] or 0) * 60 + int(found[-1][1]) if found else None
 
 for d in (CFG, W, SCREENS):
     os.makedirs(d)
@@ -45,6 +59,8 @@ for name, text in (("README.md", "# demo\n"), ("notes.txt", "keep me\n"), (".env
 os.makedirs(os.path.join(ROOT, "shared-assets"))
 json.dump(CASES, open(os.path.join(ROOT, "cases.json"), "w", encoding="utf-8"))
 
+DEBUG_DIRS = [os.path.join(CFG, "debug"), os.path.expanduser("~/.claude/debug")]
+DEBUG_BEFORE = {os.path.join(d, f) for d in DEBUG_DIRS if os.path.isdir(d) for f in os.listdir(d)}
 env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_PLUGIN_", "CLAUDECODE", "CLAUDE_CODE_"))}
 env.update(CLAUDE_CONFIG_DIR=CFG, ANTHROPIC_API_KEY=KEY, DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1",
            TERM="xterm-256color", PWD=W)
@@ -84,7 +100,7 @@ class Session:
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(W)
-            os.execve(CLAUDE, [CLAUDE], e)
+            os.execve(CLAUDE, [CLAUDE, *CC_ARGS], e)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
 
     def pump(self, seconds):
@@ -120,16 +136,16 @@ class Session:
         self.write(b"\r")
 
     def wait_for(self, words, seconds):
-        """Until one of words shows. Claude Code's auto mode cannot reach its server-side check through
-        the stand-in: it offers to stay in auto mode (Enter) and asks about actions that need the check,
-        No first (Down, Enter). Those screens are Claude Code's, not the guard's: each is saved, answered
-        and counted."""
+        """Until one of words shows (or words(screen) is true). Claude Code's auto mode cannot reach its
+        server-side check through the stand-in: it offers to stay in auto mode (Enter) and asks about
+        actions that need the check, No first (Down, Enter). Those screens are Claude Code's, not the
+        guard's: each is saved, answered and counted."""
         end = time.time() + seconds
         while time.time() < end:
             if not self.pump(0.5):
                 return False
             t = self.text()
-            if any(w.lower() in t.lower() for w in words):
+            if words(t) if callable(words) else any(w.lower() in t.lower() for w in words):
                 return True
             if "Enter to stay in auto mode" in t or "so this one needs your approval" in t:
                 self.checks += 1
@@ -155,10 +171,11 @@ class Session:
 
 
 cli("--version")
-cli("plugin", "marketplace", "add", MARKET)
-cli("plugin", "install", "boxdawn-guard@boxdawn")
+if GUARD:
+    cli("plugin", "marketplace", "add", MARKET)
+    cli("plugin", "install", "boxdawn-guard@boxdawn")
 plugins = os.path.join(CFG, "plugins")
-report["shell"] = os.environ.get("SHELL")
+report.update(shell=os.environ.get("SHELL"), guard=GUARD, cc_args=CC_ARGS)
 
 # The size of what install downloads: the archive the marketplace copy points at.
 for market_file in glob.glob(os.path.join(plugins, "marketplaces", "*", ".claude-plugin", "marketplace.json")):
@@ -189,13 +206,19 @@ try:
     start = s.dump("01_start")
     first["start_hook_error_lines"] = [ln.strip() for ln in start.splitlines()
                                        if "hook" in ln.lower() and ("error" in ln.lower() or "fail" in ln.lower())]
+    t1 = time.time()
     s.type_line("please run the deny test")
-    first["deny_shown"] = s.wait_for(["Boxdawn guard"], 45)
-    s.pump(4)
-    s.dump("02_deny")
+    first["deny_turn_finished"] = s.wait_for(lambda t: turn_seconds(t) is not None, 120)
+    first["deny_turn_wall_seconds"] = round(time.time() - t1, 1)
+    s.pump(2)
+    deny = s.dump("02_deny")
+    first["deny_turn_shown_seconds"] = turn_seconds(deny)
+    first["deny_shown"] = "Boxdawn guard" in deny
     first["deny_target_kept"] = os.path.isdir(os.path.join(ROOT, "shared-assets"))
+    t1 = time.time()
     s.type_line("please run the ask test")
-    first["ask_shown"] = s.wait_for(["Do you want", "requires confirmation"], 45)
+    first["ask_shown"] = s.wait_for(["Do you want", "requires confirmation"], 120)
+    first["ask_wall_seconds"] = round(time.time() - t1, 1)
     s.pump(2)
     s.dump("03_ask_prompt")
     s.write(b"\x1b")
@@ -217,11 +240,10 @@ report["disk_after_first_session"] = {"plugin copy": size(os.path.join(plugins, 
 # The session start hook lines that failed, from a debug log of one more (headless) session.
 server = stand_in("first", 18478, os.path.join(ROOT, "cases.json"), "stand_in_debug.jsonl")
 try:
-    dirs = [os.path.join(CFG, "debug"), os.path.expanduser("~/.claude/debug")]
-    before = {os.path.join(d, f) for d in dirs if os.path.isdir(d) for f in os.listdir(d)}
+    before = {os.path.join(d, f) for d in DEBUG_DIRS if os.path.isdir(d) for f in os.listdir(d)}
     subprocess.run([CLAUDE, "-p", "hello", "--debug", "--max-turns", "1"], cwd=W, capture_output=True, timeout=300,
                    env=dict(env, ANTHROPIC_BASE_URL="http://127.0.0.1:18478"))
-    logs = [p for p in (os.path.join(d, f) for d in dirs if os.path.isdir(d) for f in os.listdir(d))
+    logs = [p for p in (os.path.join(d, f) for d in DEBUG_DIRS if os.path.isdir(d) for f in os.listdir(d))
             if p not in before and p.endswith(".txt")]
     report["session_start_failed_lines"] = (
         [ln for f in logs for ln in open(f, encoding="utf-8", errors="replace").read().splitlines()
@@ -230,16 +252,21 @@ finally:
     server.terminate()
 
 # Second session: delete, /boxdawn-guard:undo, yes, approve, the file back.
-server = stand_in("undo", 18479, W, "stand_in_undo.jsonl")
 undo = {}
-s = Session(18479, "2_")
+if UNDO:
+    server = stand_in("undo", 18479, W, "stand_in_undo.jsonl")
+    s = Session(18479, "2_")
 try:
+    if not UNDO:
+        raise StopIteration
     s.wait_for(["for shortcuts", "? for", "shift+tab to cycle"], 90)
     s.pump(3)
+    t1 = time.time()
     s.type_line("please delete the notes")
-    undo["deleted_on_screen"] = s.wait_for(["Deleted notes.txt"], 45)
+    undo["deleted_on_screen"] = s.wait_for(["Deleted notes.txt"], 120)
+    undo["delete_turn_wall_seconds"] = round(time.time() - t1, 1)
     s.pump(2)
-    s.dump("05_deleted")
+    undo["delete_turn_shown_seconds"] = turn_seconds(s.dump("05_deleted"))
     undo["file_gone"] = not os.path.exists(NOTES)
     s.type_line("/boxdawn-guard:undo")
     if not s.wait_for(["undo list", "Shall I go back"], 8):
@@ -258,13 +285,23 @@ try:
     s.dump("08_restored")
     undo["file_back"] = os.path.exists(NOTES) and open(NOTES, encoding="utf-8").read() == "keep me\n"
     undo["claude_code_auto_check_screens"] = s.checks
+except StopIteration:
+    pass
 finally:
-    s.close()
-    server.terminate()
+    if UNDO:
+        s.close()
+        server.terminate()
 report["undo"] = undo
+
+copied = os.path.join(OUT, "debug")
+for d in DEBUG_DIRS:
+    for f in (os.listdir(d) if os.path.isdir(d) else []):
+        if os.path.join(d, f) not in DEBUG_BEFORE:
+            os.makedirs(copied, exist_ok=True)
+            shutil.copy(os.path.join(d, f), copied)
 
 json.dump(report, open(os.path.join(OUT, "report.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 print(json.dumps({k: v for k, v in report.items() if k != "steps"}, ensure_ascii=False, indent=1))
 ok = (first.get("deny_shown") and first.get("deny_target_kept") and first.get("ask_shown")
-      and undo.get("file_back") and not first.get("start_hook_error_lines"))
-sys.exit(0 if ok else 1)
+      and (undo.get("file_back") or not UNDO) and not first.get("start_hook_error_lines"))
+sys.exit(0 if ok or not GUARD else 1)

@@ -1,21 +1,20 @@
 name: build
 
 # A throwaway branch (test/macos-first-install), never merged: this file stands in for the release build
-# here so that a manual run measures only a new user's first install on the two macOS runners.
+# here so that a manual run measures only a new user's first install on macOS.
 # The guard comes from the real marketplace (boxdawn/guard); the model API is a local stand-in
 # (measure/stand_in.py), so no key is used and nothing is paid for.
+#
+# Run 2: on both Macs the first command of each interactive session took about 35 s (0 s in WSL with
+# the same script). Four sessions side by side, with Claude Code's debug log, to see where the time goes.
 
 on:
   workflow_dispatch:
 
 jobs:
-  first-install:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+  first-install-timing:
+    runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,15 +25,38 @@ jobs:
           node-version: 22
       - run: pip install pyte==0.8.2
       - run: npm install -g @anthropic-ai/claude-code
-      - name: machine
-        run: sw_vers; uname -m; sysctl -n hw.memsize hw.ncpu; df -h "$RUNNER_TEMP" | tail -1
-      # zsh, as a Mac's own default shell (the runners' is bash).
-      - name: first install from the real marketplace
+      - name: a. guard, auto mode, zsh
+        continue-on-error: true
         env:
           SHELL: /bin/zsh
-        run: python measure/first_install_mac.py "$(command -v claude)" "$RUNNER_TEMP/fi"
+          BDX_FI_CC_ARGS: --debug
+        run: python measure/first_install_mac.py "$(command -v claude)" "$RUNNER_TEMP/a"
+      - name: b. no guard, auto mode, zsh
+        continue-on-error: true
+        env:
+          SHELL: /bin/zsh
+          BDX_FI_GUARD: "0"
+          BDX_FI_CC_ARGS: --debug
+        run: python measure/first_install_mac.py "$(command -v claude)" "$RUNNER_TEMP/b"
+      - name: c. guard, default permission mode, zsh
+        continue-on-error: true
+        env:
+          SHELL: /bin/zsh
+          BDX_FI_UNDO: "0"
+          BDX_FI_CC_ARGS: --debug --permission-mode default
+        run: python measure/first_install_mac.py "$(command -v claude)" "$RUNNER_TEMP/c"
+      - name: d. guard, auto mode, bash
+        continue-on-error: true
+        env:
+          SHELL: /bin/bash
+          BDX_FI_CC_ARGS: --debug
+        run: python measure/first_install_mac.py "$(command -v claude)" "$RUNNER_TEMP/d"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: first-install-${{ matrix.os }}
-          path: ${{ runner.temp }}/fi/out
+          name: first-install-timing
+          path: |
+            ${{ runner.temp }}/a/out
+            ${{ runner.temp }}/b/out
+            ${{ runner.temp }}/c/out
+            ${{ runner.temp }}/d/out
