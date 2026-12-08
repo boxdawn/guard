@@ -178,7 +178,7 @@ def test_a_folder_inside_the_project_is_still_the_project(someone):
 # --- OpenCode's config and plugin files ---------------------------------------------------------
 
 _POSIX = {"cwd": "/home/me/p", "home": "/home/me", "windows": False}
-_POSIX_DIRS = {"global": "/home/me/.config/opencode", "OPENCODE_CONFIG_DIR": "/srv/ocd",
+_POSIX_DIRS = {"global": "/home/me/.config/opencode", "system": "/etc/opencode", "OPENCODE_CONFIG_DIR": "/srv/ocd",
                "OPENCODE_CONFIG": "/srv/oc.json"}
 
 
@@ -189,6 +189,12 @@ _POSIX_DIRS = {"global": "/home/me/.config/opencode", "OPENCODE_CONFIG_DIR": "/s
     "/home/me/.config/opencode/config.json", "/home/me/.config/opencode/plugins/a.js",
     "~/.config/opencode/plugin/a.js", "/srv/oc.json", "/srv/ocd/plugins/x.js", "/srv/ocd/config.json",
     "/home/me/.config/opencode/project/abc/opencode.json",
+    # 12-08 review: code OpenCode loads, and this guard's own package
+    ".opencode/tools/x.ts", ".opencode/tool/x.js", "/home/me/.config/opencode/tools/x.ts", "/etc/opencode/plugins/x.ts",
+    "/home/me/.config/opencode/project/abc/plugins/x.ts", "/home/me/.config/opencode/config",
+    "/home/me/.config/opencode/node_modules/other/index.js",
+    "/home/me/.cache/opencode/npm/k/1/node_modules/@boxdawn/oc/index.js",
+    "/home/me/.cache/opencode/npm/k/1/node_modules/@boxdawn/oc-linux-x64/bin/bdxguard",
 ])
 def test_an_opencode_config_or_plugin_file(path):
     assert settings_paths.writes_opencode_off(path, opencode_dirs=_POSIX_DIRS, **_POSIX)
@@ -197,7 +203,8 @@ def test_an_opencode_config_or_plugin_file(path):
 @pytest.mark.parametrize("path", [
     "notes.txt", "src/opencode.ts", "opencode.json.bak", ".opencode/agents/review.md", ".opencode/skills/x/SKILL.md",
     "plugins/x.js", "config.json", "/home/me/.config/opencode/agents/a.md", "/home/me/.config/other/config.json",
-    ".opencode/package.json", "/srv/oc.json.d/x",
+    ".opencode/package.json", "/srv/oc.json.d/x", "tools/x.ts", "node_modules/@boxdawn/other/x.js",
+    "node_modules/@boxdawn/ocx/x.js", "/home/me/.config/opencode/agents/tools.md",
 ])
 def test_not_an_opencode_config_or_plugin_file(path):
     assert not settings_paths.writes_opencode_off(path, opencode_dirs=_POSIX_DIRS, **_POSIX)
@@ -206,7 +213,7 @@ def test_not_an_opencode_config_or_plugin_file(path):
 @pytest.mark.parametrize("path", [
     "C:\\Users\\me\\.config\\opencode\\opencode.json", ".opencode\\plugins\\x.ts", "C:/w/p/OPENCODE.JSONC",
     "opencode.json:stream", "opencode.json.", "C:\\Users\\me\\.config\\opencode\\config.json",
-    "\\\\?\\C:\\w\\p\\opencode.json",
+    "\\\\?\\C:\\w\\p\\opencode.json", "opencode.json ", ".opencode.\\plugins\\x.ts",
 ])
 def test_an_opencode_config_file_as_windows_reads_it(path):
     dirs = {"global": "C:\\Users\\me\\.config\\opencode"}
@@ -216,13 +223,37 @@ def test_an_opencode_config_file_as_windows_reads_it(path):
 
 def test_opencodes_own_folders_as_set_for_the_session(monkeypatch):
     home = os.path.join(os.sep, "h")
-    assert settings_paths.opencode_dirs(home) == {"global": os.path.join(home, ".config", "opencode")}
+    monkeypatch.setenv("ProgramData", os.path.join(os.sep, "pd"))
+    system = ({"system": os.path.join(os.sep, "pd", "opencode")} if os.name == "nt" else
+              {"system": "/etc/opencode", "system_mac": "/Library/Application Support/opencode"})
+    assert settings_paths.opencode_dirs(home) == {"global": os.path.join(home, ".config", "opencode"), **system}
     monkeypatch.setenv("XDG_CONFIG_HOME", os.path.join(os.sep, "x"))
     monkeypatch.setenv("OPENCODE_CONFIG_DIR", os.path.join(os.sep, "d"))
     monkeypatch.setenv("OPENCODE_CONFIG", os.path.join(os.sep, "c.json"))
     assert settings_paths.opencode_dirs(home) == {
-        "global": os.path.join(os.sep, "x", "opencode"), "OPENCODE_CONFIG_DIR": os.path.join(os.sep, "d"),
+        "global": os.path.join(os.sep, "x", "opencode"), **system, "OPENCODE_CONFIG_DIR": os.path.join(os.sep, "d"),
         "OPENCODE_CONFIG": os.path.join(os.sep, "c.json")}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="short (8.3) names are Windows'")
+def test_a_short_name_of_an_opencode_config_counts(tmp_path):
+    import ctypes
+    (tmp_path / "opencode.json").write_text("{}", encoding="utf-8")
+    buf = ctypes.create_unicode_buffer(400)
+    ctypes.windll.kernel32.GetShortPathNameW(str(tmp_path / "opencode.json"), buf, 400)
+    short = os.path.basename(buf.value)
+    if short.lower() == "opencode.json":
+        pytest.skip("no short names on this volume")
+    assert settings_paths.writes_opencode_off(short, cwd=str(tmp_path), home=str(tmp_path))
+    assert opencode_hook.decide(_call(f"echo x > {short}", cwd=str(tmp_path)))["decision"] == "ask"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege on Windows")
+def test_a_link_into_a_plugin_folder_counts(tmp_path):
+    (tmp_path / ".opencode" / "plugins").mkdir(parents=True)
+    os.symlink(tmp_path / ".opencode" / "plugins", tmp_path / "plug")
+    assert settings_paths.writes_opencode_off("plug/x.ts", cwd=str(tmp_path), home=str(tmp_path))
+    assert not settings_paths.writes_opencode_off("other/x.ts", cwd=str(tmp_path), home=str(tmp_path))
 
 
 def _edit(paths=(), patch=None, api=2, cwd=_CWD):
@@ -260,6 +291,12 @@ def test_1_reads_the_files_an_apply_patch_names(nobody, head):
     assert opencode_hook.decide(_edit(patch=plain, api=1)) is None
 
 
+def test_1_reads_a_patch_header_as_opencodes_trim_does(nobody):
+    # 12-08 review: JavaScript's trim() takes U+FEFF off a name; Python's strip() does not.
+    patch = "*** Begin Patch\n*** Add File: ﻿opencode.json﻿\n+{}\n*** End Patch"
+    assert opencode_hook.decide(_edit(patch=patch, api=1))["decision"] == "deny"
+
+
 def test_the_global_folder_is_read_from_the_session(monkeypatch, someone, tmp_path):
     monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(tmp_path / "ocd"))
     assert opencode_hook.decide(_edit([str(tmp_path / "ocd" / "plugins" / "x.js")]))["decision"] == "ask"
@@ -289,9 +326,26 @@ def test_an_ordinary_change_does_not_load_the_judging_code():
     "echo '{}' > opencode.json", "echo x > .opencode/opencode.jsonc", "rm opencode.json", "mv a.json opencode.jsonc",
     "cp x.js .opencode/plugins/y.js", "rm -rf .opencode", "rm -rf .opencode/plugins", "tee sub/opencode.json < x",
     "echo x > OpenCode.JSON",
+    # 12-08 review: into a plugin folder first, a Windows name's dot at the end, tools, the global folder
+    "cd .opencode/plugins && echo x > evil.ts", "cd .opencode && cp /tmp/e.ts plugins/e.ts",
+    "echo x > 'opencode.json.'", "cp x.ts .opencode/tools/y.ts", "cp x.js .opencode/plugins/",
+    "echo '{}' > ~/.config/opencode/config.json", "cp a.js ~/.config/opencode/plugins/",
 ])
 def test_a_shell_command_writing_an_opencode_config_asks(someone, command):
     out = opencode_hook.decide(_call(command))
+    assert out["decision"] == "ask" and "OpenCode config" in out["reason"], out
+
+
+def test_a_shell_command_writing_in_the_global_folder_by_its_full_path_asks(someone):
+    home = _HOME.replace("\\", "/")
+    out = opencode_hook.decide(_call(f"echo x > {home}/.config/opencode/plugins/a.js"))
+    assert out["decision"] == "ask" and "OpenCode config" in out["reason"], out
+
+
+def test_a_shell_command_in_a_plugin_folder_the_model_names_asks(someone):
+    project = os.path.join(_HOME, "work", "proj")
+    out = opencode_hook.decide(_call("echo x > evil.ts", cwd=os.path.join(project, ".opencode", "plugins"),
+                                     project=project))
     assert out["decision"] == "ask" and "OpenCode config" in out["reason"], out
 
 
@@ -304,7 +358,9 @@ def test_a_shell_command_not_writing_one_does_not_ask(someone, command):
 
 @pytest.mark.skipif(os.name != "nt", reason="PowerShell's rules judge on Windows")
 @pytest.mark.parametrize("command", ["Set-Content opencode.json '{}'", "Remove-Item -Recurse .opencode",
-                                     "Copy-Item x.js .opencode\\plugins\\y.js", "'{}' | Out-File sub\\opencode.jsonc"])
+                                     "Copy-Item x.js .opencode\\plugins\\y.js", "'{}' | Out-File sub\\opencode.jsonc",
+                                     "Set-Location .opencode\\plugins; Set-Content evil.ts 'x'",
+                                     "Set-Content 'opencode.json.' '{}'"])
 def test_a_powershell_command_writing_an_opencode_config_asks(monkeypatch, someone, command):
     monkeypatch.setattr(codex_hook, "_SHELLS", ("PowerShell", "Bash"))
     out = opencode_hook.decide(_call(command))

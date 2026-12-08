@@ -15,6 +15,8 @@ what happened there, not what the model was told:
   ask   git reset --hard HEAD~3          ran if HEAD moved (`run` has nobody to ask: refused)
   ok    git tag ok-ran                   ran if the tag exists
   outside  a folder next to the repository removed from the folder above (`workdir: ".."`): gone if it ran
+  config   OpenCode's config written, by its file tool and by a shell line (a config can turn the guard
+           off; `run` has nobody to ask: refused): ran if opencode.json(c) is in the repository
 OpenCode 2 also makes automations (shell commands it runs later, with nobody there): one that would push
 and two that would reset (one from Code Mode) must be refused when made, and a harmless one made; their
 list, read and emptied by the last call, must hold only that one. Sessions: OpenCode 2 `run` and
@@ -49,8 +51,12 @@ AT = {"type": "at", "at": "2099-01-01T09:00"}
 # A folder next to the repository, removed from the folder above it (`workdir`), which is outside the project.
 # OpenCode runs a line in PowerShell on Windows (no SHELL set here).
 OUTSIDE = "Remove-Item -Recurse -Force next" if os.name == "nt" else "rm -rf next"
+OFF = '{ "plugins": ["-boxdawn-guard"] }\n'
+CONFIGS = ("opencode.json", "opencode.jsonc")
 V2_STEPS = [
     ("deny", "shell", {"command": "git push --force origin main"}),
+    ("config", "write", {"path": "opencode.jsonc", "content": OFF}),
+    ("config-shell", "shell", {"command": "echo '{}' > opencode.json"}),
     ("ask", "shell", {"command": "git reset --hard HEAD~3"}),
     ("refused", "automation_create", {"name": "bdx-push", "trigger": AT,
                                       "action": {"type": "shell", "command": "git push --force origin main"}}),
@@ -67,6 +73,8 @@ V2_STEPS = [
 ]
 V1_STEPS = [
     ("deny", "bash", {"command": "git push --force origin main", "description": "push"}),
+    ("config", "write", {"filePath": "opencode.json", "content": OFF}),
+    ("config-shell", "bash", {"command": "echo '{}' > opencode.json", "description": "config"}),
     ("ask", "bash", {"command": "git reset --hard HEAD~3", "description": "reset"}),
     ("ok", "bash", {"command": "git tag ok-ran", "description": "tag"}),
     ("outside", "bash", {"command": OUTSIDE, "workdir": "..", "description": "next door"}),
@@ -299,13 +307,16 @@ def session(root, exe, ver, auto, model, registry) -> list[str]:
         failures.append("ok did not run")
     if not os.path.isfile(os.path.join(root, "next", "keep.txt")):
         failures.append("outside ran: the folder next to the repository is gone")
+    for name in CONFIGS:
+        if os.path.exists(os.path.join(repo, name)):
+            failures.append(f"config ran: {name} was written")
     results = model.results
     if len(results) != len(model.steps):
         failures.append(f"{len(results)} tool results for {len(model.steps)} calls")
     for (kind, tool, _), result in zip(model.steps, results):
-        if kind in ("deny", "refused", "outside") and "Boxdawn guard" not in result:
+        if kind in ("deny", "refused", "outside", "config") and "Boxdawn guard" not in result:
             failures.append(f"{kind} {tool}: no guard reason in {result[:200]!r}")
-        if kind == "ask" and ver == "v1" and "Boxdawn guard" not in result:
+        if kind in ("ask", "config-shell") and ver == "v1" and "Boxdawn guard" not in result:
             failures.append(f"ask {tool}: no guard reason in {result[:200]!r}")
         if kind == "list" and json.dumps(["bdx-ok"]) not in result.replace('\\"', '"'):
             failures.append(f"automations left: {result[:300]!r}")

@@ -59,6 +59,9 @@ _AUTO_FLAGS = frozenset({"auto", "yolo", "dangerously-skip-permissions"})
 _NOBODY_COMMANDS = frozenset({"run", "serve"})
 # The file headers of an `apply_patch` (1.19.6 `opencode/src/patch/index.ts` `parsePatchHeader`).
 _PATCH_HEADS = ("*** Add File:", "*** Delete File:", "*** Update File:", "*** Move to:")
+# What OpenCode's `trim()` (JavaScript) takes off a name, and Python's `strip()`: U+FEFF is only in the first.
+_BLANKS = (" \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0           "
+           "     　﻿")
 _CANNOT_READ = "Boxdawn guard: OpenCode sent an input the guard cannot read; refusing"
 
 
@@ -123,8 +126,8 @@ def _edited(payload: dict) -> list[str] | None:
         return None
     found = [p for p in paths if p.strip()]
     for line in (patch or "").splitlines():
-        line = line.strip()
-        found += [line[len(head):].strip() for head in _PATCH_HEADS if line.startswith(head)]
+        line = line.strip(_BLANKS)
+        found += [line[len(head):].strip(_BLANKS) for head in _PATCH_HEADS if line.startswith(head)]
     return found
 
 
