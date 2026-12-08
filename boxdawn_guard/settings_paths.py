@@ -1,5 +1,6 @@
 """Which file a writing tool (`Write`, `Edit`, `MultiEdit`) changes that can turn this guard off,
-by its path as text only: nothing is read or looked up. Standard library only, so that the hook
+by its path as text only: nothing is read or looked up (OpenCode's files, `writes_opencode_off`, are
+also followed on disk). Standard library only, so that the hook
 can let an ordinary change through before the judging code loads (`ordinary_change`, used by
 `packaging/guard_entry.py`), which is most of the hook's time."""
 from __future__ import annotations
@@ -102,6 +103,103 @@ def _turns_guard_off(text: str, folders: dict) -> bool:
         if name != "CLAUDE_CONFIG_DIR":
             return True  # the plugin cache, or this guard's own program and data
         if (len(rest) == 1 and rest[0] in _CLAUDE_SETTINGS) or (len(rest) > 1 and rest[0] in _PLUGIN_FOLDERS):
+            return True
+    return False
+
+
+# OpenCode reads its config from `opencode.json(c)` in any folder from the one it runs in up to the
+# root, in `.opencode` folders there, in its global folder and in the system folder (`/etc/opencode`,
+# `%ProgramData%\opencode`), and loads every plugin file in a `plugin` or `plugins` folder of a
+# `.opencode`, global or system folder (and of a project's folder in the global one); 1.x also reads
+# the global folder's `config.json` and `config`, and loads tools from `tool` or `tools` folders, which
+# can take a built-in tool's name. A config can turn a plugin, this guard among them, off. As read in
+# 2.4.5 `core/src/config/discovery.ts`, `config.ts`, `util/src/global.ts` and 1.19.6
+# `opencode/src/config/config.ts`, `paths.ts`, `plugin.ts`, `tool/registry.ts`. This guard's own
+# package is installed in a `node_modules/@boxdawn/oc` (and `oc-<os>-<cpu>`) folder.
+_OPENCODE_CONFIGS = ("opencode.json", "opencode.jsonc")
+_OPENCODE_CODE_FOLDERS = ("plugin", "plugins", "tool", "tools")
+_OPENCODE_GLOBAL_FILES = ("config.json", "config")
+_OWN_SCOPE, _OWN_NAME = "@boxdawn", "oc"
+_HOST = "BDX_GUARD_HOST"
+
+
+def opencode_host() -> bool:
+    """Whether this guard judges for OpenCode (`opencode_hook` says so): only then are OpenCode's config
+    files settings that can turn the guard off."""
+    return os.environ.get(_HOST) == "opencode"
+
+
+def opencode_dirs(home: str) -> dict:
+    """OpenCode's global and system folders and its config file, as set for this session: the global
+    folder (`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`, Windows too), the system folder
+    (`%ProgramData%\\opencode`; `/etc/opencode` and `/Library/Application Support/opencode` elsewhere),
+    `OPENCODE_CONFIG_DIR` and the file `OPENCODE_CONFIG`."""
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip() or os.path.join(home, ".config")
+    dirs = {"global": os.path.join(xdg, "opencode")}
+    if os.name == "nt":
+        dirs["system"] = os.path.join(os.environ.get("ProgramData", "").strip() or r"C:\ProgramData", "opencode")
+    else:
+        dirs.update(system="/etc/opencode", system_mac="/Library/Application Support/opencode")
+    for name in ("OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG"):
+        if os.environ.get(name, "").strip():
+            dirs[name] = os.environ[name]
+    return dirs
+
+
+def writes_opencode_off(path: str, *, cwd: str, home: str, opencode_dirs: Optional[dict] = None,
+                        windows: bool = os.name == "nt") -> bool:
+    """Whether a change to `path` can turn this guard off in OpenCode (`_opencode_config`), by the path
+    as text, read as `writes_guard_off` reads it, and by where it leads on this disk: a link or a
+    short (8.3) name of a file that is there is followed."""
+    readers = [lambda p: _path_text(p, cwd, home, windows=windows)]
+    if not windows:
+        readers.append(lambda p: _posix_text(p, cwd, home))
+    if windows == (os.name == "nt"):
+        readers.append(lambda p: _real_text(p, cwd, home, windows))
+    for read in readers:
+        folders = {name: read(folder) for name, folder in (opencode_dirs or {}).items()}
+        if _opencode_config(read(path), folders):
+            return True
+    return False
+
+
+def _real_text(path: str, cwd: str, home: str, windows: bool) -> str:
+    """Where `path` leads on this disk (`os.path.realpath`), read as the other readers read a path."""
+    path = path.strip()
+    if path == "~" or path.startswith(("~/", "~\\")):
+        path = home + path[1:]
+    try:
+        real = os.path.realpath(os.path.join(cwd, path))
+    except (OSError, ValueError):
+        return ""
+    return _path_text(real, cwd, home, windows=True) if windows else _posix_text(real, cwd, home)
+
+
+def _opencode_config(text: str, folders: dict) -> bool:
+    """An OpenCode config file or file of code it loads, by its path as text: an `opencode.json(c)` in
+    any folder, anything in a `.opencode/plugin(s)` or `tool(s)` folder, anything in this guard's own
+    package folders, and in `folders` (`opencode_dirs`, read the same way as `text`) the file
+    `OPENCODE_CONFIG`, a folder's `config.json` and `config`, and anything in a `plugin(s)`, `tool(s)`
+    or `node_modules` folder in it."""
+    parts = [p for p in text.split("/") if p]
+    if parts and parts[-1] in _OPENCODE_CONFIGS:
+        return True
+    if any(a == ".opencode" and b in _OPENCODE_CODE_FOLDERS for a, b in zip(parts, parts[1:-1])):
+        return True
+    if any(a == "node_modules" and b == _OWN_SCOPE and (c == _OWN_NAME or c.startswith(_OWN_NAME + "-"))
+           for a, b, c in zip(parts, parts[1:], parts[2:])):
+        return True
+    for name, folder in folders.items():
+        folder = folder.rstrip("/")
+        if name == "OPENCODE_CONFIG":
+            if text == folder:
+                return True
+            continue
+        if not text.startswith(folder + "/"):
+            continue
+        rest = text[len(folder) + 1:].split("/")
+        if (len(rest) == 1 and rest[0] in _OPENCODE_GLOBAL_FILES) \
+                or any(p in _OPENCODE_CODE_FOLDERS + ("node_modules",) for p in rest[:-1]):
             return True
     return False
 

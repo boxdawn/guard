@@ -1,0 +1,253 @@
+"""OpenCode hook around `command_hook.decide`, called by the guard's OpenCode plugin (`plugin-opencode/`).
+
+OpenCode has no command hooks: a plugin is JavaScript in its own process. The plugin calls this
+program once per command with `{"host": "opencode", "api": 1|2, "kind": "shell"|"automation",
+"command": ..., "cwd": ..., "project": ...}` and does what the answer says: `{"decision": "deny",
+"reason": ...}` stops the call, `{"decision": "ask", "reason": ...}` asks the person,
+`{"decision": "allow", "command": ...}` runs the command rewritten, and no answer lets it run. Anything else, a failure
+to start, an exit code other than 0 or 30 seconds without an answer stops the call (the plugin).
+
+As read in OpenCode 2.4.5 (`@opencode/cli`, "api 2") and 1.19.6 (`opencode-ai`, "api 1"), and
+measured with both on Windows and Linux against a stand-in model (12-07, 12-08):
+- The shell tool (`shell` in 2, `bash` in 1, whatever shell runs the line) arrives before it runs.
+  On Windows the line runs in PowerShell unless `SHELL` names another, so it is judged under both
+  sets of rules and again with cmd's carets and `%VAR%` read, as for Codex (`codex_hook`).
+- The model may name the folder a command runs in (`workdir`). Judged against the project, the
+  folder is the `cd` it amounts to, as for Grok Build (`command_hook`): `rm -rf Documents` in the
+  home folder is outside the project.
+- 2 runs a stored shell command of an automation later, with nobody there and no second check
+  (`core/src/automation/shell.ts`). OpenCode asks a permission for that command once, when the
+  automation is made, by the tool or through its HTTP API; the plugin sends the command then
+  ("automation"): an ask is a deny.
+- 2 can ask: the plugin asks with its own permission request marked `required`, which
+  `run --auto` and the app's auto-approval leave to a person, and a run with nobody there turns
+  into a refusal. So an ask is an ask, even about a secret file.
+- 1 cannot ask: its `permission.ask` hook is never called, and a permission the person set to ask
+  is answered by `--auto` without them. So, as for Codex, an ask is no decision when someone is
+  there (but for a secret file read or sent, or a change to an OpenCode config: a deny), and a deny
+  when nobody is. Nothing in the
+  input says which, so the command line of the OpenCode process above this one is read: `run`
+  (its `--interactive` is read by nothing in 1.19.6 `cli/cmd/run.ts`: the interactive one is
+  `opencode --mini`), any of `--auto`, `--yolo` and `--dangerously-skip-permissions` (one switch
+  in `run.ts`, `tui.ts`), or `serve`, is nobody; so is an OpenCode not found above this one. Turning auto-approval on from the TUI's command palette
+  while it runs is not seen.
+- A config can turn a plugin, this guard among them, off, and OpenCode reloads a config that changes
+  while it runs (measured with 2.4.5, 12-08). So a change to an OpenCode config or plugin file asks
+  ("edit": `settings_paths.writes_opencode_off`), as a change to Claude Code's settings does there:
+  in 2 every file change (the `write`, `edit` and `patch` tools, Code Mode's `Bun.write`) is one
+  `edit` permission naming the files (`core/src/file-write.ts`, `tool/plugin/patch.ts`), sent here
+  as `paths`; in 1 the `write` and `edit` tools' `filePath` and the file headers of an
+  `apply_patch` (`patch`, its text). A shell command that writes one asks too (`command_guard`,
+  for OpenCode only: `BDX_GUARD_HOST`). 1, which cannot ask and lets edits through by default,
+  refuses such a change even with someone there, who is told to make it by hand (decided 12-08).
+
+Nothing in OpenCode lists or puts back snapshots, nor shows the judgment record, so neither is
+kept here (as for Copilot, Codex, Grok Build desktop and Antigravity).
+"""
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import sys
+
+from boxdawn_guard import ancestors
+
+# Claude Code's mode in which nobody approves anything: an ask is judged again in it for the reason.
+_UNATTENDED = "bypassPermissions"
+_OPENCODE = frozenset({"opencode", "opencode.exe"})
+_AUTO_FLAGS = frozenset({"auto", "yolo", "dangerously-skip-permissions"})
+# Subcommands with nobody known to be there to approve: `run`, a server.
+_NOBODY_COMMANDS = frozenset({"run", "serve"})
+# The file headers of an `apply_patch` (1.19.6 `opencode/src/patch/index.ts` `parsePatchHeader`).
+_PATCH_HEADS = ("*** Add File:", "*** Delete File:", "*** Update File:", "*** Move to:")
+# What OpenCode's `trim()` (JavaScript) takes off a name, and Python's `strip()`: U+FEFF is only in the first.
+_BLANKS = (" \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0           "
+           "     　﻿")
+_CANNOT_READ = "Boxdawn guard: OpenCode sent an input the guard cannot read; refusing"
+# OpenCode 1 with someone there: a change to its config is refused, as it cannot be asked about.
+_SETTINGS_RULE = "opencode.settings"
+_BY_HAND = "OpenCode 1.x cannot ask you first: make the change yourself if you mean it"
+
+
+def _answer(decision: str, reason: str | None) -> dict:
+    return {"decision": decision, "reason": reason or "Boxdawn guard"}
+
+
+def _deny(reason: str | None) -> dict:
+    return _answer("deny", reason)
+
+
+def _said(out: dict | None) -> dict:
+    return (out or {}).get("hookSpecificOutput", {})
+
+
+# --- who is there to approve (api 1) ------------------------------------------------------------
+
+def _opencode_command_line() -> list[str] | None:
+    """The command line of the nearest OpenCode above this process (the plugin runs inside it)."""
+    for argv in ancestors.command_lines():
+        if argv and os.path.basename(argv[0].replace("\\", "/")).lower() in _OPENCODE:
+            return argv
+    return None
+
+
+def _nobody_there(argv: list[str] | None) -> bool:
+    """OpenCode 1 runs this call with nobody to approve an ask. Flags count wherever they stand and
+    so does a subcommand name: which word another flag takes as its value is not followed here, and
+    a word read wrongly then asks nobody, the safe side. Unknown (no OpenCode found): True."""
+    if argv is None:
+        return True
+    words = argv[1:]
+    if "--" in words:
+        words = words[:words.index("--")]
+    flags = set()
+    for word in words:
+        if word.startswith("-"):
+            name, eq, value = word.lstrip("-").partition("=")
+            if not eq or value.lower() not in ("false", "0"):
+                flags.add(name)
+    if flags & _AUTO_FLAGS:
+        return True
+    return bool(_NOBODY_COMMANDS.intersection(w for w in words if not w.startswith("-")))
+
+
+# --- the decision -------------------------------------------------------------------------------
+
+def _gone_to(shell: str, folder: str) -> str:
+    """Put in front of a command judged against the project: the `cd` to the folder it runs in.
+    `OLDPWD=`: a `cd -` in the command is not taken for a way back to the project."""
+    if shell == "PowerShell":
+        return "Set-Location -LiteralPath '" + folder.replace("'", "''") + "'; "
+    return f"OLDPWD= && cd -- {shlex.quote(folder)} && "
+
+
+def _edited(payload: dict) -> list[str] | None:
+    """The files a change names: `paths`, and the file headers of `patch` (a line read as one is
+    read here more loosely than OpenCode reads it). None: an input not of that form."""
+    paths, patch = payload.get("paths", []), payload.get("patch")
+    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths) \
+            or not (patch is None or isinstance(patch, str)):
+        return None
+    found = [p for p in paths if p.strip()]
+    for line in (patch or "").splitlines():
+        line = line.strip(_BLANKS)
+        found += [line[len(head):].strip(_BLANKS) for head in _PATCH_HEADS if line.startswith(head)]
+    return found
+
+
+def _decide_edit(payload: dict, api: int, cwd: str) -> dict | None:
+    """A change to files ("edit"): an ask when one of them is an OpenCode config or plugin file. The
+    judging code is not loaded for any other change, as most are."""
+    from boxdawn_guard import settings_paths
+    files = _edited(payload)
+    if files is None:
+        return _deny(_CANNOT_READ)
+    home = os.path.expanduser("~")
+    dirs = settings_paths.opencode_dirs(home)
+    hit = next((f for f in files if settings_paths.writes_opencode_off(f, cwd=cwd, home=home, opencode_dirs=dirs)),
+               None)
+    if hit is None:
+        return None
+    from boxdawn_guard import command_hook
+    from boxdawn_guard.codex_hook import _NOBODY
+    reason = (f"this changes `{hit}`, an OpenCode config or plugin file: a change there can turn plugins and "
+              "this guard off")
+    if api == 2:
+        return _answer("ask", "Boxdawn guard: " + command_hook._said([reason], ()))
+    why = _NOBODY if _nobody_there(_opencode_command_line()) else _BY_HAND
+    return _deny("Boxdawn guard: " + command_hook._said([reason, why], ()))
+
+
+def decide(payload: dict) -> dict | None:
+    if payload.get("host") != "opencode":
+        return _deny(_CANNOT_READ)
+    api, kind = payload.get("api"), payload.get("kind")
+    if api not in (1, 2) or kind not in ("shell", "automation", "edit"):
+        return _deny(_CANNOT_READ)
+    if kind == "edit":
+        cwd = payload.get("cwd")
+        if not isinstance(cwd, str) or not cwd.strip():
+            return _deny("Boxdawn guard: OpenCode did not say which folder the change is made from; refusing")
+        return _decide_edit(payload, api, cwd)
+    command = payload.get("command")
+    if not isinstance(command, str):
+        return _deny("Boxdawn guard: OpenCode sent no command to judge; refusing")
+    cwd, project = payload.get("cwd"), payload.get("project")
+    if not isinstance(cwd, str) or not cwd.strip():
+        return _deny("Boxdawn guard: OpenCode did not say which folder the command runs in; refusing")
+    if not isinstance(project, str) or not project.strip():
+        return _deny("Boxdawn guard: OpenCode did not say which project the command is for; refusing")
+    there, project = os.path.normpath(cwd), os.path.normpath(project)
+    lead = {} if os.path.normcase(there) == os.path.normcase(project) else \
+        {shell: _gone_to(shell, there) for shell in ("PowerShell", "Bash")}
+    os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "false"
+    os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
+    os.environ["BDX_GUARD_HOST"] = "opencode"  # OpenCode's config files are settings too (`command_guard._where`)
+    # Here, not at the top: `main` has to answer for a failure to load the rules code.
+    from boxdawn_guard import command_hook
+    from boxdawn_guard.codex_hook import _NOBODY, _SECRET_RULES, _SHELLS, _cmd_plain, _looks_like_powershell, counted_asks
+
+    def judge(text: str, shell: str, mode: str = "default") -> tuple[dict, frozenset]:
+        out = command_hook.decide({"tool_name": shell, "tool_input": {"command": lead.get(shell, "") + text},
+                                   "cwd": project, "permission_mode": mode})
+        return _said(out), command_hook.last_rules()
+
+    texts, unread = [command], None
+    if "PowerShell" in _SHELLS:
+        plain = _cmd_plain(command)
+        if plain != command:
+            texts.append(plain)
+    elif _looks_like_powershell(command):
+        unread = "the PowerShell reader of this guard is missing"
+    found = [(text, shell, *judge(text, shell)) for text in texts for shell in _SHELLS]
+    for _, _, said, _ in found:
+        if said.get("permissionDecision") == "deny":
+            return _deny(said.get("permissionDecisionReason"))
+    asked = [row for text in texts for row in counted_asks([r[1:] for r in found if r[0] == text], text)]
+    nobody = kind == "automation" or (api == 1 and _nobody_there(_opencode_command_line()))
+    if asked:
+        text, shell, said, _ = asked[0]
+        reason = said.get("permissionDecisionReason")
+        if nobody:
+            # Judged again in the mode for nobody being there, so the reason says so (as for Codex).
+            again, _ = judge(text, shell, _UNATTENDED)
+            return _deny(again.get("permissionDecisionReason") or reason)
+        if api == 2:
+            return _answer("ask", reason)
+        for _, _, said, rules in asked:
+            if rules & _SECRET_RULES:
+                return _deny(said.get("permissionDecisionReason"))
+            if _SETTINGS_RULE in rules:
+                return _deny((said.get("permissionDecisionReason") or "Boxdawn guard") + "; "
+                             + command_hook._said([_BY_HAND], ()))
+        return None
+    if unread:
+        reason = "Boxdawn guard: " + command_hook._said([unread], ())
+        if nobody:
+            return _deny("Boxdawn guard: " + command_hook._said([unread, _NOBODY], ()))
+        return _answer("ask", reason) if api == 2 else None
+    for text, shell, said, _ in found:
+        new = said.get("updatedInput")
+        if text == command and isinstance(new, dict) and isinstance(new.get("command"), str):
+            front = lead.get(shell, "")
+            if not new["command"].startswith(front):
+                return _deny("Boxdawn guard: this search would read secret files, "
+                             "and they could not be left out; refusing")
+            return {"decision": "allow", "command": new["command"][len(front):]}
+    return None
+
+
+def main() -> int:
+    try:
+        # Bytes: see `command_hook.main`. `-sig`: a shell that pipes the input on may put a BOM first.
+        stdin = sys.stdin
+        raw = stdin.buffer.read().decode("utf-8-sig") if hasattr(stdin, "buffer") else stdin.read()
+        payload = json.loads(raw or "{}")
+        out = decide(payload) if isinstance(payload, dict) else _deny(_CANNOT_READ)
+    except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a command through
+        out = _deny(f"Boxdawn guard: failed ({type(exc).__name__}); refusing")
+    if out:
+        sys.stdout.write(json.dumps(out))
+        sys.stdout.flush()
+    return 0

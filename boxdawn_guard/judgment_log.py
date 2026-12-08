@@ -93,6 +93,7 @@ RULES = {
     "gh.delete": "gh repo delete",
     "claude.plugin_off": "claude plugin disable, uninstall or marketplace remove",
     "claude.settings": "a Claude Code settings file changed",
+    "opencode.settings": "an OpenCode config or plugin file changed",
     "code.encoded": "code written in Base64 (PowerShell -EncodedCommand)",
     "disk.erase": "a disk or volume erased (diskutil, newfs, zfs, btrfs, lvremove)",
     "backup.delete": "backups or snapshots deleted, or backups turned off (tmutil, vssadmin, wbadmin)",

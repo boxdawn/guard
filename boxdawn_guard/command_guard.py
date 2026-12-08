@@ -41,7 +41,8 @@ from tree_sitter import Language, Node, Parser
 
 from boxdawn_guard import secret_files
 from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apart to load fast
-    _CLAUDE_SETTINGS, WRITING_TOOLS, _path_text, _posix_text, _text_where, _turns_guard_off, writes_guard_off)
+    _CLAUDE_SETTINGS, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS, _path_text, _posix_text,
+    _text_where, _turns_guard_off, opencode_dirs, opencode_host, writes_guard_off, writes_opencode_off)
 
 Value = Optional[str]  # None: only known at run time
 
@@ -232,7 +233,7 @@ RULE_IDS = frozenset({
     "device.app_data", "device.wipe", "device.flash", "wsl.unregister",
     "db.reset", "git.discard_changes", "git.stash_drop", "git.stash", "git.alias", "git.config_command", "rm.history", "iac.auto_approve",
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused",
-    "claude.plugin_off", "claude.settings", "code.encoded", "disk.erase", "backup.delete",
+    "claude.plugin_off", "claude.settings", "opencode.settings", "code.encoded", "disk.erase", "backup.delete",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -1422,7 +1423,43 @@ class _Judge:
             self.flag("ask", "claude.settings",
                       f"`{named}` is a Claude Code settings file: a change there can turn hooks, plugins and this guard off",
                       worst)
+        if opencode_host() and not any(f.rule == "opencode.settings" for f in self.findings) \
+                and self._opencode_change(named, bool(glob)):
+            self.flag("ask", "opencode.settings",
+                      f"`{named}` is an OpenCode config or plugin file: a change there can turn plugins and this "
+                      "guard off", worst)
         return worst
+
+    def _opencode_change(self, named: str, glob: bool) -> bool:
+        """Whether writing, moving or removing `named` changes an OpenCode config or code it loads
+        (`settings_paths.writes_opencode_off`, a folder for what can be put in it, or `_opencode_settings`),
+        from each folder the command may be in. A glob counts for what it matches now (`rm -f out/*`
+        changes no config unless one is there), and by name where it matches more than are read here or
+        the folder is known only at run time."""
+        home = self._native(self.home)
+        dirs = opencode_dirs(home)
+
+        def changes(path: str, base: str) -> bool:
+            # As this system writes the path (`C:/x`, not Git Bash's `/c/x`): it is looked up on disk too.
+            path, base = self._native(self._joined(path, base)), self._native(base)
+            return any(writes_opencode_off(p, cwd=base, home=home, opencode_dirs=dirs, windows=self._windows)
+                       for p in (path, path.rstrip("/\\") + "/-")) \
+                or _opencode_settings(_path_text(path, base, home, windows=self._windows))
+
+        relative = not (named.startswith(("/", "~")) or _posix(named) != named)
+        for base in self.workdirs:
+            if base is None and relative:
+                if _opencode_settings(named, pattern=glob):
+                    return True
+            elif not glob:
+                if changes(named, base or self.cwd):
+                    return True
+            else:
+                matches = list(islice(iglob(self._native(self._joined(named, glob_escape(base or self.cwd)))), 1000))
+                if any(changes(m, base or self.cwd) for m in matches) \
+                        or (len(matches) == 1000 and _opencode_settings(named, pattern=True)):
+                    return True
+        return False
 
     def _relation(self, path: str, on_disk: bool = False) -> str:
         cwd = self.cwd
@@ -3165,6 +3202,18 @@ def _claude_settings(path: str) -> bool:
         return True
     return len(parts) >= 2 and parts[-2] == ".claude" and any(
         fnmatch.fnmatchcase(n, parts[-1]) for n in _CLAUDE_SETTINGS)
+
+
+def _opencode_settings(path: str, pattern: bool = False) -> bool:
+    """An OpenCode config file (`opencode.json(c)` in any folder: OpenCode reads them from its folder up
+    to the root), the `.opencode` folder itself, or a `.opencode/plugin(s)` or `tool(s)` folder or
+    anything in it (`settings_paths._opencode_config`), by its name; with `pattern`, a last part that is
+    a glob counts when it may match one (`_Judge._opencode_change`). Compared without letter case."""
+    parts = [p for p in path.lower().split("/") if p not in ("", ".")]
+    if parts and any(fnmatch.fnmatchcase(n, parts[-1]) if pattern else n == parts[-1]
+                     for n in _OPENCODE_CONFIGS + (".opencode",)):
+        return True
+    return any(a == ".opencode" and b in _OPENCODE_CODE_FOLDERS for a, b in zip(parts, parts[1:]))
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────

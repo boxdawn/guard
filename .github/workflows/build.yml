@@ -162,6 +162,16 @@ jobs:
           chmod +x agy/dist/*/bdxguard agy/dist/*/bdxguard.exe agy/scripts/agy-hook
           tar -czf boxdawn-guard-antigravity.tar.gz -C agy .
           ls -la boxdawn-guard-antigravity.tar.gz
+      # The OpenCode plugin: npm packages, @boxdawn/oc and one per build holding
+      # it, which npm installs only on a matching OS and CPU (plugin-opencode/pack.py).
+      # OpenCode installs them from npm: the release publishes them.
+      - name: assemble the OpenCode packages
+        run: |
+          set -eu
+          rm -rf opencode-src opencode && mkdir opencode
+          python3 plugin-opencode/pack.py plugin/dist opencode-src
+          for d in opencode-src/*/; do npm pack "./$d" --pack-destination opencode > /dev/null; done
+          ls -la opencode
       - run: npm install -g @anthropic-ai/claude-code
       - run: claude plugin validate ./plugin && claude plugin validate .
       - uses: actions/upload-artifact@v4
@@ -185,6 +195,11 @@ jobs:
         with:
           name: boxdawn-guard-antigravity
           path: boxdawn-guard-antigravity.tar.gz
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boxdawn-guard-opencode
+          path: opencode/*.tgz
           retention-days: 7
 
   # Real Claude Code sessions against the installed plugin. A stand-in for the
@@ -227,6 +242,31 @@ jobs:
         env:
           SHELL: /bin/zsh
         run: python packaging/runtime_test.py assembled
+
+  # Real OpenCode sessions (2 and 1) against the OpenCode packages, installed
+  # by OpenCode from a registry inside the test; a stand-in for the model calls
+  # the tools, so nothing is paid for (packaging/opencode_runtime_test.py).
+  opencode-runtime:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    needs: plugin
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: boxdawn-guard-opencode
+          path: opencode
+      - name: real OpenCode sessions against the installed packages
+        shell: bash
+        run: python packaging/opencode_runtime_test.py opencode
 
   # Real OpenAI Codex, GitHub Copilot CLI and Antigravity CLI sessions against
   # the trees the plugin job assembled for them, on macOS and Linux. A stand-in
@@ -272,7 +312,7 @@ jobs:
   # and merges a PR from that branch.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: runtime
+    needs: [runtime, opencode-runtime]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -299,6 +339,11 @@ jobs:
             *) echo "::error::tag $GITHUB_REF_NAME does not match plugin version $v"; exit 1 ;;
           esac
           sha256sum -c boxdawn-guard-plugin.zip.sha256
+          # Here, before anything is published: the npm job comes after the release.
+          vo=$(python3 -c "import json; print(json.load(open('plugin-opencode/package.json'))['version'])")
+          if [ "$vo" != "$v" ]; then
+            echo "::error::the OpenCode package version $vo differs from the plugin version $v"; exit 1
+          fi
       # The Copilot plugin goes to its own public repository, one tag per
       # release, so this repository (which Claude Code clones for the
       # marketplace) does not grow by every build. Without the deploy key the
@@ -402,3 +447,35 @@ jobs:
             commit -qm "release: point the marketplace at $GITHUB_REF_NAME"
           git push -q origin "release/$GITHUB_REF_NAME"
           echo "Open a PR: https://github.com/$GITHUB_REPOSITORY/compare/main...release/$GITHUB_REF_NAME"
+  # The OpenCode packages, after the release: under the dist-tag `next`, which
+  # nobody follows. @latest moves to this version when the release PR is merged
+  # (npm-latest.yml), so OpenCode users get a release when Claude Code users do.
+  # Not for a release candidate: its build would hold the version number for
+  # good (npm never takes a version twice). Its own job, so a failure here
+  # (npm, its access) is run again alone; a version already there is left as it
+  # is. How it publishes (trusted publishing, or the token of the release that
+  # creates the packages) and when it does nothing: packaging/npm_publish.sh.
+  npm:
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-rc.')
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write  # npm's trusted publishing
+    steps:
+      - uses: actions/checkout@v4
+      # Trusted publishing needs Node 22.14 or later and npm 11.5.1 or later.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm install -g npm@11
+      - uses: actions/download-artifact@v4
+        with:
+          name: boxdawn-guard-opencode
+          path: opencode
+      - name: npm packages for OpenCode
+        env:
+          NPM_OIDC: ${{ vars.NPM_OIDC }}
+          NPM_FIRST_TOKEN: ${{ secrets.NPM_FIRST_TOKEN }}
+        run: bash packaging/npm_publish.sh opencode

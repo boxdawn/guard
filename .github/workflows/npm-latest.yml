@@ -1,0 +1,29 @@
+name: npm latest
+
+# OpenCode users who follow @boxdawn/oc@latest get a release when Claude Code
+# users do: when the release PR (release/<tag>) that points the marketplace at
+# it is merged. The release job published the packages under `next`; this
+# moves `latest` to the version that marketplace.json names.
+#
+# To take a release back: point the marketplace at the one before (a PR), and
+# npm dist-tag add @boxdawn/oc@<that version> latest
+on:
+  push:
+    branches: [main]
+    paths: [".claude-plugin/marketplace.json"]
+  workflow_dispatch:
+
+jobs:
+  latest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm install -g npm@11
+      - name: point latest at the version the marketplace names
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: bash packaging/npm_latest.sh
