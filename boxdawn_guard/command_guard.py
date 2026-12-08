@@ -2973,7 +2973,8 @@ class _Judge:
                   "vssadmin": (first, second) in (("delete", "shadows"), ("resize", "shadowstorage"))
                   and f"vssadmin {first} {second}",
                   "wbadmin": first == "delete" and f"wbadmin delete {second}".rstrip(),
-                  "wmic": first == "shadowcopy" and "delete" in words and "wmic shadowcopy delete"}.get(name)
+                  "wmic": "delete" in words and (first == "shadowcopy" or first == "path"
+                                                 and second == "win32_shadowcopy") and "wmic shadowcopy delete"}.get(name)
         if backup:
             self.flag("ask", "backup.delete", f"`{backup}` deletes backups or snapshots, or turns them off")
         volume = {"zfs": first == "destroy" and "zfs destroy", "zpool": first == "destroy" and "zpool destroy",

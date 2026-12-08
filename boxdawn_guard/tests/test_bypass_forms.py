@@ -82,6 +82,7 @@ CASES = [
     ("vssadmin.exe Resize ShadowStorage /For=C: /On=C: /MaxSize=401MB", "ask", "backup.delete"),
     ("wbadmin delete catalog -quiet", "ask", "backup.delete"),
     ("WMIC shadowcopy delete /nointeractive", "ask", "backup.delete"),
+    ("wmic path Win32_ShadowCopy delete", "ask", "backup.delete"),
     ("zfs destroy -r tank/home", "ask", "disk.erase"),
     ("zfs destroy tank/home@monday", "ask", "disk.erase"),
     ("sudo zpool destroy tank", "ask", "disk.erase"),
