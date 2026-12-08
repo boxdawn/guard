@@ -28,9 +28,8 @@ from typing import Callable, Optional
 
 from boxdawn_guard import secret_files
 from boxdawn_guard.command_guard import (
-    CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _REREADS_MOST, _Judge, _OutOfTime, _cmd_code,
-    _code_or_file,
-    _powershell_option, _strength, _strength_most, _stronger_of,
+    CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _REREADS_MOST, _STDIN_FILES, _Judge, _OutOfTime,
+    _cmd_code, _code_or_file, _powershell_option, _strength, _strength_most, _stronger_of,
 )
 
 Parse = Callable[[str], dict]
@@ -231,6 +230,49 @@ class _Readings:
                     e.pop("v", None)
                 if "fas" in e:  # `-Path:README.md,('.e'+'nv')`
                     e["as"] = e.pop("fas")
+        # A variable given a value spelled from literal text (`$p = ('.e'+'nv')`), and one given
+        # a list (`$p = @('README.md','.env')`) or a hashtable (`$h = @{ Path = '.env' }`) once,
+        # at the top, before it is used: the list takes the place of `$p` used whole
+        # (`Get-Content $p`), and splatting (`@p`, `@h`) gives the command its values, the
+        # hashtable's as parameters. Not when something else on the line may set a name.
+        given: dict[str, list] = {}
+        for a in tree.get("assignments", []):
+            if a.get("var") is not None:
+                given.setdefault(_var_key(a["var"]), []).append(a)
+            if "fvalue" in a:
+                a["value"] = a.pop("fvalue")
+        if any(a.get("var") is None for a in tree.get("assignments", [])) or _sets_any_name(tree):
+            given = {}
+        once = {k: v[0] for k, v in given.items() if len(v) == 1 and v[0]["top"] and v[0]["op"] == "Equals"}
+        lists = {k: a for k, a in once.items() if "fvals" in a}
+        hashes = {k: a for k, a in once.items() if a.get("fhash") is not None}
+        for c in tree["commands"] if lists or hashes else []:
+            elems = []
+            for e in c["elems"]:
+                key = _var_key(e["svar"]) if "splat" in e and e.get("svar") else None
+                if key in hashes and hashes[key]["pos"] < c["start"]:
+                    for name, value in hashes[key]["fhash"]:
+                        if value is False:
+                            continue  # `Force = $false`: the switch is off
+                        elems.append({"p": name, "raw": "-" + name})
+                        if value is not True:
+                            elems.append({"vs": value["many"]} if isinstance(value, dict) else {"v": value})
+                    continue
+                if key in lists and lists[key]["pos"] < c["start"]:
+                    elems += [{"v": v} for v in lists[key]["fvals"]]
+                    continue
+                for one, many in (("v", "vs"), ("a", "as")):
+                    parts = e.get(one)
+                    if many in e or "splat" in e or not (isinstance(parts, list) and len(parts) == 1
+                                                          and isinstance(parts[0], dict)):
+                        continue
+                    a = lists.get(_var_key(parts[0]["var"]))
+                    if a is not None and a["pos"] < c["start"]:
+                        e[many] = a["fvals"]
+                        if one == "v":
+                            e.pop("v")
+                elems.append(e)
+            c["elems"] = elems
         return tree
 
 
@@ -242,9 +284,16 @@ _FILE_PARAMS = (("path", 1), ("literalpath", 1), ("pspath", 2), ("lp", 2), ("fil
                 ("attachments", 2), ("source", 2))
 
 
-def _names_files(param: str) -> bool:
-    """`-Path`, `-LiteralPath` … or a start of one PowerShell takes for it (`-L`, `-Pa`)."""
+# Their only parameter that starts with `i` is InFile, so `-i:.env` is it (Windows PowerShell 5.1)
+_SENDS_IN_FILE = frozenset({"invoke-webrequest", "invoke-restmethod", "iwr", "irm"})
+
+
+def _names_files(param: str, cmd: str = "") -> bool:
+    """`-Path`, `-LiteralPath` … or a start of one PowerShell takes for it (`-L`, `-Pa`);
+    for `Invoke-WebRequest` / `Invoke-RestMethod`, any start of `-InFile`."""
     p = param.lower()
+    if p and cmd.lower() in _SENDS_IN_FILE and "infile".startswith(p):
+        return True
     return any(len(p) >= least and n.startswith(p) for n, least in _FILE_PARAMS)
 
 
@@ -279,11 +328,27 @@ def _colon_code(args: list[Value], exe: str) -> Optional[list[Value]]:
 
 
 def _stuck_files(c: dict) -> bool:
-    return any("p" in e and "a" in e and _names_files(e["p"]) for e in c["elems"])
+    return any("p" in e and "a" in e and _names_files(e["p"], _canonical(c.get("name")) or "") for e in c["elems"])
+
+
+def _sets_any_name(tree: dict) -> bool:
+    """A command on the line can set any variable: `Set-Variable`, a dot-sourced script,
+    `-OutVariable`, `Tee-Object -Variable`."""
+    for c in tree["commands"]:
+        name = _canonical(c["name"])
+        if name in _REASSIGNS or c["op"] == "Dot":
+            return True
+        for e in c["elems"]:
+            if "p" in e and _resolve_param(e["p"], {}, {}) in _VARIABLE_PARAMS:
+                return True
+            if "p" in e and name == "tee-object" and e["p"].lower().startswith("v"):
+                return True  # `Tee-Object -Variable x`
+    return False
 
 
 def _spells_out(tree: dict) -> bool:
-    return any(k in e for c in tree.get("commands", []) for e in c.get("elems", []) for k in ("fv", "fa", "fvs", "fas"))
+    return any(k in e for c in tree.get("commands", []) for e in c.get("elems", []) for k in ("fv", "fa", "fvs", "fas")) \
+        or any("fvalue" in a or "fvals" in a or a.get("fhash") is not None for a in tree.get("assignments", []))
 
 
 def _evaluate_powershell_once(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -523,15 +588,8 @@ class _PowerShell:
         """Only `$x = …` as a top-level statement holds; any other way of
         setting a name (nested, +=, foreach, ++, -OutVariable) leaves it
         unknown, and a command that can set any name clears them all."""
-        for c in tree["commands"]:
-            name = _canonical(c["name"])
-            if name in _REASSIGNS or c["op"] == "Dot":
-                return {}
-            for e in c["elems"]:
-                if "p" in e and _resolve_param(e["p"], {}, {}) in _VARIABLE_PARAMS:
-                    return {}
-                if "p" in e and name == "tee-object" and e["p"].lower().startswith("v"):
-                    return {}  # `Tee-Object -Variable x`
+        if _sets_any_name(tree):
+            return {}
         # A read-only name keeps its value: the assignment fails and the line goes on.
         assignments = [a for a in tree["assignments"] if a["var"] is None or _var_key(a["var"]) not in _READ_ONLY]
         poisoned = {_var_key(a["var"]) for a in assignments
@@ -593,7 +651,7 @@ class _PowerShell:
         name the files it is given, `_names_files`); a program is handed it whole."""
         out: list[Value] = []
         for e in c["elems"]:
-            split = cmdlet and "p" in e and "a" in e and _names_files(e["p"])
+            split = cmdlet and "p" in e and "a" in e and _names_files(e["p"], _canonical(c.get("name")) or "")
             if split and "as" in e:  # `-Path:.env,README.md`
                 out += ["-" + e["p"], *(_native_path(self._value(v, c["start"])) for v in e["as"])]
             elif split:
@@ -894,13 +952,21 @@ class _PowerShell:
                 j.flag("ask", "code.encoded", f"`{exe}` runs code written in Base64")
                 self._run_or_ask(decoded, depth)
                 return
-            if flag in ("file", "f"):
-                # `-File -`: the code comes on stdin. The bash grammar drops a lone `-` before a
-                # here-document (`pwsh -File - <<'EOF'` reads as `pwsh -File`), and `-File` with
-                # no file runs nothing, so that is read the same way.
-                if fed and args[i + 1:] in ([], ["-"]):
+            if flag in ("file", "f") or _powershell_option(a) == "file":
+                # `-File -`: the code comes on stdin, also with script arguments after it
+                # (`-File - -ExecutionPolicy Bypass`) and with any start of the name (`-fi -`).
+                # The bash grammar drops a lone `-` before a here-document (`pwsh -File - <<'EOF'`
+                # reads as `pwsh -File`), and `-File` with no file runs nothing, so that is read
+                # the same way. `/dev/stdin` names stdin too.
+                rest = args[i + 1:]
+                if fed and (not rest or rest[0] == "-" or rest[0] in _STDIN_FILES):
                     self._run_or_ask(text, depth)
-                return
+                    if flag not in ("file", "f"):
+                        fed = False  # read once
+                if flag in ("file", "f"):
+                    return
+                # Any other start of the name (`-fi`) was read as an unknown switch, and what came
+                # after it judged (`pwsh -fi -c …`): it still is, a new reading only adds.
         if fed:
             self._run_or_ask(text, depth)
 

@@ -120,7 +120,7 @@ static class BdxPsParse
             var v = e as VariableExpressionAst;
             if (v != null && v.Splatted)
             {
-                o.Append("{\"splat\":true}");
+                o.Append("{\"splat\":true,\"svar\":").Append(Str(v.VariablePath.UserPath)).Append('}');
                 continue;
             }
             string val = Val(e as ExpressionAst);
@@ -148,7 +148,7 @@ static class BdxPsParse
 
     static void Assignment(StringBuilder o, Ast a, ScriptBlockAst root)
     {
-        string name = null, op = "Equals", value = "null";
+        string name = null, op = "Equals", value = "null", fvalue = null, fvals = null, fhash = null;
         bool top = false;
         var s = a as AssignmentStatementAst;
         if (s != null)
@@ -160,6 +160,33 @@ static class BdxPsParse
             top = named != null && named.Parent == root;
             var right = s.Right as CommandExpressionAst;
             if (right != null) value = Val(right.Expression);
+            // For the second reading: a value spelled from literal text (`$p = ('.e'+'nv')`),
+            // or a list of values (`$p = 'a','.env'`, `$p = @('a','.env')`).
+            if (right != null && value == "null" && right.Redirections.Count == 0)
+            {
+                var arr = right.Expression as ArrayLiteralAst;
+                if (arr != null)
+                {
+                    var parts = new List<string>();
+                    foreach (var x in arr.Elements)
+                    {
+                        string v = Val(x);
+                        string fx = v == "null" ? Fold(x, 1) : null;
+                        parts.Add(fx != null ? "[" + Str(fx) + "]" : v);
+                    }
+                    fvals = "[" + string.Join(",", parts) + "]";
+                }
+                else if (right.Expression is HashtableAst)
+                {
+                    fhash = Hash((HashtableAst)right.Expression);
+                }
+                else
+                {
+                    string one = Fold(right.Expression, 0);
+                    if (one != null) fvalue = "[" + Str(one) + "]";
+                    else fvals = FoldedList(right.Expression, 0);
+                }
+            }
         }
         var f = a as ForEachStatementAst;
         if (f != null) { name = f.Variable.VariablePath.UserPath; op = "ForEach"; }
@@ -176,7 +203,55 @@ static class BdxPsParse
         o.Append("{\"var\":").Append(Str(name)).Append(",\"op\":").Append(Str(op))
          .Append(",\"top\":").Append(top ? "true" : "false")
          .Append(",\"pos\":").Append(a.Extent.StartOffset)
-         .Append(",\"value\":").Append(value).Append('}');
+         .Append(",\"value\":").Append(value);
+        if (fvalue != null) o.Append(",\"fvalue\":").Append(fvalue);
+        if (fvals != null) o.Append(",\"fvals\":").Append(fvals);
+        if (fhash != null) o.Append(",\"fhash\":").Append(fhash);
+        o.Append('}');
+    }
+
+    // `@{ Path = '.env'; Force = $true }`, to read what splatting it gives a command: each
+    // entry as [name, value], the value true or false for `$true` / `$false`, the value as Val
+    // reads it (or folded), {"many": [...]} for a list, null when it cannot be read. Null when
+    // a name is not literal text.
+    static string Hash(HashtableAst h)
+    {
+        var pairs = new List<string>();
+        foreach (var kv in h.KeyValuePairs)
+        {
+            var key = kv.Item1 as StringConstantExpressionAst;
+            if (key == null) return null;
+            var pipe = kv.Item2 as PipelineAst;
+            var ce = pipe != null && pipe.PipelineElements.Count == 1
+                ? pipe.PipelineElements[0] as CommandExpressionAst : null;
+            string pv = "null";
+            if (ce != null && ce.Redirections.Count == 0)
+            {
+                var ve = ce.Expression as VariableExpressionAst;
+                string vn = ve == null ? null : ve.VariablePath.UserPath.ToLowerInvariant();
+                var list = ce.Expression as ArrayLiteralAst;
+                if (vn == "true" || vn == "false") pv = vn;
+                else if (list != null)
+                {
+                    var parts = new List<string>();
+                    foreach (var x in list.Elements)
+                    {
+                        string v = Val(x);
+                        string fx = v == "null" ? Fold(x, 1) : null;
+                        parts.Add(fx != null ? "[" + Str(fx) + "]" : v);
+                    }
+                    pv = "{\"many\":[" + string.Join(",", parts) + "]}";
+                }
+                else
+                {
+                    pv = Val(ce.Expression);
+                    string fx = pv == "null" ? Fold(ce.Expression, 1) : null;
+                    if (fx != null) pv = "[" + Str(fx) + "]";
+                }
+            }
+            pairs.Add("[" + Str(key.Value) + "," + pv + "]");
+        }
+        return "[" + string.Join(",", pairs) + "]";
     }
 
     static string Val(ExpressionAst e)
