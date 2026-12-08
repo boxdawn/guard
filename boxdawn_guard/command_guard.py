@@ -2375,11 +2375,22 @@ class _Judge:
                     self._judge(filled[0], filled[1:], depth)
 
     def _dd(self, name: str, args: list[Value], depth: int) -> None:
-        for a in args:
+        # The words as written, lined up with these (`sudo dd …`); None when they do not line up.
+        raw = self.raw_args
+        if raw is None or len(raw) < len(args) or any(
+                a != r for a, r in zip(args, raw[len(raw) - len(args):]) if not re.search(r"[\"'$\\`{~*?\[]", r)):
+            raw = None
+        else:
+            raw = raw[len(raw) - len(args):]
+        for i, a in enumerate(args):
             if a is None:
                 self.flag("ask", "dd.runtime", "`dd` operand known only at run time", "unknown")
             elif a.startswith("of="):
                 out = a[3:]
+                # `of=/dev/null` written as it is: dd writes into the device and never replaces
+                # it. Not a value from a variable: only the word as written.
+                if out in self.rules.harmless_devices and raw is not None and raw[i] == a:
+                    continue
                 if out.startswith(self.rules.devices):
                     self.flag("deny", "dd.disk_device", f"`dd` writes over the disk device `{out}`", "disk_device")
                 elif (where := self._where(out)) in ("outside", "unknown"):

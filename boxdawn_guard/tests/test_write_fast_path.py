@@ -87,6 +87,6 @@ def test_the_entry_point_lets_an_ordinary_write_through_and_judges_the_rest():
     assert out.returncode == 0 and out.stdout == b""
     out = entry(write("/work/proj/.claude/settings.json"))
     assert json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"] == "ask"
-    out = entry({"tool_name": "Bash", "tool_input": {"command": "dd if=/dev/zero of=/dev/null count=1"},
+    out = entry({"tool_name": "Bash", "tool_input": {"command": "dd if=/dev/zero of=/dev/sda count=1"},
                  "cwd": "/work/proj", "permission_mode": "default"})
     assert json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
