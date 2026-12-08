@@ -7,6 +7,7 @@ folder from the one it runs in up to the git root and in `~/.factory`, keeps its
 from __future__ import annotations
 
 import ctypes
+import io
 import json
 import os
 import sys
@@ -113,12 +114,74 @@ def test_in_droid_it_is_refused_with_droids_names(droid_home):
     assert out["hookSpecificOutput"]["permissionDecisionReason"].startswith("Boxdawn guard: `Create` changes ")
 
 
+def patch(*lines):
+    return droid("ApplyPatch", input="\n".join(["*** Begin Patch", *lines, "*** End Patch"]))
+
+
+@pytest.mark.parametrize("lines", [
+    ["*** Add File: .factory/settings.json", "+{}"],
+    ["*** Update File: " + HOME + "/.factory/settings.json", "@@", "-a", "+b"],
+    ["*** Update File: notes.md", "*** Move to: .factory/hooks.json"],
+    ["*** Delete File: .factory/settings.local.json"],
+    ["*** Add File: src/a.py", "+x", "*** Add File: .claude/settings.local.json", "+{}"],
+    ["  ***add file :  .factory/hooks/hooks.json", "+{}"],
+])
+def test_an_apply_patch_that_changes_a_settings_file_is_refused(droid_home, lines):
+    # GPT-5 models get ApplyPatch in place of Create and Edit (droid 1.29.0, measured 12-09).
+    out = command_hook.decide(patch(*lines))["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
+    assert "settings or plugin file" in out["permissionDecisionReason"]
+    assert out["permissionDecisionReason"].endswith("run it yourself if you mean it")
+
+
+def test_an_apply_patch_names_itself_and_deletes_as_rm(droid_home):
+    out = command_hook.decide(patch("*** Add File: .factory/settings.json", "+{}"))["hookSpecificOutput"]
+    assert out["permissionDecisionReason"].startswith("Boxdawn guard: `ApplyPatch` changes ")
+    out = command_hook.decide(patch("*** Delete File: ../other/x.txt"))["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
+    assert "`ApplyPatch` reaches outside the project: `../other/x.txt`" in out["permissionDecisionReason"]
+    out = command_hook.decide(patch("*** Add File: .factory/settings.json", "+{}", "*** Delete File: ../x"))
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert command_hook.last_rules() == {"droid.settings", "rm.outside"}
+    assert reason.count("run it yourself") == 1
+
+
+def test_an_ordinary_apply_patch_is_left_alone(droid_home):
+    assert command_hook.decide(patch("*** Add File: src/a.py", "+x", "*** Update File: README.md", "@@",
+                                     "*** Delete File: src/old.py", "*** Update File: b.py",
+                                     "*** Move to: src/b.py")) is None
+
+
+def test_an_apply_patch_it_cannot_read_is_refused(droid_home):
+    for payload in (droid("ApplyPatch", patch="x"), {**droid("ApplyPatch"), "tool_input": "x"}):
+        out = command_hook.decide(payload)["hookSpecificOutput"]
+        assert out["permissionDecision"] == "deny" and "cannot read" in out["permissionDecisionReason"]
+
+
+def test_a_broken_guard_does_not_stop_an_apply_patch(monkeypatch, capsys):
+    # As for Write and Edit, whose hook does not block on failure either.
+    monkeypatch.setattr(command_hook, "decide", lambda payload: 1 / 0)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"tool_name": "ApplyPatch"})))
+    assert command_hook.main() == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_droid_hooks_apply_patch():
+    # Droid runs a hook on ApplyPatch only for a matcher that names it (12-09); Claude Code has no such tool.
+    with open(os.path.join(os.path.dirname(command_hook.__file__), os.pardir, "plugin", "hooks", "hooks.json"),
+              encoding="utf-8") as f:
+        entries = json.load(f)["hooks"]["PreToolUse"]
+    assert any("ApplyPatch" in e["matcher"].split("|") and "Write" in e["matcher"].split("|") for e in entries)
+
+
 def test_the_reason_in_korean(droid_home, monkeypatch):
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", messages_ko.KOREAN)
     out = command_hook.decide(droid("Create", file_path=CWD + "/.factory/settings.json", content="{}"))
     assert "Factory Droid 설정·플러그인 파일을 바꿉니다" in out["hookSpecificOutput"]["permissionDecisionReason"]
     out = command_hook.decide(droid("Execute", command="echo x > .factory/settings.json", summary="x"))
     assert "Factory Droid 설정·플러그인 파일입니다" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    out = command_hook.decide(patch("*** Delete File: ../x.txt"))
+    assert "`ApplyPatch`: 프로젝트 밖까지 닿습니다: `../x.txt`" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def test_claude_codes_own_session_asks_too(droid_home):
