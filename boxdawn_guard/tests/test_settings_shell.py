@@ -95,6 +95,7 @@ def test_many_matches_look_their_folder_up_once(tmp_path, monkeypatch):
     assert "git.push_force" in {f.rule for f in v.findings}, v.findings
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="`//host` is a share on Windows only")
 @pytest.mark.parametrize("path", ["//host/share/x", "\\\\host\\share\\x", "//?/UNC/host/share/x"])
 def test_a_path_on_another_computer_is_not_looked_up(path, monkeypatch):
     import boxdawn_guard.settings_paths as sp
@@ -105,6 +106,23 @@ def test_a_path_on_another_computer_is_not_looked_up(path, monkeypatch):
     assert not sp.changes_guard_off(path, cwd="C:/Users/me/proj", home="C:/Users/me", windows=True)
     assert sp._remote(path)
     assert not sp._remote("C:/Users/me/proj/x")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="`//x` is `/x` on Linux and macOS")
+def test_a_double_slash_path_is_followed_through_its_links(tmp_path, monkeypatch):
+    """`//x` is this computer's `/x` there, so a link in it is followed as in `/x`."""
+    (tmp_path / "real" / ".claude").mkdir(parents=True)
+    (tmp_path / "real" / ".opencode" / "plugin").mkdir(parents=True)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "cfg").symlink_to(tmp_path / "real" / ".claude")
+    (proj / "oc").symlink_to(tmp_path / "real" / ".opencode")
+    cwd, home = str(proj), str(tmp_path / "home")
+    v = evaluate(f"cp a.json /{proj}/cfg/settings.json", cwd=cwd, home=home, rules=RULES)
+    assert "claude.settings" in {f.rule for f in v.findings}, v.findings
+    monkeypatch.setenv("BDX_GUARD_HOST", "opencode")
+    v = evaluate(f"cp a.js /{proj}/oc/plugin/a.js", cwd=cwd, home=home, rules=RULES)
+    assert "opencode.settings" in {f.rule for f in v.findings}, v.findings
 
 
 @pytest.mark.parametrize("command", [
@@ -191,6 +209,19 @@ def test_powershell_writes_a_settings_file(command):
     from boxdawn_guard.powershell_guard import evaluate_powershell
     v = evaluate_powershell(command, cwd="C:/Users/me/proj", home="C:/Users/me", rules=RULES)
     assert (v.decision, "claude.settings" in {f.rule for f in v.findings}) == ("ask", True)
+
+
+@needs_helper
+@pytest.mark.parametrize("command", [
+    "Set-Content C:.claude\\settings.json '{}'",
+    "Set-Content D:.claude\\settings.json '{}'",
+])
+def test_powershell_a_drive_and_a_relative_path(command):
+    """`C:file` is relative to that drive's own folder: the folder the line is in on the session's
+    drive, one known only at run time on another, where the name is read."""
+    from boxdawn_guard.powershell_guard import evaluate_powershell
+    v = evaluate_powershell(command, cwd="C:/Users/me/proj", home="C:/Users/me", rules=RULES)
+    assert "claude.settings" in {f.rule for f in v.findings}, v.findings
 
 
 @needs_helper

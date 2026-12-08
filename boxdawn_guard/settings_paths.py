@@ -214,13 +214,15 @@ _DRIVE_REMOTE = 4  # GetDriveTypeW
 
 
 def _remote(path: str) -> bool:
-    """A path on another computer, where a look can take tens of seconds when it does not answer:
-    a share (`//host/…`, `//?/UNC/…`) or, on Windows, a drive letter mapped to one."""
+    """On Windows, a path on another computer, where a look can take tens of seconds when it does not
+    answer: a share (`//host/…`, `//?/UNC/…`) or a drive letter mapped to one. Elsewhere `//x` is `/x`."""
+    if os.name != "nt":
+        return False
     text = path.replace("\\", "/")
     if text.startswith("//") and not re.match(r"//[?.]/[a-zA-Z]:", text):
         return True
     drive = re.match(r"(?://[?.]/)?([a-zA-Z]):", text)
-    if drive is None or os.name != "nt":
+    if drive is None:
         return False
     try:
         import ctypes
