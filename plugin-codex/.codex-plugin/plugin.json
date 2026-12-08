@@ -1,6 +1,6 @@
 {
   "name": "boxdawn-guard",
-  "version": "0.4.35",
+  "version": "0.4.36",
   "description": "Judges each shell command before OpenAI Codex runs it: deny with the reason, or no decision.",
   "hooks": "./hooks/codex-hooks.json",
   "interface": {
