@@ -279,6 +279,61 @@ def git_subcommand(args: list) -> Optional[str]:
     return None
 
 
+# macOS `security`: a find prints the password with `-w` (alone) or `-g` (with the item);
+# `dump-keychain` prints what the keychain holds, its secret data too with `-d`.
+# On macOS Claude Code keeps its login there, not in `.claude/.credentials.json`.
+KEYCHAIN = "the macOS keychain"
+_KEYCHAIN_FINDS = frozenset({"find-generic-password", "find-internet-password"})
+_KEYCHAIN_VALUE_LETTERS = "acCdDGjlpPrst"  # a find's options that take a value
+# The start of `security`'s command table, in its order (SecurityTool/macOS/security.c): a typed
+# word runs the first command whose name begins with it (`find-g`, `f` run find-generic-password).
+_SECURITY_COMMANDS = (
+    "help", "list-keychains", "list-smartcards", "default-keychain", "login-keychain", "create-keychain",
+    "delete-keychain", "lock-keychain", "unlock-keychain", "set-keychain-settings", "set-keychain-password",
+    "show-keychain-info", "dump-keychain", "recode-keychain", "create-keypair", "create-key-loop",
+    "wait-for-notifications", "create-csr", "add-generic-password", "add-internet-password",
+    "add-certificates", "find-generic-password", "delete-generic-password",
+    "set-generic-password-partition-list", "find-internet-password",
+)
+
+
+def security_command(args: list) -> tuple[Optional[str], list]:
+    """The `security` command a line runs, by its full name ("" for one further down the table,
+    None for one known only at run time), and its words; past `security`'s own options (`-p`
+    takes a prompt)."""
+    i = 0
+    while i < len(args) and args[i] is not None and args[i].startswith("-"):
+        i += 2 if args[i] == "-p" else 1
+    if i >= len(args):
+        return None, []
+    typed = args[i]
+    full = None if typed is None else next((c for c in _SECURITY_COMMANDS if c.startswith(typed)), "")
+    return full, args[i + 1:]
+
+
+def keychain_shown(args: list) -> bool:
+    """`security …` prints a password, or what the keychain holds. A command known only at run
+    time counts when a find's `-w` or `-g` is on the line."""
+    verb, rest = security_command(args)
+    if verb == "dump-keychain":
+        return True
+    if verb is not None and verb not in _KEYCHAIN_FINDS:
+        return False
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        i += 1
+        if a is None or not a.startswith("-") or a == "-":
+            continue
+        for at, letter in enumerate(a[1:], 1):
+            if letter in "wg":
+                return True
+            if letter in _KEYCHAIN_VALUE_LETTERS:
+                i += at == len(a) - 1  # the value is the next word
+                break
+    return False
+
+
 def sent_paths(name: str, args: list) -> list[str]:
     """The files this program is told to upload. A sender given a path any other
     way (`curl -o .env`, `ssh host 'ls ~/.ssh'`, `rsync --exclude=.env`) sends nothing."""

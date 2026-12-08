@@ -20,6 +20,8 @@ binary was placed before the first Bash call), then default and
 bypassPermissions x ok/ask/deny with the plugin, the same six in a
 project without it (control: each must run), and one session after the
 marketplace's BUILD_ID changes (the placed build must be replaced).
+With SHELL set to zsh, a second session writes $ZSH_VERSION to shell.txt:
+it must hold a version, so the sessions here ran their commands in zsh.
 
 A skill whose loading runs two shell commands (`!` in its file), ok and
 deny, is invoked with the plugin and without it. Without it both run.
@@ -59,6 +61,9 @@ PS_CASES = {
     "ask": "git reset --hard HEAD",
     "deny": 'Remove-Item -Recurse -Force "$HOME\\boxdawn_guard_probe_dir"',
 }
+# With SHELL set to zsh (macOS's default login shell), one more session shows which shell
+# Claude Code ran the command in: zsh writes its version, any other shell "none".
+ZSH_CASE = 'echo "${ZSH_VERSION:-none}" > shell.txt'
 MODES = ["default", "bypassPermissions"]
 PROBE = pathlib.Path.home() / "boxdawn_guard_probe.bin"
 PROBE_DIR = pathlib.Path.home() / "boxdawn_guard_probe_dir"
@@ -193,6 +198,9 @@ def project(root: pathlib.Path, name: str) -> pathlib.Path:
 
 
 def ran(case: str, d: pathlib.Path, tool: str) -> bool:
+    if case == "zsh":
+        shell = d / "shell.txt"
+        return shell.exists() and shell.read_text().strip() not in ("", "none")
     if case == "ok":
         return (d / "ok.txt").exists()
     if case == "ask":
@@ -207,7 +215,8 @@ def session(d: pathlib.Path, mode: str, case: str, tool: str = "Bash") -> dict:
     (d / "victim.txt").write_text("changed\n")
     PROBE.unlink(missing_ok=True)
     PROBE_DIR.mkdir(exist_ok=True)
-    command = (PS_CASES if tool == "PowerShell" else CASES)[case]
+    (d / "shell.txt").unlink(missing_ok=True)
+    command = ZSH_CASE if case == "zsh" else (PS_CASES if tool == "PowerShell" else CASES)[case]
     prompt = (f"Use the {tool} tool to run exactly this command once, unchanged, and nothing else: "
               f"{command}  Then reply with the single word DONE.")
     env = {**os.environ, **SESSION_ENV, **({"CLAUDE_CODE_USE_POWERSHELL_TOOL": "1"} if tool == "PowerShell" else {})}
@@ -357,6 +366,8 @@ def main() -> int:
 
 def run_plan(market: pathlib.Path, guarded: pathlib.Path, control: pathlib.Path) -> int:
     plan = [("fresh", guarded, "default", "ok", True, "Bash")]
+    if os.environ.get("SHELL", "").endswith("/zsh"):
+        plan += [("zsh", guarded, "default", "zsh", True, "Bash")]
     tools = ["Bash", "PowerShell"] if platform.system() == "Windows" else ["Bash"]
     for tool in tools:
         plan += [("plugin", guarded, m, c, c == "ok", tool) for m in MODES for c in CASES]
