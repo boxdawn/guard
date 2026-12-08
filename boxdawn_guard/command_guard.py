@@ -1347,8 +1347,6 @@ class _Judge:
         reads what it is given unless it is known not to show the file: a list
         of readers is what `xxd .env` walks past."""
         lowered = name.lower()
-        if lowered == "security":
-            return [secret_files.KEYCHAIN] if secret_files.keychain_shown(args) else []
         if lowered in secret_files.SENDERS:
             return [p for p in secret_files.sent_paths(lowered, args) if self._is_secret(p)]
         if lowered in secret_files.METADATA_ONLY or lowered in secret_files.USES_WITHOUT_SHOWING:
@@ -1379,6 +1377,8 @@ class _Judge:
             path = None if a is None else secret_files.path_in_argument(a)
             if path is not None and self._is_secret(path):
                 out.append(path)
+        if lowered == "security" and secret_files.keychain_shown(args):
+            out.append(secret_files.KEYCHAIN)
         return out
 
     def _final(self, name: Value, args: list[Value]) -> tuple[Value, list[Value]]:
@@ -2900,14 +2900,15 @@ class _Judge:
             self.flag("ask", "disk.erase", f"`diskutil {verb}` erases a disk or volume")
 
     def _security(self, name: str, args: list[Value], depth: int) -> None:
-        """macOS `security delete-keychain` removes keychain files; a bare name is one in
-        ~/Library/Keychains. Asks, not denies: a CI script removes the keychain it made.
-        What prints a secret is read in `_named_secrets`."""
+        """macOS `security delete-keychain` removes keychain files. A path that does not start
+        with `/` is one under ~/Library/Keychains, `./ci.keychain` too (keychain_open,
+        StorageManager::makeDLDbIdentifier). Asks, not denies: a CI script removes the keychain
+        it made. What prints a secret is read in `_named_secrets`."""
         verb, rest = secret_files.security_command(args)
         if verb != "delete-keychain":
             return
         for k in [k for k in rest if k is None or not k.startswith("-")]:
-            path = None if k is None else k if "/" in k else f"~/Library/Keychains/{k}"
+            path = None if k is None else k if k.startswith(("/", "~")) else f"~/Library/Keychains/{k}"
             where = self._where(path)
             if where == "unknown":
                 self.flag("ask", "rm.runtime",
