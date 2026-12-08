@@ -129,6 +129,12 @@ def test_a_secret_file_read_by_a_shell_command_is_denied_with_someone_there_too(
     assert ".env" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
+@pytest.mark.parametrize("line", ["cat $'.env'; git reset --hard", "cat $(echo .env); echo x > .claude/settings.json"])
+def test_a_spelled_out_secret_file_beside_another_ask_is_denied(tmp_path, line):
+    (tmp_path / ".env").write_text("X=1", encoding="utf-8")
+    assert _decision(codex_hook.decide(_call(line, cwd=str(tmp_path)))) == "deny"
+
+
 @pytest.mark.parametrize("rule", ["secret.read", "secret.send"])
 def test_a_secret_ask_is_a_deny_with_someone_there(monkeypatch, rule):
     _verdicts(monkeypatch, {"PowerShell": "ask", "Bash": "ask"}, {"Bash": {rule}})
