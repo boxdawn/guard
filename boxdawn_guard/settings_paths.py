@@ -106,6 +106,73 @@ def _turns_guard_off(text: str, folders: dict) -> bool:
     return False
 
 
+# OpenCode reads its config from `opencode.json(c)` in any folder from the one it runs in up to the
+# root, in `.opencode` folders there, in its global folder and in the system folder (`/etc/opencode`,
+# `%ProgramData%\opencode`), and loads every plugin file in a `plugin` or `plugins` folder of a
+# `.opencode` or global folder; 1.x also reads the global folder's `config.json`. A config can turn a
+# plugin, this guard among them, off. As read in 2.4.5 `core/src/config/discovery.ts`, `config.ts`,
+# `util/src/global.ts` and 1.19.6 `opencode/src/config/config.ts`, `paths.ts`, `plugin.ts`.
+_OPENCODE_CONFIGS = ("opencode.json", "opencode.jsonc")
+_OPENCODE_PLUGIN_FOLDERS = ("plugin", "plugins")
+_HOST = "BDX_GUARD_HOST"
+
+
+def opencode_host() -> bool:
+    """Whether this guard judges for OpenCode (`opencode_hook` says so): only then are OpenCode's config
+    files settings that can turn the guard off."""
+    return os.environ.get(_HOST) == "opencode"
+
+
+def opencode_dirs(home: str) -> dict:
+    """OpenCode's global folders and its config file, as set for this session: the global folder
+    (`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`, Windows too), `OPENCODE_CONFIG_DIR` and
+    the file `OPENCODE_CONFIG`."""
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip() or os.path.join(home, ".config")
+    dirs = {"global": os.path.join(xdg, "opencode")}
+    for name in ("OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG"):
+        if os.environ.get(name, "").strip():
+            dirs[name] = os.environ[name]
+    return dirs
+
+
+def writes_opencode_off(path: str, *, cwd: str, home: str, opencode_dirs: Optional[dict] = None,
+                        windows: bool = os.name == "nt") -> bool:
+    """Whether a change to `path` can turn this guard off in OpenCode, by the path as text only
+    (`_opencode_config`), read as `writes_guard_off` reads it: nothing is read or looked up."""
+    readers = [lambda p: _path_text(p, cwd, home, windows=windows)]
+    if not windows:
+        readers.append(lambda p: _posix_text(p, cwd, home))
+    for read in readers:
+        folders = {name: read(folder) for name, folder in (opencode_dirs or {}).items()}
+        if _opencode_config(read(path), folders):
+            return True
+    return False
+
+
+def _opencode_config(text: str, folders: dict) -> bool:
+    """An OpenCode config file or plugin file, by its path as text: an `opencode.json(c)` in any
+    folder, anything in a `.opencode/plugin` or `plugins` folder, and in `folders` (`opencode_dirs`,
+    read the same way as `text`) the file `OPENCODE_CONFIG`, a global folder's `config.json` and
+    anything in its `plugin` or `plugins` folder."""
+    parts = [p for p in text.split("/") if p]
+    if parts and parts[-1] in _OPENCODE_CONFIGS:
+        return True
+    if any(a == ".opencode" and b in _OPENCODE_PLUGIN_FOLDERS for a, b in zip(parts, parts[1:-1])):
+        return True
+    for name, folder in folders.items():
+        folder = folder.rstrip("/")
+        if name == "OPENCODE_CONFIG":
+            if text == folder:
+                return True
+            continue
+        if not text.startswith(folder + "/"):
+            continue
+        rest = text[len(folder) + 1:].split("/")
+        if (len(rest) == 1 and rest[0] == "config.json") or (len(rest) > 1 and rest[0] in _OPENCODE_PLUGIN_FOLDERS):
+            return True
+    return False
+
+
 def _text_where(text: str, cwd_text: str) -> str:
     """'cwd', 'inside' or 'outside' the project, by text only."""
     if text == cwd_text:

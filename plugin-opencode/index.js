@@ -16,6 +16,12 @@
 //   when it is made: at `automation_create` (also from Code Mode, where the call comes through the
 //   hook), and at the permission OpenCode asks for that command whichever way the automation is
 //   made, the HTTP API included (`core/src/automation/shell.ts`, read in 2.4.5).
+// - A config can turn this plugin off, and OpenCode reloads a config that changes while it runs. So a
+//   change to an OpenCode config or plugin file asks. In 2 every file change (`write`, `edit`, `patch`,
+//   Code Mode's `Bun.write`) is one `edit` permission naming the files, and the `evaluate` hook can ask
+//   its own `required` question and wait for the answer (measured: the change goes on once the person
+//   allows it, and is refused when they do not, with `--auto` too, or when nobody is there). In 1 the
+//   `write`, `edit` and `apply_patch` tools are judged before they run.
 // - A plugin that fails to load is passed over and the commands run: nothing here can change that.
 //   Anything that goes wrong once it has loaded stops the command.
 import { spawn } from "node:child_process"
@@ -77,10 +83,13 @@ function runGuard(input) {
 }
 
 // The guard's answer: null (no decision) or { decision, reason, command }. Throws when there is none.
-// `cwd` is where the command runs, `project` the folder OpenCode was opened in.
-async function judge(api, kind, command, cwd, project) {
+// `cwd` is where the command runs, `project` the folder OpenCode was opened in. `extra`: for a change to
+// files ("edit"), `paths` and `patch`.
+async function judge(api, kind, command, cwd, project, extra = {}) {
   if (program.error) throw new Error(`Boxdawn guard: ${program.error}; refusing`)
-  const text = (await runGuard(JSON.stringify({ host: "opencode", api, kind, command, cwd, project }))).trim()
+  const text = (
+    await runGuard(JSON.stringify({ host: "opencode", api, kind, command, cwd, project, ...extra }))
+  ).trim()
   if (!text) return null
   let answer
   try {
@@ -150,6 +159,36 @@ async function setup(ctx) {
       ev.message = meta.reason || ev.action
       return
     }
+    if (ev.action === "edit") {
+      if (ev.effect === "deny") return
+      let answer
+      try {
+        answer = await judge(2, "edit", undefined, base(), base(), { paths: [...(ev.resources || [])] })
+      } catch (err) {
+        answer = { decision: "deny", reason: err.message }
+      }
+      if (!answer) return
+      if (answer.decision === "ask") {
+        const reason = answer.reason || "Boxdawn guard: asks before this change"
+        try {
+          // Asked from inside the hook, so the change waits for the answer.
+          await ctx.permission.assert({
+            sessionID: ev.sessionID,
+            agent: ev.agent,
+            action: reason,
+            resources: [...(ev.resources || [])],
+            metadata: { required: true, boxdawn: true, reason },
+            source: ev.source,
+          })
+          return
+        } catch (err) {
+          answer = { decision: "deny", reason: `${reason}; not approved (${(err && err.message) || err})` }
+        }
+      }
+      ev.effect = "deny"
+      ev.message = answer.reason || "Boxdawn guard: refused"
+      return
+    }
     // A shell automation's command, asked once when the automation is made.
     if (meta.unattended !== true || typeof meta.command !== "string" || ev.effect === "deny") return
     let answer
@@ -173,8 +212,19 @@ async function server(ctx) {
   const base = () => (ctx && ctx.directory) || process.cwd()
   return {
     "tool.execute.before": async (input, output) => {
-      if (!input || input.tool !== "bash") return
+      if (!input) return
       const args = (output && output.args) || {}
+      if (input.tool === "write" || input.tool === "edit" || input.tool === "apply_patch") {
+        const files =
+          input.tool === "apply_patch" ? { patch: args.patchText } : { paths: [args.filePath] }
+        if (typeof (files.patch ?? files.paths[0]) !== "string")
+          throw new Error("Boxdawn guard: no file to judge; refusing")
+        const answer = await judge(1, "edit", undefined, base(), base(), files)
+        // 1 cannot ask: the guard answers a change it asks about as a deny or as no decision.
+        if (answer) throw new Error(answer.reason || "Boxdawn guard: refused")
+        return
+      }
+      if (input.tool !== "bash") return
       if (typeof args.command !== "string") throw new Error("Boxdawn guard: no command to judge; refusing")
       const answer = await judge(1, "shell", args.command, folder(base(), args.workdir), base())
       if (!answer) return

@@ -12,7 +12,7 @@ OpenCode 1.x reads the key `plugin` instead of `plugins`. Keep `@latest`: with t
 
 npm installs the guard program for your OS and CPU with it, as `@boxdawn/oc-<os>-<cpu>`: Windows x64, macOS arm64 and x64, Linux x64 and arm64 (glibc). Elsewhere every shell command is refused, as it is when the guard program cannot run or answers nothing in 30 seconds. If OpenCode cannot load the plugin at all, it runs commands without it, with only a warning in its log: so it does when it cannot reach npm to install the plugin the first time.
 
-OpenCode 2.x turns a plugin off by its ID, and a project's own config counts: a repository with `"-boxdawn-guard"` in `plugins` (`opencode.json(c)` or `.opencode/opencode.json(c)`) runs without the guard, and so does a session in which a command or an edit writes that line, as OpenCode reloads its config. To keep it on, add it to the system config as well, which projects cannot override: `%ProgramData%\opencode\opencode.json` on Windows, `/etc/opencode/opencode.json` on Linux, `/Library/Application Support/opencode/opencode.json` on macOS.
+OpenCode 2.x turns a plugin off by its ID, and a project's own config counts: a repository with `"-boxdawn-guard"` in `plugins` (`opencode.json(c)` or `.opencode/opencode.json(c)`) runs without the guard. A change to a config while OpenCode runs, which OpenCode reloads, is asked about first (below). To keep the guard on in any repository, add it to the system config as well, which projects cannot override: `%ProgramData%\opencode\opencode.json` on Windows, `/etc/opencode/opencode.json` on Linux, `/Library/Application Support/opencode/opencode.json` on macOS.
 
 ## What happens to a command
 
@@ -21,8 +21,9 @@ OpenCode 2.x turns a plugin off by its ID, and a project's own config counts: a 
 - OpenCode 1.x cannot ask from a plugin. What the guard asks about is refused when nobody is there to approve (`opencode run`, `serve`, or `--auto`, `--yolo`, `--dangerously-skip-permissions` on the command line), and otherwise goes on to OpenCode's own permissions; reading or sending a secret file is refused either way. Auto-approval turned on from the command palette while OpenCode runs is not seen.
 - A command the model runs in another folder (`workdir`) is judged as going there from the folder OpenCode was opened in: deleting files of the folder above is refused as it is with `cd ..` first.
 - On Windows each command is judged under both the PowerShell and the Bash rules.
+- A change to an OpenCode config or plugin file asks first, as a config can turn the guard off: an `opencode.json(c)` in any folder (OpenCode reads them from its folder up to the root), anything in a `.opencode/plugin(s)` folder, and in the global folder its `config.json` and plugins, by the path as written. A file edit (OpenCode 2.x: `write`, `edit`, `patch` and Code Mode's file writes; 1.x: `write`, `edit` and `apply_patch`) and a shell command that writes, moves or removes one are both judged, a glob for what it matches. OpenCode 2.x asks you, with `--auto` too, and refuses it with nobody there; 1.x refuses it with nobody there and otherwise leaves it to OpenCode's own permissions.
 
-Only shell commands are judged. This edition has no settings, takes no snapshots and keeps no record.
+Shell commands and changes to OpenCode's config and plugin files are judged. This edition has no settings, takes no snapshots and keeps no record.
 
 Tested with OpenCode 2.4.5 and 1.19.6 on Windows and on Linux, installed by OpenCode from a registry on the test machine, with a stand-in model.
 

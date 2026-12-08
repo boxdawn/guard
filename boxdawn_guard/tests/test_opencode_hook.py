@@ -5,12 +5,14 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
+import sys
 
 import pytest
 
 pytest.importorskip("tree_sitter_bash")
 
-from boxdawn_guard import ancestors, codex_hook, command_hook, opencode_hook
+from boxdawn_guard import ancestors, codex_hook, command_hook, opencode_hook, settings_paths
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _CWD = "C:\\work\\proj" if os.name == "nt" else "/work/proj"
@@ -21,7 +23,11 @@ def _english(monkeypatch):
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "English")
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_UNDO", "false")
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG", "false")
+    # `decide` sets it for OpenCode; set here so that it is taken away again after each test.
+    monkeypatch.setenv("BDX_GUARD_HOST", "")
     monkeypatch.delenv("CLAUDE_PLUGIN_DATA", raising=False)
+    for name in ("XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
@@ -167,6 +173,171 @@ def test_a_folder_outside_the_project_is_not_the_project(someone, api, command):
 def test_a_folder_inside_the_project_is_still_the_project(someone):
     project = os.path.join(_HOME, "work", "proj")
     assert opencode_hook.decide(_call("rm -rf build", cwd=os.path.join(project, "src"), project=project)) is None
+
+
+# --- OpenCode's config and plugin files ---------------------------------------------------------
+
+_POSIX = {"cwd": "/home/me/p", "home": "/home/me", "windows": False}
+_POSIX_DIRS = {"global": "/home/me/.config/opencode", "OPENCODE_CONFIG_DIR": "/srv/ocd",
+               "OPENCODE_CONFIG": "/srv/oc.json"}
+
+
+@pytest.mark.parametrize("path", [
+    "opencode.json", "opencode.jsonc", "./sub/opencode.json", "/home/me/opencode.json", "../opencode.jsonc",
+    "/etc/opencode/opencode.json", ".opencode/opencode.jsonc", "OpenCode.JSON", "~/.opencode/opencode.json",
+    ".opencode/plugins/x.ts", ".opencode/plugin/x.js", ".opencode/plugins/concise/index.ts",
+    "/home/me/.config/opencode/config.json", "/home/me/.config/opencode/plugins/a.js",
+    "~/.config/opencode/plugin/a.js", "/srv/oc.json", "/srv/ocd/plugins/x.js", "/srv/ocd/config.json",
+    "/home/me/.config/opencode/project/abc/opencode.json",
+])
+def test_an_opencode_config_or_plugin_file(path):
+    assert settings_paths.writes_opencode_off(path, opencode_dirs=_POSIX_DIRS, **_POSIX)
+
+
+@pytest.mark.parametrize("path", [
+    "notes.txt", "src/opencode.ts", "opencode.json.bak", ".opencode/agents/review.md", ".opencode/skills/x/SKILL.md",
+    "plugins/x.js", "config.json", "/home/me/.config/opencode/agents/a.md", "/home/me/.config/other/config.json",
+    ".opencode/package.json", "/srv/oc.json.d/x",
+])
+def test_not_an_opencode_config_or_plugin_file(path):
+    assert not settings_paths.writes_opencode_off(path, opencode_dirs=_POSIX_DIRS, **_POSIX)
+
+
+@pytest.mark.parametrize("path", [
+    "C:\\Users\\me\\.config\\opencode\\opencode.json", ".opencode\\plugins\\x.ts", "C:/w/p/OPENCODE.JSONC",
+    "opencode.json:stream", "opencode.json.", "C:\\Users\\me\\.config\\opencode\\config.json",
+    "\\\\?\\C:\\w\\p\\opencode.json",
+])
+def test_an_opencode_config_file_as_windows_reads_it(path):
+    dirs = {"global": "C:\\Users\\me\\.config\\opencode"}
+    assert settings_paths.writes_opencode_off(path, cwd="C:\\w\\p", home="C:\\Users\\me", opencode_dirs=dirs,
+                                              windows=True)
+
+
+def test_opencodes_own_folders_as_set_for_the_session(monkeypatch):
+    home = os.path.join(os.sep, "h")
+    assert settings_paths.opencode_dirs(home) == {"global": os.path.join(home, ".config", "opencode")}
+    monkeypatch.setenv("XDG_CONFIG_HOME", os.path.join(os.sep, "x"))
+    monkeypatch.setenv("OPENCODE_CONFIG_DIR", os.path.join(os.sep, "d"))
+    monkeypatch.setenv("OPENCODE_CONFIG", os.path.join(os.sep, "c.json"))
+    assert settings_paths.opencode_dirs(home) == {
+        "global": os.path.join(os.sep, "x", "opencode"), "OPENCODE_CONFIG_DIR": os.path.join(os.sep, "d"),
+        "OPENCODE_CONFIG": os.path.join(os.sep, "c.json")}
+
+
+def _edit(paths=(), patch=None, api=2, cwd=_CWD):
+    call = {"host": "opencode", "api": api, "kind": "edit", "paths": list(paths), "cwd": cwd, "project": cwd}
+    if patch is not None:
+        call["patch"] = patch
+    return call
+
+
+def test_2_asks_before_a_change_to_an_opencode_config(someone):
+    out = opencode_hook.decide(_edit(["notes.txt", ".opencode/opencode.jsonc"]))
+    assert out["decision"] == "ask"
+    assert "`.opencode/opencode.jsonc`" in out["reason"] and "OpenCode config" in out["reason"]
+
+
+def test_an_ordinary_change_gets_no_answer(someone):
+    assert opencode_hook.decide(_edit(["notes.txt", "src/a.ts"])) is None
+    assert opencode_hook.decide(_edit(["notes.txt"], api=1)) is None
+
+
+def test_1_denies_a_change_to_an_opencode_config_with_nobody_there(nobody):
+    out = opencode_hook.decide(_edit(["opencode.json"], api=1))
+    assert out["decision"] == "deny" and "nobody is present" in out["reason"]
+
+
+def test_1_with_someone_there_leaves_a_change_to_an_opencode_config_to_opencode(someone):
+    assert opencode_hook.decide(_edit(["opencode.json"], api=1)) is None
+
+
+@pytest.mark.parametrize("head", ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "  *** Move to: "])
+def test_1_reads_the_files_an_apply_patch_names(nobody, head):
+    patch = f"*** Begin Patch\r\n*** Update File: src/a.ts\r\n@@\n-a\n+b\n{head}.opencode/opencode.jsonc\n*** End Patch"
+    assert opencode_hook.decide(_edit(patch=patch, api=1))["decision"] == "deny"
+    plain = "*** Begin Patch\n*** Add File: src/b.ts\n+*** Add File: opencode.json\n*** End Patch"
+    assert opencode_hook.decide(_edit(patch=plain, api=1)) is None
+
+
+def test_the_global_folder_is_read_from_the_session(monkeypatch, someone, tmp_path):
+    monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(tmp_path / "ocd"))
+    assert opencode_hook.decide(_edit([str(tmp_path / "ocd" / "plugins" / "x.js")]))["decision"] == "ask"
+    assert opencode_hook.decide(_edit([str(tmp_path / "ocd" / "agents" / "x.md")])) is None
+
+
+@pytest.mark.parametrize("payload", [
+    {"host": "opencode", "api": 2, "kind": "edit", "paths": "opencode.json", "cwd": _CWD},
+    {"host": "opencode", "api": 2, "kind": "edit", "paths": [None], "cwd": _CWD},
+    {"host": "opencode", "api": 1, "kind": "edit", "patch": 5, "cwd": _CWD},
+    {"host": "opencode", "api": 2, "kind": "edit", "paths": ["a"], "cwd": " "},
+])
+def test_a_change_it_cannot_read_is_denied(payload):
+    assert opencode_hook.decide(payload)["decision"] == "deny"
+
+
+def test_an_ordinary_change_does_not_load_the_judging_code():
+    code = ("import json, sys; from boxdawn_guard import opencode_hook; "
+            "out = opencode_hook.decide(json.loads(sys.argv[1])); "
+            "print(out, 'boxdawn_guard.command_guard' in sys.modules, 'boxdawn_guard.command_hook' in sys.modules)")
+    r = subprocess.run([sys.executable, "-c", code, json.dumps(_edit(["src/a.ts"]))], capture_output=True,
+                       text=True, cwd=_ROOT, check=True)
+    assert r.stdout.split() == ["None", "False", "False"]
+
+
+@pytest.mark.parametrize("command", [
+    "echo '{}' > opencode.json", "echo x > .opencode/opencode.jsonc", "rm opencode.json", "mv a.json opencode.jsonc",
+    "cp x.js .opencode/plugins/y.js", "rm -rf .opencode", "rm -rf .opencode/plugins", "tee sub/opencode.json < x",
+    "echo x > OpenCode.JSON",
+])
+def test_a_shell_command_writing_an_opencode_config_asks(someone, command):
+    out = opencode_hook.decide(_call(command))
+    assert out["decision"] == "ask" and "OpenCode config" in out["reason"], out
+
+
+@pytest.mark.parametrize("command", ["echo x > notes.txt", "cat opencode.json", "cp opencode.json /tmp/x.json",
+                                     "rm -f out/*", "rm -f *.json", "rm -rf .opencode/agents/*"])
+def test_a_shell_command_not_writing_one_does_not_ask(someone, command):
+    # `rm -f *.json` in a project folder that is not there asks for another reason.
+    assert "OpenCode" not in (opencode_hook.decide(_call(command)) or {}).get("reason", "")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PowerShell's rules judge on Windows")
+@pytest.mark.parametrize("command", ["Set-Content opencode.json '{}'", "Remove-Item -Recurse .opencode",
+                                     "Copy-Item x.js .opencode\\plugins\\y.js", "'{}' | Out-File sub\\opencode.jsonc"])
+def test_a_powershell_command_writing_an_opencode_config_asks(monkeypatch, someone, command):
+    monkeypatch.setattr(codex_hook, "_SHELLS", ("PowerShell", "Bash"))
+    out = opencode_hook.decide(_call(command))
+    assert out["decision"] == "ask" and "OpenCode config" in out["reason"], out
+
+
+@pytest.mark.parametrize("command", ['cd "$D" && rm -f *.json', 'cd "$D" && rm -rf .open*', 'cd "$D" && tee *.jsonc < x'])
+def test_a_glob_in_a_folder_known_only_at_run_time_counts_for_what_it_may_match(monkeypatch, tmp_path, command):
+    from boxdawn_guard.command_guard import evaluate
+    from boxdawn_guard.command_rules_source import default_command_rules
+    monkeypatch.setenv("BDX_GUARD_HOST", "opencode")
+    v = evaluate(command, cwd=tmp_path.as_posix(), home=tmp_path.as_posix(), rules=default_command_rules())
+    assert "opencode.settings" in {f.rule for f in v.findings}, v.reasons
+
+
+@pytest.mark.parametrize("command", ["rm -f *.json", "rm -f ./*", "rm -rf .opencode/*", "rm -f */opencode.jsonc"])
+def test_a_glob_asks_for_the_opencode_config_it_matches(someone, tmp_path, command):
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "a.json").write_text("{}", encoding="utf-8")
+    assert opencode_hook.decide(_call("rm -f out/*", cwd=str(tmp_path))) is None
+    (tmp_path / "opencode.json").write_text("{}", encoding="utf-8")
+    (tmp_path / ".opencode").mkdir()
+    (tmp_path / ".opencode" / "plugins").mkdir()
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "opencode.jsonc").write_text("{}", encoding="utf-8")
+    out = opencode_hook.decide(_call(command, cwd=str(tmp_path)))
+    assert out["decision"] == "ask" and "OpenCode config" in out["reason"], out
+
+
+def test_claude_code_does_not_ask_about_opencode_configs():
+    out = command_hook.decide({"tool_name": "Bash", "tool_input": {"command": "echo x > opencode.json"},
+                               "cwd": _CWD, "permission_mode": "default"})
+    assert out is None
 
 
 # --- inputs the guard cannot read ---------------------------------------------------------------

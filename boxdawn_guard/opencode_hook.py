@@ -30,6 +30,14 @@ measured with both on Windows and Linux against a stand-in model (12-07, 12-08):
   `opencode --mini`), any of `--auto`, `--yolo` and `--dangerously-skip-permissions` (one switch
   in `run.ts`, `tui.ts`), or `serve`, is nobody; so is an OpenCode not found above this one. Turning auto-approval on from the TUI's command palette
   while it runs is not seen.
+- A config can turn a plugin, this guard among them, off, and OpenCode reloads a config that changes
+  while it runs (measured with 2.4.5, 12-08). So a change to an OpenCode config or plugin file asks
+  ("edit": `settings_paths.writes_opencode_off`), as a change to Claude Code's settings does there:
+  in 2 every file change (the `write`, `edit` and `patch` tools, Code Mode's `Bun.write`) is one
+  `edit` permission naming the files (`core/src/file-write.ts`, `tool/plugin/patch.ts`), sent here
+  as `paths`; in 1 the `write` and `edit` tools' `filePath` and the file headers of an
+  `apply_patch` (`patch`, its text). A shell command that writes one asks too (`command_guard`,
+  for OpenCode only: `BDX_GUARD_HOST`).
 
 Nothing in OpenCode lists or puts back snapshots, nor shows the judgment record, so neither is
 kept here (as for Copilot, Codex, Grok Build desktop and Antigravity).
@@ -49,6 +57,9 @@ _OPENCODE = frozenset({"opencode", "opencode.exe"})
 _AUTO_FLAGS = frozenset({"auto", "yolo", "dangerously-skip-permissions"})
 # Subcommands with nobody known to be there to approve: `run`, a server.
 _NOBODY_COMMANDS = frozenset({"run", "serve"})
+# The file headers of an `apply_patch` (1.19.6 `opencode/src/patch/index.ts` `parsePatchHeader`).
+_PATCH_HEADS = ("*** Add File:", "*** Delete File:", "*** Update File:", "*** Move to:")
+_CANNOT_READ = "Boxdawn guard: OpenCode sent an input the guard cannot read; refusing"
 
 
 def _answer(decision: str, reason: str | None) -> dict:
@@ -103,12 +114,55 @@ def _gone_to(shell: str, folder: str) -> str:
     return f"OLDPWD= && cd -- {shlex.quote(folder)} && "
 
 
+def _edited(payload: dict) -> list[str] | None:
+    """The files a change names: `paths`, and the file headers of `patch` (a line read as one is
+    read here more loosely than OpenCode reads it). None: an input not of that form."""
+    paths, patch = payload.get("paths", []), payload.get("patch")
+    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths) \
+            or not (patch is None or isinstance(patch, str)):
+        return None
+    found = [p for p in paths if p.strip()]
+    for line in (patch or "").splitlines():
+        line = line.strip()
+        found += [line[len(head):].strip() for head in _PATCH_HEADS if line.startswith(head)]
+    return found
+
+
+def _decide_edit(payload: dict, api: int, cwd: str) -> dict | None:
+    """A change to files ("edit"): an ask when one of them is an OpenCode config or plugin file. The
+    judging code is not loaded for any other change, as most are."""
+    from boxdawn_guard import settings_paths
+    files = _edited(payload)
+    if files is None:
+        return _deny(_CANNOT_READ)
+    home = os.path.expanduser("~")
+    dirs = settings_paths.opencode_dirs(home)
+    hit = next((f for f in files if settings_paths.writes_opencode_off(f, cwd=cwd, home=home, opencode_dirs=dirs)),
+               None)
+    if hit is None:
+        return None
+    from boxdawn_guard import command_hook
+    from boxdawn_guard.codex_hook import _NOBODY
+    reason = (f"this changes `{hit}`, an OpenCode config or plugin file: a change there can turn plugins and "
+              "this guard off")
+    if api == 2:
+        return _answer("ask", "Boxdawn guard: " + command_hook._said([reason], ()))
+    if _nobody_there(_opencode_command_line()):
+        return _deny("Boxdawn guard: " + command_hook._said([reason, _NOBODY], ()))
+    return None
+
+
 def decide(payload: dict) -> dict | None:
     if payload.get("host") != "opencode":
-        return _deny("Boxdawn guard: OpenCode sent an input the guard cannot read; refusing")
+        return _deny(_CANNOT_READ)
     api, kind = payload.get("api"), payload.get("kind")
-    if api not in (1, 2) or kind not in ("shell", "automation"):
-        return _deny("Boxdawn guard: OpenCode sent an input the guard cannot read; refusing")
+    if api not in (1, 2) or kind not in ("shell", "automation", "edit"):
+        return _deny(_CANNOT_READ)
+    if kind == "edit":
+        cwd = payload.get("cwd")
+        if not isinstance(cwd, str) or not cwd.strip():
+            return _deny("Boxdawn guard: OpenCode did not say which folder the change is made from; refusing")
+        return _decide_edit(payload, api, cwd)
     command = payload.get("command")
     if not isinstance(command, str):
         return _deny("Boxdawn guard: OpenCode sent no command to judge; refusing")
@@ -122,6 +176,7 @@ def decide(payload: dict) -> dict | None:
         {shell: _gone_to(shell, there) for shell in ("PowerShell", "Bash")}
     os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "false"
     os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
+    os.environ["BDX_GUARD_HOST"] = "opencode"  # OpenCode's config files are settings too (`command_guard._where`)
     # Here, not at the top: `main` has to answer for a failure to load the rules code.
     from boxdawn_guard import command_hook
     from boxdawn_guard.codex_hook import _NOBODY, _SECRET_RULES, _SHELLS, _cmd_plain, _looks_like_powershell, counted_asks
@@ -179,8 +234,7 @@ def main() -> int:
         stdin = sys.stdin
         raw = stdin.buffer.read().decode("utf-8-sig") if hasattr(stdin, "buffer") else stdin.read()
         payload = json.loads(raw or "{}")
-        out = decide(payload) if isinstance(payload, dict) else _deny(
-            "Boxdawn guard: OpenCode sent an input the guard cannot read; refusing")
+        out = decide(payload) if isinstance(payload, dict) else _deny(_CANNOT_READ)
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a command through
         out = _deny(f"Boxdawn guard: failed ({type(exc).__name__}); refusing")
     if out:
