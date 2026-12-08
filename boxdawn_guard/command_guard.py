@@ -22,6 +22,7 @@ error or unreadable name is "ask", not a guess.
 from __future__ import annotations
 
 import base64
+import bisect
 import contextvars
 import fnmatch
 import os
@@ -31,7 +32,7 @@ import shlex
 import sys
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from glob import escape as glob_escape, iglob
 from itertools import islice
 from typing import Callable, Optional
@@ -259,6 +260,36 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     decoded and `$(echo …)` of known words replaced by what it prints. The second reading
     only ever adds: it is used where it decides more than the first (`cat $'.env'`,
     `git push $(echo -f)`), never where it decides less."""
+    verdict = _evaluate_folded(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                               known_env=known_env)
+    # A line that defines a function and calls it is read once more with each call replaced by
+    # the function's body, the call's words in place of `$1`, `$@` …: that reading only adds too.
+    if _strength(verdict) == _strength_most or not _DEFINES_FUNCTION.search(command):
+        return verdict
+    try:
+        inlined = _inline_functions(command)
+        if inlined is None:
+            return verdict
+    except _TooMuchToInline:
+        reason = "the functions this line calls are too many or too deep to read"
+        if unattended:
+            return _stronger_of(verdict, Verdict("deny", (reason, "nobody is present to approve it"),
+                                                 (Finding("parse.too_deep", "ask"),), True, (), (None, None)))
+        return _stronger_of(verdict, Verdict("ask", (reason,), (Finding("parse.too_deep", "ask"),), places=(None,)))
+    except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
+        return verdict
+    try:
+        other = _evaluate_folded(inlined, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                 known_env=known_env)
+    except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
+        return verdict
+    # Its lines are not the line typed: a part it points at is named without a line number.
+    other = replace(other, places=tuple(None if p is None else (None, p[1]) for p in other.places))
+    return _stronger_of(verdict, other)
+
+
+def _evaluate_folded(command: str, *, cwd: str, home: str, rules: CommandRules,
+                     unattended: bool = False, known_env: dict[str, str] | None = None) -> Verdict:
     first = _evaluate_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
     # Nothing beats a deny of the line's own (not one an unattended ask became); a line that
     # sets IFS splits words in ways the second reading does not follow.
@@ -309,6 +340,481 @@ def _strength(v: Verdict) -> tuple[int, bool]:
 
 
 _strength_most = (_LEVEL["deny"], True)
+
+
+# A function defined on the line (`f() { cp "$@"; }`, `function f { … }`) and called there.
+_DEFINES_FUNCTION = re.compile(r"\(\s*\)|\bfunction\s")
+_INLINE_DEPTH = 16           # a call in a body, in a body …: deeper, the line is asked about
+_INLINED_BYTES_MOST = 32000  # what the bodies put in add, a call at least `_INLINE_CALL_BYTES`: more, the same
+_INLINE_CALL_BYTES = 16
+_INLINE_RETRIES_MOST = 64    # calls tried one by one when together they make the line unreadable
+_SPLIT_PLAIN = re.compile(rb"[\w./:@%+,=*?\[\]-]+")  # a piece of a value put in unquoted, as it is
+_QUOTED_PLAIN = re.compile(rb'[^"\\$`]*')            # a value put in a double-quoted string as it is
+_SCOPES = frozenset({"subshell", "command_substitution", "process_substitution"})
+_UNWRITTEN = frozenset({"simple_expansion", "expansion", "command_substitution", "process_substitution",
+                        "ansi_c_string", "arithmetic_expansion", "brace_expression"})
+_SPLITS = frozenset({"command", "command_name", "for_statement", "array"})  # where a value is split into words
+# What sets a variable or the folder (or defines a function) for what runs after it.
+_SETS_STATE = frozenset({"variable_assignment", "unset_command", "for_statement", "c_style_for_statement",
+                         "function_definition", "postfix_expression", "unary_expression"})
+_STATE_COMMANDS = frozenset({b"cd", b"pushd", b"popd", b"read", b"mapfile", b"readarray", b"getopts", b"let",
+                             b"eval", b"source", b".", b"alias", b"unalias", b"exec", b"builtin", b"command",
+                             b"enable", b"export", b"unset", b"declare", b"typeset", b"readonly", b"shopt"})
+_ASSIGNS = frozenset({"=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "^=", "|="})
+
+
+class _TooMuchToInline(Exception):
+    """The bodies of the calls on a line, put in, are more or deeper than is read in time."""
+
+
+def _sets_state(n: Node) -> bool:
+    """A node that sets a variable or the folder, or defines a function. `local x=…` in a body
+    sets the body's own."""
+    if n.type == "variable_assignment":
+        return not (n.parent is not None and n.parent.type == "declaration_command"
+                    and n.parent.text.startswith(b"local"))
+    if n.type in ("postfix_expression", "unary_expression"):
+        return any(c.type in ("++", "--") for c in n.children)
+    if n.type in _SETS_STATE:
+        return True
+    if n.type == "declaration_command":
+        return not n.text.startswith(b"local")
+    if n.type == "binary_expression" and any(c.type in _ASSIGNS for c in n.children):
+        up = n.parent
+        while up is not None and up.type not in ("test_command", "program"):
+            up = up.parent
+        return up is None or up.type != "test_command"  # `[[ a = b ]]` compares
+    if n.type == "command":
+        head = n.child_by_field_name("name")
+        name = head.text if head is not None else b""
+        return name in _STATE_COMMANDS or (name == b"printf" and any(
+            w.text.startswith(b"-v") for w in _arguments(n)))
+    return False
+
+
+def _state_marks(root: Node, stateful) -> list[int]:
+    """Where, in order, something on the line may set a variable or the folder: `_sets_state`, or
+    a call of a function in `stateful`."""
+    marks = [n.start_byte for n in _walk(root) if _sets_state(n)]
+    marks += [c.start_byte for c, _, _ in _function_calls(root, stateful)]
+    return sorted(marks)
+
+
+def _stateful(by_name: dict) -> frozenset:
+    """The functions a body of which may set a variable or the folder, or calls one defined on the line."""
+    return frozenset(name for name, defs in by_name.items() if any(
+        any(_sets_state(n) for n in _walk(d.child_by_field_name("body")))
+        or _function_calls(d.child_by_field_name("body"), by_name) for d, _, _, _ in defs))
+
+
+class _Seen:
+    """Calls read already, so that the same call is read once: the same statement, seeing the same
+    definitions, with nothing between that may set a variable or the folder, of a function that
+    sets neither."""
+
+    def __init__(self, root: Node, stateful: frozenset):
+        self.marks, self.stateful, self.done = _state_marks(root, stateful), stateful, {}
+
+    def again(self, call: Node, name: bytes, defs: tuple) -> bool:
+        key = (_context(call), defs)
+        before = self.done.get(key)
+        return before is not None and name not in self.stateful \
+            and bisect.bisect_left(self.marks, before) == bisect.bisect_left(self.marks, call.start_byte)
+
+    def read(self, call: Node, defs: tuple) -> None:
+        self.done[(_context(call), defs)] = call.end_byte
+
+
+def _in_backticks(call: Node) -> bool:
+    up = call.parent
+    while up is not None:
+        if up.type == "command_substitution" and up.text.startswith(b"`"):
+            return True
+        up = up.parent
+    return False
+
+
+def _inline_functions(command: str) -> Optional[str]:
+    """The line with each call of a function it defines replaced by that function's body, the
+    call's words in place of its parameters (`_with_arguments`), and a call in that body likewise,
+    up to `_INLINE_DEPTH` deep; None when it calls none. A call on the line sees the functions
+    defined before it, but not in a subshell it is not in; a call in a body put in, those and the
+    ones defined in a function's body. A name defined twice: both bodies. A definition after a
+    chain of `&&` is there only when the chain ran: those `&&` are read as `;`, so what the chain
+    sets is set where the function is called.
+    Raises `_TooMuchToInline` past `_INLINE_DEPTH` or `_INLINED_BYTES_MOST`, or when the calls make
+    the line unreadable together and are too many to try one by one."""
+    root = _parse(command).root_node
+    by_name: dict[bytes, list] = {}  # name -> [(definition, its subshell's bytes, inside a function)]
+    for d in _walk(root):
+        if d.type != "function_definition" or d.child_by_field_name("body") is None:
+            continue
+        name = d.child_by_field_name("name")
+        if name is None:
+            continue
+        lo, hi, nested, up = 0, len(root.text), False, d.parent
+        while up is not None:
+            if up.type in _SCOPES and hi == len(root.text) and lo == 0:
+                lo, hi = up.start_byte, up.end_byte
+            nested = nested or up.type == "function_definition"
+            up = up.parent
+        by_name.setdefault(name.text, []).append((d, lo, hi, nested))
+    if not by_name:
+        return None
+
+    def seen_from(call: Node):
+        def seen(name: bytes, inside: bool) -> list[Node]:
+            return [d for d, lo, hi, nested in by_name.get(name, ()) if (inside and nested) or (
+                d.end_byte <= call.start_byte and lo <= call.start_byte and call.end_byte <= hi)]
+        return seen
+
+    budget = [_INLINED_BYTES_MOST]
+    stateful = _stateful(by_name)
+    read, found = _Seen(root, stateful), []
+    for call, name, words in _outermost(_function_calls(root, by_name)):
+        seen = seen_from(call)
+        defs = tuple(d.id for d in seen(name, False))
+        if not defs or read.again(call, name, defs):
+            continue
+        new = _replacement(call, name, words, seen, 0, (), budget, by_name, stateful)
+        if new is None or (b"`" in new and _in_backticks(call)):  # backticks do not nest
+            continue
+        read.read(call, defs)
+        found.append((call.start_byte, call.end_byte, new))
+    if not found:
+        return None
+    found = sorted(found + [(o.start_byte, o.end_byte, b";") for o in _chain_before_definitions(root)])
+
+    def put(edits: list) -> bytes:
+        out, at = [], 0
+        for start, end, new in edits:
+            out += [root.text[at:start], new]
+            at = end
+        return b"".join(out + [root.text[at:]])
+
+    unreadable = root.has_error or bool(_folds(root))  # asked about already: anything goes
+    data = put(found)
+    if not unreadable and not _readable(data):  # leave out the calls that make it unreadable
+        if len(found) > _INLINE_RETRIES_MOST:
+            raise _TooMuchToInline
+        data = put([e for e in found if _readable(put([e]))])
+        if data == root.text or not _readable(data):
+            return None
+    return data.decode("utf-8", "replace")
+
+
+def _readable(data: bytes) -> bool:
+    """Read as `_Judge._read` reads a line: no error, no line break read as a blank."""
+    root = _parse(data.decode("utf-8", "replace")).root_node
+    return not (root.has_error or _folds(root))
+
+
+def _function_calls(root: Node, names) -> list[tuple[Node, bytes, list[Node]]]:
+    """The commands that call one of `names` by its name, as written out: `f a`, `'f' a`,
+    `time f a`; not in a function's own definition, which runs only when it is called."""
+    found = []
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        if n.type == "function_definition":
+            continue
+        stack.extend(reversed(n.children))
+        if n.type != "command":
+            continue
+        head = n.child_by_field_name("name")
+        if head is None or len(head.named_children) != 1:
+            continue
+        word = head.named_children[0]
+        if word.type == "word" and not re.search(rb"[\\{}~]", word.text):  # as it is written
+            if word.text not in names and word.text not in (b"time", b"coproc"):
+                continue
+            name = word.text
+        else:
+            name = _written_out(word)
+        words = _arguments(n)
+        if name in (b"time", b"coproc"):  # the next word is what runs, a function too
+            while name == b"time" and words and words[0].text.startswith(b"-"):
+                words = words[1:]
+            name, words = (_written_out(words[0]), words[1:]) if words else (None, [])
+        if name in names:
+            found.append((n, name, words))
+    return found
+
+
+def _outermost(calls: list) -> list:
+    """The calls not inside another's words, in the order they are written."""
+    calls = sorted(calls, key=lambda c: (c[0].start_byte, -c[0].end_byte))
+    kept, end = [], -1
+    for c in calls:
+        if c[0].start_byte >= end:
+            kept.append(c)
+            end = c[0].end_byte
+    return kept
+
+
+def _chain_before_definitions(root: Node) -> list[Node]:
+    """The `&&` of a chain that a function definition ends, when nothing but `&&` comes before it."""
+    def operators(chain: Node):
+        for c in chain.children:
+            if c.type == "list":
+                yield from operators(c)
+            elif c.type in ("&&", "||"):
+                yield c
+    found = []
+    for d in _walk(root):
+        if d.type != "function_definition" or d.parent is None or d.parent.type != "list":
+            continue
+        top = d.parent
+        while top.parent is not None and top.parent.type == "list":
+            top = top.parent
+        before = [o for o in operators(top) if o.end_byte <= d.start_byte]
+        if all(o.type == "&&" for o in before):
+            found += [o for o in before if o not in found]
+    return found
+
+
+def _context(call: Node) -> bytes:
+    """The statement a call is in, as written: what feeds it and takes its output are in it."""
+    up = call
+    while up.parent is not None and up.parent.type != "program":
+        up = up.parent
+    return up.text
+
+
+def _replacement(call: Node, name: bytes, words: list[Node], seen, depth: int, stack: tuple,
+                 budget: list, names, stateful: frozenset) -> Optional[bytes]:
+    """What a call runs, written out: its function's body, or the one command that body is,
+    with the call's words put in, its redirects, and the calls in it replaced too. None when it
+    is not put in."""
+    if name in stack:
+        return None
+    if depth >= _INLINE_DEPTH:
+        raise _TooMuchToInline
+    redirects = [r for r in _redirects_of(call) if call.start_byte <= r.start_byte and r.end_byte <= call.end_byte]
+    assigns = [c for c in call.children if c.type == "variable_assignment"]
+    head = b"".join(c.text + b"; " for c in assigns)
+    calls_first = any(_function_calls(c, names) for c in assigns)
+    if calls_first:
+        head = _expanded(head, seen, depth + 1, stack, budget, names, stateful)
+    # a word or a redirect with a call in it (`f "$(g)"`) runs that call before the body
+    lead = [w.text for w in words if _function_calls(w, names)]
+    lead += [_redirect_alone(r) for r in redirects if _function_calls(r, names)]
+    if lead:
+        calls_first = True
+        head += _expanded(b": " + b" ".join(lead), seen, depth + 1, stack, budget, names, stateful) + b"; "
+    parts = []
+    for d in seen(name, depth > 0):
+        body = d.child_by_field_name("body")
+        if _moves_parameters(body):
+            continue  # which word `$1` is depends on where it is read
+        kids = [k for k in body.named_children if k.type != "comment"] if body.type == "compound_statement" else []
+        single = len(kids) == 1 and kids[0].type == "command"
+        text = _with_arguments(kids[0] if single else body, words, budget[0])
+        budget[0] -= len(text) + _INLINE_CALL_BYTES
+        if budget[0] < 0:
+            raise _TooMuchToInline
+        text = _expanded(text, seen, depth + 1, stack + (name,), budget, names, stateful)
+        # the call's stdin and output are its body's; the grammar reads no here-string after `}`
+        text += b"".join(b" " + _redirect_alone(r) for r in redirects
+                         if single or r.type != "herestring_redirect")
+        if _readable(text):
+            parts.append(text)
+    if not parts:
+        return b"{ " + head + call.text + b"; }" if calls_first else None
+    # words the grammar files after a redirect's target (`f 2>/dev/null x`) are the call's, not the body's
+    words_after = call.parent is not None and call.parent.type == "redirected_statement" and any(
+        len(r.children_by_field_name("destination")) > 1 for r in call.parent.children
+        if r.type == "file_redirect" and r.start_byte >= call.end_byte)
+    if len(parts) == 1 and not head and not words_after:
+        return parts[0]
+    return b"{ " + head + b"; ".join(parts) + b"; }"
+
+
+def _expanded(text: bytes, seen, depth: int, stack: tuple, budget: list, names, stateful: frozenset) -> bytes:
+    """A body put in, with its own calls of the functions it sees replaced."""
+    root = _parse(text.decode("utf-8", "replace")).root_node
+    out, at, read = [], 0, _Seen(root, stateful)
+    for call, name, words in _outermost(_function_calls(root, names)):
+        defs = tuple(d.id for d in seen(name, True))
+        if not defs or read.again(call, name, defs):
+            continue
+        new = _replacement(call, name, words, seen, depth, stack, budget, names, stateful)
+        if new is None or (b"`" in new and _in_backticks(call)):
+            continue
+        read.read(call, defs)
+        out += [root.text[at:call.start_byte], new]
+        at = call.end_byte
+    return b"".join(out + [root.text[at:]])
+
+
+def _moves_parameters(body: Node) -> bool:
+    """A body that runs `shift`, `getopts` or `set` with words to set (`set -- a`, `set x`, not
+    `set -e` or `set -o pipefail`), also after `command` or `builtin`."""
+    for _, head, words in _function_calls(body, (b"shift", b"getopts", b"set", b"command", b"builtin")):
+        if head in (b"command", b"builtin"):
+            if not words:
+                continue
+            head, words = _written_out(words[0]) or words[0].text, words[1:]
+            if head not in (b"shift", b"getopts", b"set"):
+                continue
+        if head != b"set":
+            return True
+        i = 0
+        while i < len(words):
+            text = words[i].text
+            if text in (b"--", b"-") or not text.startswith((b"-", b"+")):
+                return True
+            i += 2 if b"o" in text[1:] else 1  # `-o pipefail`: the option's name
+    return False
+
+
+def _written_out(word: Node) -> Optional[bytes]:
+    """A word as it reaches a command, when it is written out: no expansion, and no `~` or brace
+    the shell turns into other words."""
+    if word.type == "ansi_c_string":
+        value = _ansi_c(word.text[2:-1].decode("utf-8", "replace"))
+        return None if value is None else value.encode("utf-8", "replace")
+    if word.type not in ("word", "number", "string", "raw_string", "concatenation") or word.text.startswith(b"~"):
+        return None
+    for n in _walk(word):
+        if n.type in _UNWRITTEN or (n.type == "word" and re.search(rb"[{}]", n.text)):
+            return None
+    value = _value(word)
+    return None if value is None else value.encode("utf-8", "replace")
+
+
+def _single_quoted(value: bytes) -> bytes:
+    return b"'" + value.replace(b"'", b"'\\''") + b"'"
+
+
+def _redirect_alone(redirect: Node) -> bytes:
+    """A redirect's text without the words the grammar files after its target (`2>/dev/null y`):
+    those are the command's arguments."""
+    targets = redirect.children_by_field_name("destination")
+    if redirect.type != "file_redirect" or not targets:
+        return redirect.text
+    return redirect.text[:targets[0].end_byte - redirect.start_byte]
+
+
+def _splits(node: Node) -> bool:
+    """Words that stand here are split into more: a command's words, a `for` list, an array."""
+    up = node.parent
+    while up is not None and up.type == "concatenation":
+        up = up.parent
+    return up is not None and up.type in _SPLITS
+
+
+def _with_arguments(target: Node, words: list[Node], most: int = _INLINED_BYTES_MOST) -> bytes:
+    """A function's body, or its one command, with a call's words in place of `$1` … `$9`, `${N}`,
+    `$@`, `$*` and `$#`, as bash expands them. Where words are split (`_splits`): `"$1"`, `"$@"` by
+    the words as written; unquoted, by their values split at spaces where every word is written
+    out (`_written_out`), else as written. Elsewhere (an assignment, a redirect, a test) and for
+    `"$*"`: one word. Inside a longer double-quoted string, or a here-document where the grammar
+    reads the parameter: the word as it reads there (`in_quotes`). A parameter in a function
+    defined inside stays: it is that function's.
+    Raises `_TooMuchToInline` when the text comes to more than `most` bytes."""
+    texts = [w.text for w in words]
+    values = [_written_out(w) for w in words]
+    edits = []
+    size = len(target.text)
+
+    def put(start: int, end: int, new: bytes) -> None:
+        nonlocal size
+        size += len(new) - (end - start)
+        if size > most:
+            raise _TooMuchToInline
+        edits.append((start, end, new))
+
+    def one_word(picked: list[int], known: Optional[list[bytes]]) -> Optional[bytes]:
+        if known is not None:
+            value = b" ".join(known)
+            return value if _SPLIT_PLAIN.fullmatch(value) else _single_quoted(value)
+        if len(picked) == 1:
+            return texts[picked[0]]
+        if not any(re.search(rb"[\"'\\`]", texts[i]) for i in picked):
+            return b'"' + b" ".join(texts[i] for i in picked) + b'"'  # `~`, `$X`: still one word
+        return None
+
+    def in_quotes(i: int) -> Optional[bytes]:
+        """A word as it reads inside a double-quoted string: its value, the inside of its own
+        double quotes, or the expansion it is."""
+        if values[i] is not None and _QUOTED_PLAIN.fullmatch(values[i]):
+            return values[i]
+        if words[i].type == "string":
+            return texts[i][1:-1]
+        if words[i].type in ("simple_expansion", "expansion", "command_substitution"):
+            return texts[i]
+        return None
+
+    stack = [target]
+    while stack:
+        n = stack.pop()
+        if n.type == "function_definition" and n.id != target.id:
+            continue
+        stack.extend(n.children)
+        if n.type not in ("simple_expansion", "expansion") or len(n.named_children) != 1:
+            continue
+        inner = n.named_children[0]
+        which, tail = inner.text, b""
+        if inner.type == "variable_name" and which[:1].isdigit():
+            if n.type == "simple_expansion":
+                which, tail = which[:1], which[1:]  # `$1b` is `$1` and `b`, `$10` is `$1` and `0`
+            elif n.child_count != 3 or not which.isdigit():
+                continue
+        elif not (inner.type == "special_variable_name" and which in (b"@", b"*", b"#")
+                  and (n.type == "simple_expansion" or n.child_count == 3)):
+            continue
+        if which == b"#":
+            put(n.start_byte, n.end_byte, str(len(words)).encode())
+            continue
+        if which in (b"@", b"*"):
+            picked = list(range(len(words)))
+        elif int(which) == 0:
+            continue  # `$0`: the shell's name
+        else:
+            picked = [int(which) - 1] if int(which) <= len(words) else []
+        known = [values[i] for i in picked]
+        if any(v is None for v in known):
+            known = None
+        parent = n.parent
+        if parent is not None and parent.type == "string" and parent.text == b'"' + n.text + b'"' and not tail:
+            if which == b"@" and _splits(parent):
+                new = b" ".join(texts[i] for i in picked)  # `"$@"` of no words is none
+            elif len(picked) < 2:
+                new = texts[picked[0]] if picked else b"''"  # one word as written is one word anywhere
+            else:
+                new = one_word(picked, known)
+                if new is None:
+                    continue
+            put(parent.start_byte, parent.end_byte, new)
+            continue
+        if parent is not None and parent.type in ("string", "heredoc_body"):
+            if which == b"@" and parent.type == "string" and _splits(parent):
+                # `"x$@"` is a word for each: `"x"a b""`, the words as written between
+                put(n.start_byte, n.end_byte, b'"' + b" ".join(texts[i] for i in picked) + b'"')
+            else:
+                quoted = [in_quotes(i) for i in picked]
+                if all(q is not None for q in quoted):
+                    put(n.start_byte, n.end_byte, b" ".join(quoted) + tail)
+            continue
+        if _splits(n):  # split at spaces, globbed
+            if known is None:
+                new = b" ".join(texts[i] for i in picked)
+            else:
+                new = b" ".join(p if _SPLIT_PLAIN.fullmatch(p) else _single_quoted(p)
+                                for v in known for p in v.split())
+        elif not picked:
+            new = b"''"
+        else:
+            new = one_word(picked, known)
+            if new is None:
+                continue
+        put(n.start_byte, n.end_byte, new + tail)
+    out, at = [], target.start_byte
+    for start, end, new in sorted(edits):
+        out += [target.text[at - target.start_byte:start - target.start_byte], new]
+        at = end
+    return b"".join(out + [target.text[at - target.start_byte:]])
 
 
 def _evaluate_once(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -563,6 +1069,7 @@ class _Judge:
     rereads: int = 0
     made_links: list[str] = field(default_factory=list)  # by this same command: not on disk yet
     reals: dict = field(default_factory=dict)
+    secret_answers: dict = field(default_factory=dict)  # `_is_secret`'s, by its question
     grep_ends: list[int] = field(default_factory=list)
     fetched: list = field(default_factory=list)  # [(keys of a file this line downloaded, the name shown)]
     fetch_said: set = field(default_factory=set)
@@ -1483,9 +1990,14 @@ class _Judge:
 
     # secret files ───────────────────────────────────────────────────────
     def _is_secret(self, target: str, glob_matches_dots: bool = False) -> bool:
-        return any(secret_files.is_secret(target if base is None else self._absolute(target, base),
-                                          glob_matches_dots=glob_matches_dots)
-                   for base in self.workdirs or [self.cwd])
+        # a long line asks this of the same word in the same folders many times
+        key = (target, glob_matches_dots, self.cwd, self.home, tuple(self.workdirs))
+        if key not in self.secret_answers:
+            self.secret_answers[key] = any(
+                secret_files.is_secret(target if base is None else self._absolute(target, base),
+                                       glob_matches_dots=glob_matches_dots)
+                for base in self.workdirs or [self.cwd])
+        return self.secret_answers[key]
 
     def _named_secrets(self, name: str, args: list[Value]) -> list[str]:
         """The secret files this command is given to read or send. Any command
