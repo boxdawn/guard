@@ -1135,7 +1135,27 @@ class _Judge:
     # entry ──────────────────────────────────────────────────────────────
     def run(self, text: str, depth: int) -> None:
         """A `known_env` value the code around this code may have changed (`TEMP=~ bash -c …`) is
-        read both ways: as the caller gave it, as before, and unknown. The second reading only adds."""
+        read both ways: as the caller gave it, as before, and unknown. The second reading only adds.
+
+        A variable set in the background at the top of this code (`X=… &`) is set in a subshell:
+        what runs after it has the value from before. The code is read as it is, which takes the
+        value as set, and once more with each such assignment as `:`. That reading only adds too."""
+        start = len(self.reasons)
+        self._run(text, depth)
+        if "=" not in text or not _BACKGROUND.search(text) or depth > _MAX_DEPTH:
+            return
+        quiet = _without_background_sets(text)
+        if quiet is None:
+            return
+        if self.rereads >= _REREADS_MOST:
+            self.flag("ask", "parse.too_deep", "too many values set in the background to read")
+            return
+        self.rereads += 1
+        said = len(self.reasons)
+        self._run(quiet, depth)
+        self._drop_repeats(start, said)
+
+    def _run(self, text: str, depth: int) -> None:
         outer = (self.known_changed, self.line_text)
         changed = self._known_changed()
         try:
@@ -3747,6 +3767,29 @@ _BASH_BUILTINS = frozenset({
     "return", "set", "shift", "shopt", "source", "suspend", "test", "times", "trap", "true", "type",
     "typeset", "ulimit", "umask", "unalias", "unset", "wait",
 })
+
+
+_BACKGROUND = re.compile(r"(?<![&>|])&(?![&>])")
+
+
+def _without_background_sets(text: str) -> Optional[str]:
+    """`text` with each assignment run in the background at its top level (`X=… &`, `export X=… &`)
+    as `:`, line breaks kept as `\\` and a line break so each line keeps its number; None when it
+    has none."""
+    data = text.encode("utf-8")
+    spans = []
+    for node in _parse(text).root_node.named_children:
+        after = node.next_sibling
+        if after is None or after.type != "&":
+            continue
+        if node.type in ("variable_assignment", "variable_assignments") or (
+                node.type == "declaration_command" and node.children and node.children[0].type == "export"):
+            spans.append((node.start_byte, node.end_byte))
+    if not spans:
+        return None
+    for start, end in reversed(spans):
+        data = data[:start] + b":" + b"\\\n" * data[start:end].count(b"\n") + data[end:]
+    return data.decode("utf-8", "replace")
 
 
 _NOT_STRAIGHT = (False, None)
