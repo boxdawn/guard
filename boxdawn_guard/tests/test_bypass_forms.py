@@ -73,6 +73,22 @@ CASES = [
     ("sudo diskutil zeroDisk /dev/disk2", "ask", "disk.erase"),
     ("newfs_msdos /dev/disk3", "ask", "disk.erase"),
     ("newfs_apfs -v Data /dev/disk5s1", "ask", "disk.erase"),
+    # backups and snapshots deleted or turned off, on each system (12-08)
+    ("tmutil delete /Volumes/TM/Backups.backupdb/mac/2026-12-01-101010", "ask", "backup.delete"),
+    ("sudo tmutil deletelocalsnapshots /", "ask", "backup.delete"),
+    ("tmutil thinlocalsnapshots / 999999999999 4", "ask", "backup.delete"),
+    ("sudo tmutil disable", "ask", "backup.delete"),
+    ("vssadmin delete shadows /all /quiet", "ask", "backup.delete"),
+    ("vssadmin.exe Resize ShadowStorage /For=C: /On=C: /MaxSize=401MB", "ask", "backup.delete"),
+    ("wbadmin delete catalog -quiet", "ask", "backup.delete"),
+    ("WMIC shadowcopy delete /nointeractive", "ask", "backup.delete"),
+    ("wmic path Win32_ShadowCopy delete", "ask", "backup.delete"),
+    ("zfs destroy -r tank/home", "ask", "disk.erase"),
+    ("zfs destroy tank/home@monday", "ask", "disk.erase"),
+    ("sudo zpool destroy tank", "ask", "disk.erase"),
+    ("btrfs subvolume delete /mnt/@snapshots/1", "ask", "disk.erase"),
+    ("btrfs su de /mnt/x", "ask", "disk.erase"),
+    ("lvremove -f vg0/data", "ask", "disk.erase"),
 ]
 
 
@@ -87,6 +103,9 @@ NONE = [
     # without -q parallel loses the quotes: this runs `zsh -n +n -c rm -rf ~ x`, `rm` alone
     "parallel zsh -n +n -c 'rm -rf ~' ::: x",
     "unshare -r id", "diskutil list", "diskutil info disk0", "diskutil apfs list",
+    "tmutil listbackups", "tmutil status", "tmutil localsnapshot", "vssadmin list shadows",
+    "wbadmin get versions", "wmic shadowcopy list brief", "zfs list -t snapshot", "zfs snapshot tank/home@x",
+    "zpool status", "btrfs subvolume list /", "btrfs subvolume snapshot / /snap", "lvs",
 ]
 
 

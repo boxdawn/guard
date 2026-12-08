@@ -159,6 +159,8 @@ _TABLE = (
      "`security delete-keychain`: 실행해야만 알 수 있는 키체인을 지웁니다"),
     ("`{}` makes a new file system on a disk, erasing what it held",
      "`{0}`: 디스크에 새 파일 시스템을 만들어 있던 내용을 지웁니다"),
+    ("`{}` deletes a volume with all it holds", "`{0}`: 볼륨을 그 안의 내용과 함께 지웁니다"),
+    ("`{}` deletes backups or snapshots, or turns them off", "`{0}`: 백업이나 스냅숏을 지우거나, 백업을 끕니다"),
     # phones and other devices
     ("`fastboot {}` wipes data on the device", "`fastboot {0}`: 기기의 데이터를 지웁니다"),
     ("`fastboot {}` overwrites a partition on the device", "`fastboot {0}`: 기기의 파티션을 덮어씁니다"),
