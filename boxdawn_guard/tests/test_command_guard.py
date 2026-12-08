@@ -8,6 +8,11 @@ as caught when a person is present, and is promoted to "deny" when none is.
 """
 from __future__ import annotations
 
+import os
+import re
+import sys
+import tempfile
+
 import pytest
 
 pytest.importorskip("tree_sitter_bash")
@@ -227,6 +232,72 @@ NONE = [
 
 # a known variable reassigned on the line is no longer the known value
 DENY += ['TEMP=/; rm -rf "$TEMP"', 'read TEMP; rm -rf "$TEMP/x"', 'rm -rf "$TEMP"']
+
+
+# macOS: each user's temp folder ($TMPDIR, what mktemp gives) is one, as /tmp is
+MAC_TMP = "/var/folders/gz/h7sj0000gn/T/"
+MAC_SCRATCH = [
+    'rm -rf "$TMPDIR/build"', 'cat > "$TMPDIR/msg.txt" <<EOF\nhi\nEOF', 'cp a.txt "$TMPDIR/a.bak"',
+    "rm -rf /var/folders/gz/h7sj0000gn/T/tmp.gBAZw4iBib",
+    "rm -rf /private/var/folders/gz/h7sj0000gn/T/tmp.gBAZw4iBib",
+    "cd /var/folders/gz/h7sj0000gn/T && rm -f jar4.txt",
+]
+MAC_NOT_SCRATCH = [
+    ('rm -rf "$TMPDIR"', "deny"), ("rm -rf /var/folders/gz/h7sj0000gn/T", "deny"),
+    ("rm -rf /var/folders/gz/h7sj0000gn/T/", "deny"), ('rm -rf "$TMPDIR/.."', "deny"),
+    ("rm -rf /var/folders/gz/h7sj0000gn/C/com.apple.x", "deny"),   # its caches are not temp
+    ("rm -rf /var/folders/gz/h7sj0000gn", "deny"), ("rm -rf /var/folders", "deny"),
+    # each `*` is one folder name
+    ("rm -rf /var/folders/a/b/c/T/x", "deny"), ("rm -rf /var/folders/a/T/x", "deny"),
+    ("rm -rf /var/folders/../../T/x", "deny"),
+    # out of it again, or everything in it
+    ("rm -rf /var/folders/gz/h7sj0000gn/T/../../x", "deny"), ('cd "$TMPDIR" && rm -rf ../x', "deny"),
+    ('rm -rf "$TMPDIR"/*', "deny"), ("rm -rf /var/folders/*/*/T/*", "deny"),
+    ('ln -s ~ "$TMPDIR/l" && rm -rf "$TMPDIR/l/"', "ask"),
+]
+
+
+@pytest.mark.parametrize("command", MAC_SCRATCH)
+def test_macos_temp_folder_is_a_temp_root(command):
+    v = evaluate(command, cwd="/Users/me/proj", home="/Users/me", rules=RULES, known_env={"TMPDIR": MAC_TMP})
+    assert v.decision is None, [(f.rule, f.reason) for f in v.findings]
+
+
+@pytest.mark.parametrize("command,decision", MAC_NOT_SCRATCH)
+def test_macos_temp_folder_itself_and_its_neighbours_are_not(command, decision):
+    v = evaluate(command, cwd="/Users/me/proj", home="/Users/me", rules=RULES, known_env={"TMPDIR": MAC_TMP})
+    assert v.decision == decision, [(f.rule, f.reason) for f in v.findings]
+
+
+def test_macos_temp_folder_by_name_only_when_the_hook_does_not_pass_tmpdir():
+    named = evaluate("rm -rf /var/folders/gz/h7sj0000gn/T/tmp.x", cwd="/Users/me/proj", home="/Users/me",
+                     rules=RULES, known_env={})
+    unknown = evaluate('rm -rf "$TMPDIR/x"', cwd="/Users/me/proj", home="/Users/me", rules=RULES, known_env={})
+    assert named.decision is None
+    assert (unknown.decision, [f.rule for f in unknown.findings]) == ("deny", ["rm.runtime"])
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's own temp folder, on a Mac's disk")
+def test_macos_temp_folder_on_its_disk():
+    """On a Mac, /var is a link to /private/var: a path in the temp folder is inside a temp root both
+    as written and where it is on disk. The folder itself, and a link in it out to the home folder,
+    are still not."""
+    shown = os.environ.get("TMPDIR") or tempfile.gettempdir() + "/"
+    assert re.fullmatch(r"/private/var/folders/[^/]+/[^/]+/T", os.path.realpath(shown)), shown
+    made = tempfile.mkdtemp()  # as the shell has it: /var/folders/…/T/tmpXXXX
+    home = os.path.expanduser("~")
+    link = os.path.join(made, "l")
+    os.symlink(home, link)
+    try:
+        cases = [(f'rm -rf "{made}/build"', None), ('rm -rf "$TMPDIR/build"', None),
+                 (f'rm -rf "{os.path.realpath(made)}/build"', None),
+                 ('rm -rf "$TMPDIR"', "deny"), (f'rm -rf "{link}/"', "deny")]
+        got = [(c, evaluate(c, cwd=os.path.join(home, "proj"), home=home, rules=RULES,
+                            known_env={"TMPDIR": shown}).decision) for c, _ in cases]
+        assert got == cases
+    finally:
+        os.unlink(link)
+        os.rmdir(made)
 
 # short flags run together still hand over code (#97660 ran `bash -lc`)
 DENY += ['bash -lc "rm -rf /"', "sh -ec 'rm -rf ~'", "zsh -fc 'rm -rf /'",
