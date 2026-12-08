@@ -231,7 +231,7 @@ RULE_IDS = frozenset({
     "device.app_data", "device.wipe", "device.flash", "wsl.unregister",
     "db.reset", "git.discard_changes", "git.stash_drop", "git.stash", "git.alias", "git.config_command", "rm.history", "iac.auto_approve",
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused",
-    "claude.plugin_off", "claude.settings", "code.encoded", "disk.erase",
+    "claude.plugin_off", "claude.settings", "code.encoded", "disk.erase", "backup.delete",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -2963,6 +2963,27 @@ class _Judge:
             elif where == "outside":
                 self.flag("ask", "rm.outside", f"`security delete-keychain` removes the keychain `{k}`", "outside")
 
+    def _backups(self, name: str, args: list[Value], depth: int) -> None:
+        """What deletes backups or snapshots, or turns backups off, asks: Time Machine (`tmutil`),
+        Windows' shadow copies and backups (`vssadmin`, `wbadmin`, `wmic shadowcopy`). So does
+        what deletes a volume with all it holds (ZFS, Btrfs, LVM), as `diskutil`'s erasing verbs."""
+        words = [a.lower() for a in args if a is not None and not a.startswith(("-", "/"))]
+        first, second = (words + ["", ""])[:2]
+        backup = {"tmutil": first in _TMUTIL_DELETE and f"tmutil {first}",
+                  "vssadmin": (first, second) in (("delete", "shadows"), ("resize", "shadowstorage"))
+                  and f"vssadmin {first} {second}",
+                  "wbadmin": first == "delete" and f"wbadmin delete {second}".rstrip(),
+                  "wmic": first == "shadowcopy" and "delete" in words and "wmic shadowcopy delete"}.get(name)
+        if backup:
+            self.flag("ask", "backup.delete", f"`{backup}` deletes backups or snapshots, or turns them off")
+        volume = {"zfs": first == "destroy" and "zfs destroy", "zpool": first == "destroy" and "zpool destroy",
+                  # btrfs takes a command cut short while it is unambiguous: `btrfs su de`
+                  "btrfs": len(first) >= 2 and "subvolume".startswith(first) and second != ""
+                  and "delete".startswith(second) and "btrfs subvolume delete",
+                  "lvremove": "lvremove", "vgremove": "vgremove"}.get(name)
+        if volume:
+            self.flag("ask", "disk.erase", f"`{volume}` deletes a volume with all it holds")
+
     def _firebase(self, name: str, args: list[Value], depth: int) -> None:
         op = next((a for a in args if a is not None and not a.startswith("-")), "")
         if re.fullmatch(r"(hosting:disable|firestore:delete|database:remove|functions:delete|"
@@ -3032,6 +3053,10 @@ _DISKUTIL_ERASE = frozenset({
     "apfs deletecontainer", "apfs deletevolume", "apfs erasevolume", "apfs deletevolumegroup",
     "cs delete", "cs deletevolume", "appleraid delete",
 })
+# `tmutil` verbs that delete Time Machine backups or local snapshots, or stop the backups.
+_TMUTIL_DELETE = frozenset({
+    "delete", "deletelocalsnapshots", "thinlocalsnapshots", "deleteinprogress", "disable", "removedestination",
+})
 
 
 def _multicall_rest(name: str, args: list[Value]) -> list[Value]:
@@ -3061,6 +3086,9 @@ _HANDLERS = {
     "robocopy": _Judge._mirror, "lftp": _Judge._mirror, "gh": _Judge._gh, "firebase": _Judge._firebase,
     "ssh": _Judge._ssh, "sshpass": _Judge._sshpass, "claude": _Judge._claude, "diskutil": _Judge._diskutil,
     "security": _Judge._security,
+    "tmutil": _Judge._backups, "vssadmin": _Judge._backups, "wbadmin": _Judge._backups, "wmic": _Judge._backups,
+    "zfs": _Judge._backups, "zpool": _Judge._backups, "btrfs": _Judge._backups,
+    "lvremove": _Judge._backups, "vgremove": _Judge._backups,
 }
 
 
