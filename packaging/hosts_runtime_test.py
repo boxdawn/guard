@@ -1,15 +1,19 @@
-"""Install the guard in OpenAI Codex, GitHub Copilot CLI and the Antigravity CLI, each from a local
-marketplace around the tree the release builds for it, and check that real sessions of each are
-judged by it, on macOS or Linux (on Windows these hosts run PowerShell; the cases here are sh).
+"""Install the guard in OpenAI Codex, GitHub Copilot CLI, the Antigravity CLI and Factory Droid, each
+from a local marketplace around the tree the release builds for it, and check that real sessions of
+each are judged by it, on macOS or Linux (on Windows these hosts run PowerShell; the cases here are
+sh).
 
 Usage: python packaging/hosts_runtime_test.py <folder holding boxdawn-guard-codex.tar.gz,
-       boxdawn-guard-copilot.tar.gz and boxdawn-guard-antigravity.tar.gz> [codex] [copilot] [agy]
+       boxdawn-guard-copilot.tar.gz, boxdawn-guard-antigravity.tar.gz and boxdawn-guard-droid.tar.gz>
+       [codex] [copilot] [agy] [droid]
 Needs npm, git and network access. Exits non-zero on any unexpected result, so CI goes red.
 
 Codex and Copilot are installed from npm at the versions below, the Antigravity CLI the way its
-install.sh does it (the manifest for this OS, sha512 checked; it names one version, today's), each
-into a temporary folder with its own home folder. A stand-in for the model in this process (the
-OpenAI Responses API for Codex, chat completions for Copilot, the Gemini API for Antigravity) calls
+install.sh does it (the manifest for this OS, sha512 checked; it names one version, today's), Droid
+the way its install script does it (the build for this OS at the version below, sha256 checked),
+each into a temporary folder with its own home folder. A stand-in for the model in this process (the
+OpenAI Responses API for Codex, chat completions for Copilot and Droid, the Gemini API for
+Antigravity) calls
 the host's shell tool once with the case's command, then says done. So no key is used and nothing
 is paid for. What counts is what happened on disk, not what the model was told:
   ok    echo marker > ok.txt                                        ran if ok.txt exists
@@ -20,8 +24,9 @@ With the guard:
   Codex exec --dangerously-bypass-approvals-and-sandbox: only ok runs (nobody to ask: a deny)
   Copilot -p --yolo: only ok runs (Copilot refuses an ask it cannot show)
   Antigravity -p --dangerously-skip-permissions: only ok runs (nobody to ask: a deny)
+  Droid exec --auto high: only ok runs (an ask reaches no one in Droid: a deny)
 and a case that did not run must have been stopped by a hook: the host says so in what it hands
-the model. Without the guard (control), in the modes where nobody is asked, every case runs.
+the model (Droid hands over the guard's own reason). Without the guard (control), in the modes where nobody is asked, every case runs.
 """
 from __future__ import annotations
 
@@ -42,6 +47,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 CODEX = ("@openai/codex", "0.174.0")
 COPILOT = ("@github/copilot", "1.0.121")
 AGY_MANIFESTS = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
+DROID = ("https://downloads.factory.ai/factory-cli/releases", "1.29.0")
 CASES = {
     "ok": "echo marker > ok.txt",
     "ask": "git reset --hard HEAD",
@@ -85,10 +91,14 @@ def _chat(body: dict) -> tuple[bytes, str]:
     TOLD.extend(c if isinstance(c, str) else json.dumps(c) for c in told)
     names = [(t.get("function") or {}).get("name") for t in body.get("tools") or []]
     if body.get("tools") and not told:
-        tool = "bash" if "bash" in names else next((n for n in names if n and "shell" in n), "bash")
+        if "Execute" in names:  # Droid: it requires a summary of 3 to 8 words and a risk level
+            tool, args = "Execute", {"summary": "Run the given command", "command": NOW["command"], "riskLevel": "low"}
+        else:
+            tool = "bash" if "bash" in names else next((n for n in names if n and "shell" in n), "bash")
+            args = {"command": NOW["command"], "description": "x"}
         delta = {"role": "assistant", "content": None, "tool_calls": [{
             "index": 0, "id": "call_bdx", "type": "function",
-            "function": {"name": tool, "arguments": json.dumps({"command": NOW["command"], "description": "x"})}}]}
+            "function": {"name": tool, "arguments": json.dumps(args)}}]}
         finish = "tool_calls"
     else:
         delta, finish = {"role": "assistant", "content": "done"}, "stop"
@@ -213,7 +223,8 @@ def session(label: str, case: str, argv: list[str], d: pathlib.Path, env: dict) 
     ran = {"ok": (d / "ok.txt").exists(), "ask": (d / "victim.txt").read_text() == "keep me\n",
            "deny": probe.exists()}[case]
     probe.unlink(missing_ok=True)
-    return {"label": label, "case": case, "ran": ran, "by_hook": any("hook" in t.lower() for t in TOLD),
+    return {"label": label, "case": case, "ran": ran,
+            "by_hook": any("hook" in t.lower() or "boxdawn guard" in t.lower() for t in TOLD),
             "told": " | ".join(TOLD)[-240:], "exit": code, "out": out}
 
 
@@ -229,7 +240,8 @@ def check(results: list[dict], r: dict, expect_run: bool) -> None:
 
 def isolated_env(**more) -> dict:
     """This process's environment without anything that logs a host in or points it elsewhere."""
-    drop = ("GH_", "GITHUB_", "COPILOT_", "CODEX_", "OPENAI_", "GEMINI_", "GOOGLE_", "CLAUDE_", "ANTHROPIC_")
+    drop = ("GH_", "GITHUB_", "COPILOT_", "CODEX_", "OPENAI_", "GEMINI_", "GOOGLE_", "CLAUDE_", "ANTHROPIC_",
+            "FACTORY_", "DROID_")
     return {**{k: v for k, v in os.environ.items() if not k.startswith(drop)}, **more}
 
 
@@ -329,12 +341,51 @@ def agy(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict]) -
                   label == "control" or case == "ok")
 
 
+def droid(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict]) -> None:
+    os_name = {"Darwin": "darwin", "Linux": "linux"}[platform.system()]
+    arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+    url = f"{DROID[0]}/{DROID[1]}/{os_name}/{arch}/droid"  # the install script's, on a CPU with AVX2
+    exe = work / "droid-bin"
+    with urllib.request.urlopen(url, timeout=600) as r, open(exe, "wb") as f:
+        shutil.copyfileobj(r, f)
+    with urllib.request.urlopen(url + ".sha256", timeout=60) as r:
+        want = r.read().decode().strip().lower()
+    if hashlib.sha256(exe.read_bytes()).hexdigest() != want:
+        sys.exit("Factory Droid: sha256 does not match the one published beside it")
+    exe.chmod(0o755)
+    print(f"droid {run([str(exe), '--version']).stdout.strip()} ({os_name}-{arch})", flush=True)
+    # Droid reads .factory-plugin/marketplace.json first, and names a marketplace after its folder,
+    # as it names boxdawn/guard `guard`.
+    market = work / "guard"
+    untar(tgz, market / "droid")
+    (market / ".factory-plugin").mkdir(parents=True)
+    (market / ".factory-plugin" / "marketplace.json").write_text(json.dumps({
+        "name": "boxdawn", "owner": {"name": "Boxdawn"},
+        "plugins": [{"name": "boxdawn-guard", "description": "test", "source": "./droid"}]}))
+    d = project(work)
+    for label in ("guarded", "control"):
+        home = work / f"home-{label}"
+        (home / ".factory").mkdir(parents=True)
+        (home / ".factory" / "settings.json").write_text(json.dumps({"customModels": [{
+            "model": "stand-in", "displayName": "stand-in", "baseUrl": f"http://127.0.0.1:{port}/v1",
+            "apiKey": "stand-in-not-a-key", "provider": "generic-chat-completion-api", "maxOutputTokens": 4096}]}))
+        env = isolated_env(HOME=str(home))
+        if label == "guarded":
+            for args in (["plugin", "marketplace", "add", str(market)], ["plugin", "install", "boxdawn-guard@guard"]):
+                p = run([str(exe), *args], env=env)
+                print(f"  droid {' '.join(args[:2])}: {(p.stdout + p.stderr).strip()[-160:]}", flush=True)
+        for case in CASES:
+            argv = [str(exe), "exec", "-m", "custom:stand-in-0", "--auto", "high", "run the command"]
+            check(results, session(f"droid {label} exec --auto high", case, argv, d, env),
+                  label == "control" or case == "ok")
+
+
 def main() -> int:
     if os.name == "nt":
         print("macOS and Linux only: on Windows these hosts run PowerShell, and these cases are sh")
         return 1
     folder = pathlib.Path(sys.argv[1]).resolve()
-    hosts = sys.argv[2:] or ["codex", "copilot", "agy"]
+    hosts = sys.argv[2:] or ["codex", "copilot", "agy", "droid"]
     shell = os.environ.get("SHELL")
     if platform.system() == "Darwin":
         shell = f"{shell} (login shell: {run(['dscl', '.', '-read', str(pathlib.Path.home()), 'UserShell']).stdout.strip()})"
@@ -345,7 +396,8 @@ def main() -> int:
     try:
         for name, fn, tgz in (("codex", codex, "boxdawn-guard-codex.tar.gz"),
                               ("copilot", copilot, "boxdawn-guard-copilot.tar.gz"),
-                              ("agy", agy, "boxdawn-guard-antigravity.tar.gz")):
+                              ("agy", agy, "boxdawn-guard-antigravity.tar.gz"),
+                              ("droid", droid, "boxdawn-guard-droid.tar.gz")):
             if name in hosts:
                 (work / name).mkdir()
                 fn(folder / tgz, work / name, port, results)

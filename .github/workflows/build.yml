@@ -162,6 +162,21 @@ jobs:
           chmod +x agy/dist/*/bdxguard agy/dist/*/bdxguard.exe agy/scripts/agy-hook
           tar -czf boxdawn-guard-antigravity.tar.gz -C agy .
           ls -la boxdawn-guard-antigravity.tar.gz
+      # The Factory Droid plugin: plugin-droid's manifest, hooks and SessionStart
+      # launchers (sh, and cmd for Windows) with the same builds and place scripts
+      # (no skills: they call Claude Code's data folder). Droid installs from git,
+      # not a zip, so the release pushes this tree to boxdawn/guard-copilot as
+      # well, under droid/.
+      - name: assemble the Droid plugin
+        run: |
+          set -eu
+          rm -rf droid && mkdir droid
+          cp -R plugin-droid/. droid/
+          cp plugin/scripts/place.sh plugin/scripts/place.ps1 droid/scripts/
+          cp -R plugin/dist droid/dist
+          chmod +x droid/dist/*/bdxguard droid/dist/*/bdxguard.exe droid/scripts/place.sh droid/scripts/droid-place
+          tar -czf boxdawn-guard-droid.tar.gz -C droid .
+          ls -la boxdawn-guard-droid.tar.gz
       # The OpenCode plugin: npm packages, @boxdawn/oc and one per build holding
       # it, which npm installs only on a matching OS and CPU (plugin-opencode/pack.py).
       # OpenCode installs them from npm: the release publishes them.
@@ -195,6 +210,11 @@ jobs:
         with:
           name: boxdawn-guard-antigravity
           path: boxdawn-guard-antigravity.tar.gz
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boxdawn-guard-droid
+          path: boxdawn-guard-droid.tar.gz
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
@@ -301,6 +321,10 @@ jobs:
         with:
           name: boxdawn-guard-antigravity
           path: hosts
+      - uses: actions/download-artifact@v4
+        with:
+          name: boxdawn-guard-droid
+          path: hosts
       - name: real host sessions against the installed plugins
         shell: bash
         run: python packaging/hosts_runtime_test.py hosts
@@ -331,6 +355,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: boxdawn-guard-antigravity
+      - uses: actions/download-artifact@v4
+        with:
+          name: boxdawn-guard-droid
       - name: tag matches the plugin version
         run: |
           v=$(python3 -c "import json; print(json.load(open('plugin/.claude-plugin/plugin.json'))['version'])")
@@ -368,19 +395,24 @@ jobs:
           if [ "$vc" != "$v" ]; then
             echo "::error::the Codex plugin version $vc differs from the Copilot plugin version $v"; exit 1
           fi
+          vd=$(python3 -c "import json; print(json.load(open('plugin-droid/.factory-plugin/plugin.json'))['version'])")
+          if [ "$vd" != "$v" ]; then
+            echo "::error::the Droid plugin version $vd differs from the Copilot plugin version $v"; exit 1
+          fi
           mkdir -p ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/copilot_dist
           chmod 600 ~/.ssh/copilot_dist
           export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/copilot_dist -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
           git clone -q git@github.com:boxdawn/guard-copilot.git dist-repo
           find dist-repo -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          mkdir dist-repo/plugin dist-repo/codex dist-repo/antigravity
+          mkdir dist-repo/plugin dist-repo/codex dist-repo/antigravity dist-repo/droid
           tar -xzf boxdawn-guard-copilot.tar.gz -C dist-repo/plugin
           tar -xzf boxdawn-guard-codex.tar.gz -C dist-repo/codex
           tar -xzf boxdawn-guard-antigravity.tar.gz -C dist-repo/antigravity
+          tar -xzf boxdawn-guard-droid.tar.gz -C dist-repo/droid
           cp LICENSE.md dist-repo/
-          printf '%s\n' "# Boxdawn guard for GitHub Copilot CLI, OpenAI Codex CLI and Antigravity CLI" "" \
-            "Built files only: plugin/ for Copilot CLI, codex/ for Codex CLI, antigravity/ for Antigravity CLI. Source, install steps and limits: https://github.com/boxdawn/guard" \
+          printf '%s\n' "# Boxdawn guard for GitHub Copilot CLI, OpenAI Codex CLI, Antigravity CLI and Factory Droid" "" \
+            "Built files only: plugin/ for Copilot CLI, codex/ for Codex CLI, antigravity/ for Antigravity CLI, droid/ for Factory Droid. Source, install steps and limits: https://github.com/boxdawn/guard" \
             "" "This build: $GITHUB_REF_NAME, from boxdawn/guard $GITHUB_SHA." > dist-repo/README.md
           git -C dist-repo add -A
           git -C dist-repo -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
@@ -438,10 +470,22 @@ jobs:
                                  "path": "codex", "ref": tag},
                   }]}, f, indent=2)
                   f.write("\n")
+              # Factory Droid reads .factory-plugin/marketplace.json before .claude-plugin's,
+              # and installs from git (not an archive): the droid/ tree pushed above.
+              os.makedirs(".factory-plugin", exist_ok=True)
+              with open(".factory-plugin/marketplace.json", "w") as f:
+                  json.dump({"name": m["name"], "owner": m["owner"], "plugins": [{
+                      "name": "boxdawn-guard", "version": v,
+                      "description": "Judges each shell command and file tool call before Factory Droid runs it: deny, or no decision.",
+                      "source": {"source": "git-subdir", "url": "https://github.com/boxdawn/guard-copilot.git",
+                                 "path": "droid", "ref": tag},
+                  }]}, f, indent=2)
+                  f.write("\n")
           PY
           git add -A .claude-plugin
           if [ -d .github/plugin ]; then git add -A .github/plugin; fi
           if [ -d .agents/plugins ]; then git add -A .agents/plugins; fi
+          if [ -d .factory-plugin ]; then git add -A .factory-plugin; fi
           git diff --cached
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -qm "release: point the marketplace at $GITHUB_REF_NAME"

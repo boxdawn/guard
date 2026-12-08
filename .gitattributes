@@ -4,3 +4,6 @@ plugin/scripts/cursor.ps1 text eol=lf
 # Antigravity CLI: read by sh on every system (LF), and by cmd on Windows (CRLF).
 plugin/scripts/agy-hook text eol=lf
 plugin/scripts/agy-hook.cmd text eol=crlf
+# Factory Droid: the SessionStart launcher, read by sh (LF), and by cmd on Windows (CRLF).
+plugin-droid/scripts/droid-place text eol=lf
+plugin-droid/scripts/droid-place.cmd text eol=crlf

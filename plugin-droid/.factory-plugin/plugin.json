@@ -1,0 +1,8 @@
+{
+  "name": "boxdawn-guard",
+  "displayName": "Boxdawn guard",
+  "version": "0.4.36",
+  "description": "Judges each shell command and file tool call before Factory Droid runs it: deny, or no decision.",
+  "author": { "name": "Boxdawn" },
+  "license": "FSL-1.1-ALv2"
+}
