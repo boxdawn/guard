@@ -277,9 +277,24 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
 
 def _stronger_of(first: Verdict, folded: Verdict) -> Verdict:
     """The first reading, or the second where it decides more (and did not crash), with the
-    first reading's reasons kept: no deny or ask of the first can drop."""
-    if _strength(folded) <= _strength(first) or any(f.rule == "guard.crashed" for f in folded.findings):
+    first reading's reasons kept: no deny or ask of the first can drop. Where both decide as
+    much, the first, with the findings of a rule only the second has: a host that answers by
+    the rule (`codex_hook`, `opencode_hook` and `counted_asks`: a secret file) must see it."""
+    if any(f.rule == "guard.crashed" for f in folded.findings) or _strength(folded) < _strength(first):
         return first
+    if _strength(folded) == _strength(first):
+        known = {f.rule for f in first.findings}
+        added = [i for i, f in enumerate(folded.findings) if f.rule not in known]
+        if not added:
+            return first
+        n = len(first.findings)
+        first_places = first.places or (None,) * len(first.reasons)
+        folded_places = folded.places or (None,) * len(folded.reasons)
+        return Verdict(first.decision,
+                       first.reasons[:n] + tuple(folded.reasons[i] for i in added) + first.reasons[n:],
+                       first.findings + tuple(folded.findings[i] for i in added), first.escalated, first.grep_ends,
+                       first_places[:n] + tuple(folded_places[i] for i in added) + first_places[n:]
+                       if first.places or folded.places else ())
     # Each reason stays beside its finding and place: the folded reading's, then what the
     # first had that the folded one did not, then the folded "nobody is present", if any.
     def places(v: Verdict) -> tuple:
