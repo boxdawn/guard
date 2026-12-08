@@ -1434,7 +1434,8 @@ class _Judge:
     def _settings_change(self, named: str, glob: bool, where: str) -> None:
         """Every caller of `_where` writes, removes or moves what it names (a secret file's place aside):
         a Claude Code, Factory Droid or OpenCode settings or plugin file asks."""
-        looked: tuple = ({}, {})  # where paths and folders lead on disk, looked up once for both checks
+        # Paths read and where they lead, folders looked up, globs listed: once for both checks.
+        looked: tuple = ({}, {}, {})
         if not any(f.rule == "claude.settings" for f in self.findings) \
                 and (_claude_settings(named) or self._claude_change(named, glob, looked)):
             self.flag("ask", "claude.settings",
@@ -1485,19 +1486,21 @@ class _Judge:
 
     def _turns_off(self, named: str, glob: bool, looked: Optional[tuple], check, by_name) -> bool:
         home = self._native(self.home)
-        paths, folders = looked if looked is not None else ({}, {})
+        paths, folders, globbed = looked if looked is not None else ({}, {}, {})
 
         def changes(path: str, base: str, matched: bool = False) -> bool:
             path, base = self._native(self._joined(path, base)), self._native(base)
             return check(path, cwd=base, home=home, windows=self._windows,
                          real_folders=folders if matched else None, looked=paths)
 
-        return self._changes_from_workdirs(named, glob, changes, lambda n, p: by_name(n))
+        return self._changes_from_workdirs(named, glob, changes, lambda n, p: by_name(n), globbed)
 
-    def _changes_from_workdirs(self, named: str, glob: bool, changes, by_name) -> bool:
+    def _changes_from_workdirs(self, named: str, glob: bool, changes, by_name, globbed: Optional[dict] = None) -> bool:
         """`changes(path, folder, matched)` for `named` from each folder the command may be in; by its
         name only (`by_name(named, pattern)`) from a folder known only at run time. A glob counts for
-        what it matches now, and by name where it matches more than are read here or cannot be read."""
+        what it matches now, and by name where it matches more than are read here or cannot be read.
+        `globbed`: what a glob matched, kept there for the next check of it."""
+        globbed = {} if globbed is None else globbed
         relative = not (named.startswith(("/", "~")) or _posix(named) != named)
         for base in self.workdirs:
             if base is None and relative:
@@ -1509,8 +1512,10 @@ class _Judge:
             else:
                 try:
                     pattern = self._native(self._joined(named, glob_escape(base or self.cwd)))
-                    matches = list(islice(iglob(pattern), 1000))
-                    whole = len(matches) < 1000
+                    if pattern not in globbed:
+                        matches = list(islice(iglob(pattern), 1000))
+                        globbed[pattern] = (matches, len(matches) < 1000)
+                    matches, whole = globbed[pattern]
                 except (OSError, ValueError):  # a path Windows does not take (too long)
                     matches, whole = [], False
                 if any(changes(m, base or self.cwd, True) for m in matches) \

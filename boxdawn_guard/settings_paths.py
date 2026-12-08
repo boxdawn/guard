@@ -124,14 +124,16 @@ def changes_droid_off(path: str, *, cwd: str, home: str, windows: bool = os.name
 
 def _changes(path: str, cwd: str, home: str, windows: bool, real_folders: Optional[dict],
              looked: Optional[dict], word: str, counts) -> bool:
+    # `looked` keeps each text read, by what it was read from, for the other check of the same path.
+    looked = {} if looked is None else looked
     texts = []
     if word in (path + "\0" + cwd + ("\0" + home if path.lstrip().startswith("~") else "")).lower():
-        texts.append(_path_text(path, cwd, home, windows=windows))
-        if not windows:
-            texts.append(_posix_text(path, cwd, home))
+        if ("text", path, cwd) not in looked:
+            looked[("text", path, cwd)] = [_path_text(path, cwd, home, windows=windows)] + \
+                ([] if windows else [_posix_text(path, cwd, home)])
+        texts += looked[("text", path, cwd)]
     if windows == (os.name == "nt"):
         if real_folders is None:
-            looked = {} if looked is None else looked
             if (path, cwd) not in looked:
                 looked[(path, cwd)] = _real_text(path, cwd, home, windows)
             texts.append(looked[(path, cwd)])
@@ -141,7 +143,10 @@ def _changes(path: str, cwd: str, home: str, windows: bool, real_folders: Option
                 real_folders[folder] = _real_text(folder or ".", cwd, home, windows)
             joined = real_folders[folder] + "/" + last
             if real_folders[folder] and word in joined.lower():
-                texts.append(_path_text(joined, cwd, home, windows=True) if windows else _posix_text(joined, cwd, home))
+                if ("joined", joined, cwd) not in looked:
+                    looked[("joined", joined, cwd)] = _path_text(joined, cwd, home, windows=True) if windows \
+                        else _posix_text(joined, cwd, home)
+                texts.append(looked[("joined", joined, cwd)])
     return any(t and (counts(t) or counts(t + "/-")) for t in texts)
 
 
@@ -150,6 +155,8 @@ def _turns_guard_off(text: str, folders: dict) -> bool:
     `.claude/settings.json` or `settings.local.json`, anything in a `.claude/plugins` (or
     `cowork_plugins`) folder, and the same in `folders` (the session's named folders, read the
     same way as `text`)."""
+    if not folders and ".claude" not in text:
+        return False  # most paths: no part named `.claude`, so none of these
     parts = [p for p in text.split("/") if p]
     if len(parts) >= 2 and parts[-2] == ".claude" and parts[-1] in _CLAUDE_SETTINGS:
         return True
@@ -181,6 +188,8 @@ def _droid_config(text: str) -> bool:
     `settings.local.json` or `hooks.json` in a `.factory` folder, its `hooks/hooks.json`, anything in a
     `.factory/plugins` folder, and the `.factory` and `.factory/hooks` folders themselves (for what can
     be put in them)."""
+    if ".factory" not in text:
+        return False  # most paths: no part named `.factory`, so none of these
     parts = [p for p in text.split("/") if p]
     if parts[-1:] == [".factory"] or parts[-2:] == [".factory", "hooks"] \
             or parts[-3:] == [".factory", "hooks", "hooks.json"]:
