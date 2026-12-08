@@ -786,6 +786,7 @@ class _PowerShell:
             j.fetch_step(_native_path(raw), self._native_args(c), notes=not cmdlet)  # also curl.exe and wget.exe
             if value is not False and value is not None and value.lower() not in _HARMLESS:
                 j._note_fetched(_native_path(value))
+                self._where(value)  # the file it saves in is written over: a settings file asks
         except Exception:  # noqa: BLE001 - it only adds an ask; the judgement does not wait on it
             pass
 

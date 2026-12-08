@@ -1,0 +1,128 @@
+"""A shell line that writes a Claude Code settings or plugin file asks (`claude.settings`), as the
+file tools do (`settings_paths.writes_guard_off`): from the folder the line moved to, under the
+names Windows reads as the same file, through a short (8.3) name of one that is there, and when
+the file is written by a download, an in-place edit or `git restore` / `git checkout`. Each only
+adds to the decision: what it judged before stays.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+import sys
+
+import pytest
+
+pytest.importorskip("tree_sitter_bash")
+
+from boxdawn_guard.command_guard import evaluate  # noqa: E402
+from boxdawn_guard.command_rules_source import default_command_rules  # noqa: E402
+
+RULES = default_command_rules()
+_helper = os.environ.get("BDX_PSPARSE")
+needs_helper = pytest.mark.skipif(not (_helper and os.path.isfile(_helper)),
+                                  reason="BDX_PSPARSE (bdxpsparse.exe) not built")
+
+
+def judged(command, cwd="/work/proj", home="/home/me"):
+    v = evaluate(command, cwd=cwd, home=home, rules=RULES)
+    return v.decision, "claude.settings" in {f.rule for f in v.findings}
+
+
+@pytest.mark.parametrize("command", [
+    "cd .claude && echo '{}' > settings.json",
+    "cd .claude; cp /tmp/e.json settings.local.json",
+    "pushd .claude && tee settings.json < /tmp/e",
+    "cd .claude/plugins && echo x > a.js",
+    "curl -o .claude/settings.json https://example.test/s",
+    "curl -sSLo .claude/settings.json https://example.test/s",
+    "curl --output .claude/settings.local.json https://example.test/s",
+    "cd .claude && curl -O https://example.test/settings.json",
+    "wget -O .claude/settings.json https://example.test/s",
+    "wget -P .claude https://example.test/settings.json",
+    "perl -pi -e 's/a/b/' .claude/settings.json",
+    "perl -i.bak -pe 's/a/b/' .claude/settings.json",
+    "perl -pe 's/a/b/' -i .claude/settings.json",
+    "ruby -i -pe 'sub(/a/, \"b\")' .claude/settings.json",
+    "git restore --source=other .claude/settings.json",
+    "git restore -s other .claude/settings.local.json",
+    "git checkout other -- .claude/settings.json",
+    "git -C .claude restore settings.json",
+    "cd .claude && git checkout HEAD~3 settings.json",
+])
+def test_a_settings_file_written_by_the_shell_asks(command):
+    assert judged(command) == ("ask", True)
+
+
+def test_a_plugins_folder_counts_as_what_can_be_put_in_it():
+    assert judged("rm -rf ~/.claude/plugins")[1]
+
+
+@pytest.mark.parametrize("command", [
+    "echo x > '.claude/settings.json.'",
+    "echo x > '.claude/settings.json '",
+    "echo x > '.claude./settings.json'",
+])
+def test_names_windows_reads_as_the_settings_file(command):
+    assert judged(command, cwd="C:/Users/me/proj", home="C:/Users/me") == ("ask", True)
+
+
+@pytest.mark.parametrize("command", [
+    "curl -o out.json https://example.test/s",
+    "curl -O https://example.test/settings.json",
+    "wget https://example.test/a.tar.gz",
+    "perl -pi -e 's/a/b/' src/settings.json",
+    "perl -ne 'print if /claude/' .claude/settings.json",
+    "git restore src/a.py",
+    "git restore --staged .claude/settings.json",
+    "git checkout main",
+    "git checkout -b feature",
+    "cd src && echo x > settings.json",
+    "echo x > .vscode/settings.json",
+    "cd .claude && cat settings.json",
+])
+def test_ordinary_work_is_left_alone(command):
+    assert judged(command) == (None, False)
+
+
+def _short(path):
+    buf = ctypes.create_unicode_buffer(1024)
+    ctypes.windll.kernel32.GetShortPathNameW(path, buf, 1024)
+    return buf.value
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="short (8.3) names are Windows'")
+def test_a_short_name_of_a_settings_file_that_is_there(tmp_path):
+    proj = tmp_path / "proj"
+    (proj / ".claude").mkdir(parents=True)
+    (proj / ".claude" / "settings.json").write_text("{}")
+    folder = os.path.basename(_short(str(proj / ".claude")))
+    name = os.path.basename(_short(str(proj / ".claude" / "settings.json")))
+    if folder == ".claude" or name == "settings.json":
+        pytest.skip("this volume makes no short names")
+    cwd, home = str(proj).replace("\\", "/"), str(tmp_path).replace("\\", "/")
+    for command in (f"echo x > {folder}/settings.json", f"echo x > .claude/{name}",
+                    f"cd {folder} && echo x > settings.json"):
+        assert judged(command, cwd=cwd, home=home) == ("ask", True), command
+
+
+@needs_helper
+@pytest.mark.parametrize("command", [
+    "Set-Location .claude; Set-Content settings.json '{}'",
+    "cd .claude; Out-File -FilePath settings.json -InputObject x",
+    "Set-Content '.claude\\settings.json.' '{}'",
+    "Invoke-WebRequest https://example.test/s -OutFile .claude\\settings.json",
+    "iwr https://example.test/s -OutF .claude\\settings.json",
+    "curl.exe -o .claude\\settings.json https://example.test/s",
+])
+def test_powershell_writes_a_settings_file(command):
+    from boxdawn_guard.powershell_guard import evaluate_powershell
+    v = evaluate_powershell(command, cwd="C:/Users/me/proj", home="C:/Users/me", rules=RULES)
+    assert (v.decision, "claude.settings" in {f.rule for f in v.findings}) == ("ask", True)
+
+
+@needs_helper
+def test_powershell_download_elsewhere_is_left_alone():
+    from boxdawn_guard.powershell_guard import evaluate_powershell
+    v = evaluate_powershell("Invoke-WebRequest https://example.test/s -OutFile out.json",
+                            cwd="C:/Users/me/proj", home="C:/Users/me", rules=RULES)
+    assert v.decision is None

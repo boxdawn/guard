@@ -70,14 +70,17 @@ def _posix_text(path: str, cwd: str, home: str) -> str:
 
 
 def writes_guard_off(path: str, *, cwd: str, home: str, claude_dirs: Optional[dict] = None,
-                     windows: bool = os.name == "nt") -> bool:
+                     windows: bool = os.name == "nt", on_disk: bool = False) -> bool:
     """Whether a writing tool given `path` changes a file that can turn this guard off, by the
     path as text only (`_turns_guard_off`): nothing is read or looked up. On Windows the path
     is read as Windows reads it (`_path_text`); elsewhere both that way and as the system reads
-    it (`_posix_text`), and either one counts."""
+    it (`_posix_text`), and either one counts. `on_disk`: also by where it leads on this disk, as
+    `writes_opencode_off` reads it (a link or a short (8.3) name of a file that is there)."""
     readers = [lambda p: _path_text(p, cwd, home, windows=windows)]
     if not windows:
         readers.append(lambda p: _posix_text(p, cwd, home))
+    if on_disk and windows == (os.name == "nt"):
+        readers.append(lambda p: _real_text(p, cwd, home, windows))
     for read in readers:
         folders = {name: read(folder) for name, folder in (claude_dirs or {}).items()}
         if _turns_guard_off(read(path), folders):

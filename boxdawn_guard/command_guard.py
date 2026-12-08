@@ -1419,7 +1419,8 @@ class _Judge:
             if order[where] > order[worst]:
                 worst = where
         # Every caller here writes, removes or moves what it names (a secret file's place aside).
-        if _claude_settings(named) and not any(f.rule == "claude.settings" for f in self.findings):
+        if not any(f.rule == "claude.settings" for f in self.findings) \
+                and (_claude_settings(named) or self._claude_change(named, bool(glob))):
             self.flag("ask", "claude.settings",
                       f"`{named}` is a Claude Code settings file: a change there can turn hooks, plugins and this guard off",
                       worst)
@@ -1446,10 +1447,30 @@ class _Judge:
                        for p in (path, path.rstrip("/\\") + "/-")) \
                 or _opencode_settings(_path_text(path, base, home, windows=self._windows))
 
+        return self._changes_from_workdirs(named, glob, changes, lambda n, p: _opencode_settings(n, pattern=p))
+
+    def _claude_change(self, named: str, glob: bool) -> bool:
+        """Whether writing, moving or removing `named` changes a Claude Code settings or plugin file
+        (`settings_paths.writes_guard_off`, as the file tools are judged, and where the path leads on
+        this disk), or a folder for what can be put in it, from each folder the command may be in:
+        a `.claude` path written whole is `_claude_settings`, by its name."""
+        home = self._native(self.home)
+
+        def changes(path: str, base: str) -> bool:
+            path, base = self._native(self._joined(path, base)), self._native(base)
+            return any(writes_guard_off(p, cwd=base, home=home, windows=self._windows, on_disk=True)
+                       for p in (path, path.rstrip("/\\") + "/-"))
+
+        return self._changes_from_workdirs(named, glob, changes, lambda n, p: _claude_settings(n))
+
+    def _changes_from_workdirs(self, named: str, glob: bool, changes, by_name) -> bool:
+        """`changes(path, folder)` for `named` from each folder the command may be in; by its name only
+        (`by_name(named, pattern)`) from a folder known only at run time. A glob counts for what it
+        matches now, and by name where it matches more than are read here."""
         relative = not (named.startswith(("/", "~")) or _posix(named) != named)
         for base in self.workdirs:
             if base is None and relative:
-                if _opencode_settings(named, pattern=glob):
+                if by_name(named, glob):
                     return True
             elif not glob:
                 if changes(named, base or self.cwd):
@@ -1457,7 +1478,7 @@ class _Judge:
             else:
                 matches = list(islice(iglob(self._native(self._joined(named, glob_escape(base or self.cwd)))), 1000))
                 if any(changes(m, base or self.cwd) for m in matches) \
-                        or (len(matches) == 1000 and _opencode_settings(named, pattern=True)):
+                        or (len(matches) == 1000 and by_name(named, True)):
                     return True
         return False
 
@@ -1806,6 +1827,8 @@ class _Judge:
                 ps = _powershell_code(name, args)
                 if ps is not None and ps[2]:
                     self.flag("ask", "code.encoded", f"`{name}` runs code written in Base64")
+            if name in ("perl", "ruby"):
+                self._in_place(name, args)
             found = _code_on_line(name, args, r)
             if found is not None:
                 code = found[1]
@@ -2467,6 +2490,55 @@ class _Judge:
         for dest in _operands(args):
             self._output(dest)
 
+    def _git_writes(self, rest: list[Value], moved: list[Value], work_tree: bool) -> None:
+        """`git restore x`, `git checkout … -- x` write each path they are given over (one file too,
+        which is otherwise how an agent undoes its own edit): only what `_where` says of a file it
+        writes is added. A path is from the folder git runs in (`-C`), from one known only at run
+        time when git has a work tree of its own; `restore --staged` alone writes only the index."""
+        if ({"--staged", "-S"} & set(rest)) and not ({"--worktree", "-W"} & set(rest)):
+            return
+        outer = self.workdirs
+        self.workdirs = [None] if work_tree else list(self.workdirs)
+        for d in moved:
+            self.workdirs = [None if d is None or w is None else self._absolute(d, w) for w in self.workdirs]
+        try:
+            for path in _operands(rest, takes_value={"-s", "--source", "-b", "-B", "--orphan"}):
+                self._where(path)
+        finally:
+            self.workdirs = outer
+
+    def _saves(self, name: str, args: list[Value], depth: int) -> None:
+        """`curl -o x`, `wget -O x`: each file a download is saved in is written over. Only what
+        `_where` says of a file it writes (a settings file, a link this command makes) is added."""
+        for at, value in _fetch_outputs(name, args):
+            self._where(args[at] if at is not None else value)
+
+    def _in_place(self, name: str, args: list[Value]) -> None:
+        """`perl -i`, `ruby -i` (`-pi`, `-i.bak`): the files after the code are edited in place, each
+        written over. Only what `_where` says of a file it writes is added: every word that is no
+        option and no code is taken for such a file (a script's name too)."""
+        values = _CLUSTERED[name].replace("i", "")
+        in_place, code_at, i = False, set(), 0
+        while i < len(args):
+            a = args[i]
+            if a is None or a == "--" or not a.startswith("-") or a == "-":
+                break
+            for k, letter in enumerate(a[1:], 1):
+                if letter == "i":
+                    in_place = True
+                    break  # the rest is the backup's ending
+                if letter in values:
+                    break  # the rest is that letter's value
+                if letter in "eE":
+                    if k == len(a) - 1:
+                        code_at.add(i + 1)
+                    break  # the rest, or the next word, is code
+            i += 2 if i + 1 in code_at else 1  # options go on after `-e code` (`perl -pe … -i x`)
+        if in_place:
+            for at, a in enumerate(args):
+                if at not in code_at and not (a is not None and a.startswith("-") and a != "-"):
+                    self._where(a)
+
     def _tar(self, name: str, args: list[Value], depth: int) -> None:
         short = _tar_short(args)
         letters = {letter for letter, _ in short}
@@ -2529,6 +2601,7 @@ class _Judge:
         base: str | None = self.cwd if set(self.workdirs or [self.cwd]) == {self.cwd} and not (
             "GIT_WORK_TREE" in self.env or "GIT_WORK_TREE" in self.known_env) else None
         configs: list[Value] = []  # `-c key=value`
+        moved: list[Value] = []  # `-C dir`, in order
         while i < len(args):
             a = args[i]
             if a is not None and a.startswith("--work-tree="):
@@ -2543,6 +2616,7 @@ class _Judge:
                     base = None
                 if a == "-C":
                     d = args[i + 1] if i + 1 < len(args) else None
+                    moved.append(d)
                     base = None if d is None or base is None else self._absolute(d, base)
                 i += 2
                 continue
@@ -2556,6 +2630,10 @@ class _Judge:
         if sub is None:
             self.flag("ask", "git.runtime", "the git subcommand is known only at run time")
             return
+        if sub in ("restore", "checkout"):
+            work_tree = "GIT_WORK_TREE" in self.env or "GIT_WORK_TREE" in self.known_env or any(
+                a is not None and (a == "--work-tree" or a.startswith("--work-tree=")) for a in args[:i])
+            self._git_writes(rest, moved, work_tree)
         # Where the files git rewrites are: "cwd" (the project's root) only when git runs in the
         # folder the line starts in, with no `-C`, `cd`, work tree or git folder of its own.
         # With undo on, the hook may take a snapshot in place of asking (command_hook).
@@ -3175,7 +3253,7 @@ _HANDLERS = {
     "chmod": _Judge._chmod, "chown": _Judge._chmod, "chgrp": _Judge._chmod,
     "sed": _Judge._sed, "cp": _Judge._cp_mv, "mv": _Judge._cp_mv, "install": _Judge._cp_mv,
     "git": _Judge._git, "tee": _Judge._tee, "tar": _Judge._tar, "unzip": _Judge._unzip,
-    "rsync": _Judge._rsync,
+    "rsync": _Judge._rsync, "curl": _Judge._saves, "wget": _Judge._saves,
     "terraform": _Judge._infra, "tofu": _Judge._infra, "pulumi": _Judge._infra,
     "kubectl": _Judge._infra, "helm": _Judge._infra, "aws": _Judge._infra,
     "gcloud": _Judge._infra, "az": _Judge._infra, "docker": _Judge._infra,
