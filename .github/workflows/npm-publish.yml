@@ -1,0 +1,62 @@
+name: npm publish again
+
+# The OpenCode packages of a release whose npm job failed, published from the packages that
+# release's build made: running that job again would run the tagged commit's scripts, and the
+# fault with them. Run by hand (Actions, or `gh workflow run npm-publish.yml -f tag=v0.4.36
+# -f run_id=<the tag's build run>`) while the build's artifacts are kept. A version already on
+# npm is left as it is, so it is safe to run again. Under `next`, as the release job does;
+# npm-latest.yml moves `latest` when the release PR is merged (run it again after this, if that
+# was first). With trusted publishing (NPM_OIDC), npm must name this workflow as well.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release tag, e.g. v0.4.36"
+        required: true
+      run_id:
+        description: "The id of that tag's build run"
+        required: true
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read  # the build run and its artifacts
+      id-token: write  # npm's trusted publishing
+    steps:
+      - uses: actions/checkout@v4
+      - name: the run is that tag's build, and its release job passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -eu
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::tag must be vX.Y.Z (not a release candidate) and run_id a number"; exit 1
+          fi
+          seen=$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --json workflowName,headBranch,event,jobs \
+            --jq '[.workflowName, .headBranch, .event, ([.jobs[] | select(.name == "release") | .conclusion] | join(","))] | join(" ")')
+          if [ "$seen" != "build $TAG push success" ]; then
+            echo "::error::run $RUN_ID is not a build of $TAG whose release passed: $seen"; exit 1
+          fi
+      # Trusted publishing needs Node 22.14 or later and npm 11.5.1 or later.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm install -g npm@11
+      - uses: actions/download-artifact@v4
+        with:
+          name: boxdawn-guard-opencode
+          path: opencode
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: npm packages for OpenCode
+        env:
+          NPM_OIDC: ${{ vars.NPM_OIDC }}
+          NPM_FIRST_TOKEN: ${{ secrets.NPM_FIRST_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: bash packaging/npm_publish.sh opencode
