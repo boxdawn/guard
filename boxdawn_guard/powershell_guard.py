@@ -28,7 +28,8 @@ from typing import Callable, Optional
 
 from boxdawn_guard import secret_files
 from boxdawn_guard.command_guard import (
-    CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _Judge, _OutOfTime, _cmd_code, _code_or_file,
+    CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _REREADS_MOST, _Judge, _OutOfTime, _cmd_code,
+    _code_or_file,
     _powershell_option, _strength, _strength_most, _stronger_of,
 )
 
@@ -311,10 +312,40 @@ class _PowerShell:
     def __init__(self, judge: _Judge, parse: Parse, known_env: dict, home: str) -> None:
         self.j, self.parse, self.known_env, self.home = judge, parse, known_env, home
         self.env: dict[str, list] = {}
+        # The `known_env` names (lower case) unknown in this reading, and those the code around
+        # it set (a bash line, the line that runs this script): see `run`.
+        self.changed = frozenset(k.lower() for k in judge.known_changed)
+        self.line_changed = frozenset(k.lower() for k in judge._known_changed())
+        self.text = ""  # the code judged now, at this depth
         # `Set-Alias` on this line: (where, name or None when unknown, command or None)
         self.aliases: list[tuple[int, Optional[str], Value]] = []
 
     def run(self, text: str, depth: int) -> None:
+        """A `known_env` value the code around this code may have changed (`$env:TEMP = $HOME;
+        pwsh -c '… $env:TEMP …'`) is read both ways: as the caller gave it, as before, and
+        unknown. The second reading only adds."""
+        j = self.j
+        outer = (self.changed, self.text)
+        changed = self._changed()
+        try:
+            if changed <= self.changed:
+                self._read(text, depth)
+            elif j.rereads >= _REREADS_MOST:
+                j.flag("ask", "parse.too_deep", "too many values changed before the code that uses them")
+                self.changed = changed
+                self._read(text, depth)
+            else:
+                j.rereads += 1
+                start = len(j.reasons)
+                self._read(text, depth)
+                said = len(j.reasons)
+                self.changed = changed
+                self._read(text, depth)
+                j._drop_repeats(start, said)
+        finally:
+            self.changed, self.text = outer
+
+    def _read(self, text: str, depth: int) -> None:
         j = self.j
         if depth > _MAX_DEPTH:
             j.flag("ask", "parse.too_deep", "commands nested too deep to read")
@@ -322,9 +353,15 @@ class _PowerShell:
         tree = self.parse(text)
         if tree["errors"]:
             j.flag("ask", "parse.unreadable", "the PowerShell syntax could not be read")
-        outer = (self.env, j.workdirs, self.aliases)
+        outer = (self.env, j.workdirs, self.aliases, self.text, j.known_changed, j.line_changed, j.line_text)
+        self.text = text
         commands = tree["commands"]
         self.env = self._collect_env(tree)
+        # A program this code starts (`bash -c …`, a script) is read with what this reading
+        # leaves unknown, and with what this code may set read both ways (no bash line around).
+        j.known_changed = frozenset(k for k in j.known_env if k.lower() in self.changed)
+        j.line_changed = frozenset(k for k in j.known_env if k.lower() in self._changed())
+        j.line_text = ""
         self._resolve_aliases(commands)
         j.workdirs = self._collect_workdirs(commands, depth)
         try:
@@ -370,7 +407,25 @@ class _PowerShell:
             for w in tree["writes"]:
                 self._writes(self._value(w["to"], w["start"]), "output")
         finally:
-            self.env, j.workdirs, self.aliases = outer
+            self.env, j.workdirs, self.aliases, self.text, j.known_changed, j.line_changed, j.line_text = outer
+
+    def _changed(self) -> frozenset:
+        """The `known_env` names (lower case) the code judged now may set before a program it
+        starts reads them: assigned (`$env:TEMP = …`), named as an item (`Set-Item env:TEMP`,
+        `SetEnvironmentVariable('TEMP', …)`, `@{TEMP=…}`), or not followed (the values were
+        dropped); with those unknown in this reading already. Before any of its code is read,
+        those the code around it set: `line_changed`."""
+        changed = set(self.changed)
+        if not self.text:
+            changed |= self.line_changed
+        else:
+            for name in self.known_env:
+                entries = self.env.get("env:" + name)
+                n = re.escape(name)
+                if entries is None or any(e[0] != -1 for e in entries) or re.search(
+                        rf"(?<![\w$]){n}\s*\+?=|(?<!\$)\benv:\\?{n}\b|['\"]{n}['\"]", self.text, re.I):
+                    changed.add(name)
+        return frozenset(changed)
 
     # aliases ────────────────────────────────────────────────────────────
     def _resolve_aliases(self, commands: list) -> None:
@@ -485,7 +540,8 @@ class _PowerShell:
             return {}
         env: dict[str, list] = {"home": [(-1, self.home)]}
         for k, v in self.known_env.items():
-            env["env:" + k] = [(-1, v)]
+            if k not in self.changed:
+                env["env:" + k] = [(-1, v)]
         for a in sorted(assignments, key=lambda a: a["pos"]):
             name = _var_key(a["var"])
             if name in poisoned or not (a["top"] and a["op"] == "Equals"):

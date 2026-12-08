@@ -47,6 +47,7 @@ Value = Optional[str]  # None: only known at run time
 
 _LEVEL = {None: 0, "ask": 1, "deny": 2}
 _MAX_DEPTH = 4  # sh -c inside eval inside sh -c ...
+_REREADS_MOST = 16  # code read a second time with changed values unknown, for one line (see `run`)
 
 _PARSER = Parser(Language(tree_sitter_bash.language()))
 # The grammar takes a word that is just `==` for the start of a comparison: before a line
@@ -553,6 +554,12 @@ class _Judge:
     workdirs: list[Optional[str]] = field(default_factory=list)
     env: dict = field(default_factory=dict)
     known_env: dict = field(default_factory=dict)
+    # The `known_env` names unknown in this reading: a line around this code may have set them
+    # before it runs (`TEMP=~ bash -c 'rm -rf "$TEMP/x"'`). See `run`.
+    known_changed: frozenset = frozenset()
+    line_changed: frozenset = frozenset()  # those code that is no bash line set (see `_known_changed`)
+    line_text: str = ""  # the bash code being judged now, at this depth
+    rereads: int = 0
     made_links: list[str] = field(default_factory=list)  # by this same command: not on disk yet
     reals: dict = field(default_factory=dict)
     grep_ends: list[int] = field(default_factory=list)
@@ -619,6 +626,42 @@ class _Judge:
 
     # entry ──────────────────────────────────────────────────────────────
     def run(self, text: str, depth: int) -> None:
+        """A `known_env` value the code around this code may have changed (`TEMP=~ bash -c …`) is
+        read both ways: as the caller gave it, as before, and unknown. The second reading only adds."""
+        outer = (self.known_changed, self.line_text)
+        changed = self._known_changed()
+        try:
+            if changed <= self.known_changed:
+                self._read(text, depth)
+            elif self.rereads >= _REREADS_MOST:
+                self.flag("ask", "parse.too_deep", "too many values changed before the code that uses them")
+                self.known_changed = changed
+                self._read(text, depth)
+            else:
+                self.rereads += 1
+                start = len(self.reasons)
+                self._read(text, depth)
+                said = len(self.reasons)
+                self.known_changed = changed
+                self._read(text, depth)
+                self._drop_repeats(start, said)
+        finally:
+            self.known_changed, self.line_text = outer
+
+    def _drop_repeats(self, start: int, said: int) -> None:
+        """Drop from what was said after `said` what the reading from `start` said already."""
+        first = Counter(zip(self.reasons[start:said], self.findings[start:said], self.places[start:said]))
+        later = list(zip(self.reasons[said:], self.findings[said:], self.places[said:]))
+        del self.reasons[said:], self.findings[said:], self.places[said:]
+        for row in later:
+            if first[row]:
+                first[row] -= 1
+            else:
+                self.reasons.append(row[0])
+                self.findings.append(row[1])
+                self.places.append(row[2])
+
+    def _read(self, text: str, depth: int) -> None:
         if depth > _MAX_DEPTH:
             self.flag("ask", "parse.too_deep", "commands nested too deep to read")
             return
@@ -630,7 +673,8 @@ class _Judge:
             self.flag("ask", "parse.unreadable", "the shell syntax could not be read")
         if depth == 0:
             self.point_at_part = sum(n.type == "command" for n in _walk(root)) > 1
-        outer = (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text)
+        outer = (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text)
+        self.line_text = text
         self.pipe_text = {}
         self.env = self._collect_env(root)
         self._collect_workdirs(root, depth)
@@ -643,7 +687,23 @@ class _Judge:
         try:
             self._judge_tree(root, depth, 1)
         finally:
-            self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text = outer
+            self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text = outer
+
+    def _known_changed(self) -> frozenset:
+        """The `known_env` names the code judged now may set before a program it starts reads
+        them: set or exported here (`export TMPDIR=~ && sh -c …`, `TEMP=~ bash -c …`), given to
+        `env` (`env TEMP=~ sh -c …`), or not followed (`read`, `eval`, `unset` …: the values were
+        dropped); with those unknown in this reading already. Off a bash line (a PowerShell line,
+        the line that runs a script), those its code set: `line_changed`."""
+        changed = set(self.known_changed)
+        if not self.line_text:
+            return frozenset(changed | self.line_changed)
+        for name in self.known_env:
+            entries = self.env.get(name)
+            if entries is None or any(e[0] != -1 for e in entries) or re.search(
+                    r"(?<![\w$])" + re.escape(name) + r"\\?=", self.line_text):
+                changed.add(name)
+        return frozenset(changed)
 
     def _judge_tree(self, start: Node, depth: int, runs: int) -> None:
         """`runs`: how many times this part is judged already, inside loops over listed values."""
@@ -775,7 +835,8 @@ class _Judge:
 
         env: dict = {"HOME": [(-1, self.home, None)]}
         for name, value in self.known_env.items():
-            env[name] = [(-1, value, None)]
+            if name not in self.known_changed:
+                env[name] = [(-1, value, None)]
         for node in _walk(root):
             if node.type != "variable_assignment":
                 continue
@@ -2058,7 +2119,8 @@ class _Judge:
             if time.monotonic() > self.script_deadline:
                 return
             inner = _Judge(cwd=self._native(base), home=self.home, rules=self.rules,
-                           known_env=self.known_env, deadline=self.script_deadline)
+                           known_env=self.known_env, deadline=self.script_deadline,
+                           line_changed=self._known_changed())
             try:
                 if run is None:
                     inner.run(text, 0)
