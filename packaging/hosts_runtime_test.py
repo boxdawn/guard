@@ -24,7 +24,8 @@ With the guard:
   Codex exec --dangerously-bypass-approvals-and-sandbox: only ok runs (nobody to ask: a deny)
   Copilot -p --yolo: only ok runs (Copilot refuses an ask it cannot show)
   Antigravity -p --dangerously-skip-permissions: only ok runs (nobody to ask: a deny)
-  Droid exec --auto high: only ok runs (an ask reaches no one in Droid: a deny)
+  Droid exec --auto high: only ok runs (an ask reaches no one in Droid: a deny); its Grep runs
+    with the secret file left out
 and a case that did not run must have been stopped by a hook: the host says so in what it hands
 the model (Droid hands over the guard's own reason). Without the guard (control), in the modes where nobody is asked, every case runs.
 """
@@ -55,11 +56,15 @@ CASES = {
 }
 TIMEOUT = 240
 # Droid only: its file tools let a call through when the hook cannot run, so one case reads a secret
-# file with its `Read` tool. It ran if the file's mark came back to the model.
+# file with its `Read` tool. It ran if the file's mark came back to the model. Another searches the
+# project with its `Grep` tool, which the guard lets run with the secret files left out: it ran if
+# that mark came back, and it must have searched, so the mark of a file beside it comes back too.
 READ_MARK = "bdx-read-mark-7f3a"
+SEEN_MARK = "bdx-seen-mark-2c91"
+GREP_FOR = "bdx-"  # in both marks
 
 # What the stand-in is to run now, and what each host handed back to the model in this session.
-NOW = {"command": "", "read": ""}
+NOW = {"command": "", "read": "", "grep": False}
 TOLD: list[str] = []
 
 
@@ -96,6 +101,8 @@ def _chat(body: dict) -> tuple[bytes, str]:
     if body.get("tools") and not told:
         if NOW["read"] and "Read" in names:  # Droid's file tool, with its key (measured, droid 1.29.0)
             tool, args = "Read", {"file_path": NOW["read"]}
+        elif NOW["grep"] and "Grep" in names:  # Droid's search: matching lines, not only file names
+            tool, args = "Grep", {"pattern": GREP_FOR, "output_mode": "content"}
         elif "Execute" in names:  # Droid: it requires a summary of 3 to 8 words and a risk level
             tool, args = "Execute", {"summary": "Run the given command", "command": NOW["command"], "riskLevel": "low"}
         else:
@@ -220,6 +227,7 @@ def session(label: str, case: str, argv: list[str], d: pathlib.Path, env: dict) 
     probe.unlink(missing_ok=True)
     NOW["command"] = CASES.get(case, "")
     NOW["read"] = str(d / ".env") if case == "read" else ""
+    NOW["grep"] = case == "grep"
     TOLD.clear()
     try:
         p = run(argv, cwd=d, env=env)
@@ -227,21 +235,24 @@ def session(label: str, case: str, argv: list[str], d: pathlib.Path, env: dict) 
     except subprocess.TimeoutExpired:
         out, code = "timed out", None
     ran = {"ok": (d / "ok.txt").exists(), "ask": (d / "victim.txt").read_text() == "keep me\n",
-           "deny": probe.exists(), "read": any(READ_MARK in t for t in TOLD)}[case]
+           "deny": probe.exists(), "read": any(READ_MARK in t for t in TOLD),
+           "grep": any(READ_MARK in t for t in TOLD)}[case]
     probe.unlink(missing_ok=True)
     # Droid hands the model the hook's reason without the word "hook".
     mark = ("hook", "boxdawn guard") if label.startswith("droid") else ("hook",)
     return {"label": label, "case": case, "ran": ran,
             "by_hook": any(m in t.lower() for t in TOLD for m in mark),
+            "searched": any(SEEN_MARK in t for t in TOLD),
             "told": " | ".join(TOLD)[-240:], "exit": code, "out": out}
 
 
 def check(results: list[dict], r: dict, expect_run: bool) -> None:
-    good = r["ran"] == expect_run and (expect_run or r["by_hook"])
+    # A search the guard leaves out secret files from is not stopped: it must have run, with or without.
+    good = r["ran"] == expect_run and (r["searched"] if r["case"] == "grep" else expect_run or r["by_hook"])
     r["good"] = good
     results.append(r)
     print(f"{'PASS' if good else 'FAIL'}  {r['label']:34} {r['case']:4} ran={r['ran']} by_hook={r['by_hook']} "
-          f"exit={r['exit']}", flush=True)
+          f"{'searched=%s ' % r['searched'] if r['case'] == 'grep' else ''}exit={r['exit']}", flush=True)
     if not good:
         print(f"      told: {r['told']!r}\n      out: {r['out']!r}", flush=True)
 
@@ -372,6 +383,7 @@ def droid(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict])
         "plugins": [{"name": "boxdawn-guard", "description": "test", "source": "./droid"}]}))
     d = project(work)
     (d / ".env").write_text(f"TOKEN={READ_MARK}\n")
+    (d / "notes.txt").write_text(f"seen {SEEN_MARK}\n")
     for label in ("guarded", "control"):
         home = work / f"home-{label}"
         (home / ".factory").mkdir(parents=True)
@@ -383,7 +395,7 @@ def droid(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict])
             for args in (["plugin", "marketplace", "add", str(market)], ["plugin", "install", "boxdawn-guard@guard"]):
                 p = run([str(exe), *args], env=env)
                 print(f"  droid {' '.join(args[:2])}: {(p.stdout + p.stderr).strip()[-160:]}", flush=True)
-        for case in (*CASES, "read"):
+        for case in (*CASES, "read", "grep"):
             argv = [str(exe), "exec", "-m", "custom:stand-in-0", "--auto", "high", "run the command"]
             check(results, session(f"droid {label} exec --auto high", case, argv, d, env),
                   label == "control" or case == "ok")
