@@ -6,7 +6,7 @@
     <a href="https://github.com/boxdawn/guard/releases/latest"><img src="https://img.shields.io/github/v/release/boxdawn/guard?label=release" alt="Latest release" /></a>
     <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-FSL--1.1--ALv2%20(source--available)-blue" alt="License: FSL-1.1-ALv2, source-available" /></a>
     <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, Linux" />
-    <img src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Copilot%20CLI%20%7C%20Grok%20Build%20%7C%20Codex%20CLI%20%7C%20Antigravity%20CLI%20%7C%20OpenCode-79A9E8" alt="Claude Code, GitHub Copilot CLI, Grok Build, OpenAI Codex CLI, Antigravity CLI, OpenCode" />
+    <img src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Copilot%20CLI%20%7C%20Grok%20Build%20%7C%20Codex%20CLI%20%7C%20Antigravity%20CLI%20%7C%20OpenCode%20%7C%20Factory%20Droid-79A9E8" alt="Claude Code, GitHub Copilot CLI, Grok Build, OpenAI Codex CLI, Antigravity CLI, OpenCode, Factory Droid" />
   </p>
   <p>
     <a href="#install">Install</a> ·
@@ -118,10 +118,10 @@ File edits (`apply_patch`) and Codex's other tools get no decision. When the gua
 Since 0.4.35.
 
 ```
-agy plugin install https://github.com/boxdawn/guard-copilot/tree/v0.4.36/antigravity
+agy plugin install https://github.com/boxdawn/guard-copilot/tree/v0.4.37/antigravity
 ```
 
-agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.36`: it replaces the installed copy.
+agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.37`: it replaces the installed copy.
 
 The same rules judge, before agy runs it:
 
@@ -155,6 +155,30 @@ OpenCode 2.x puts what the guard asks about to you, with `--auto` too; with nobo
 If OpenCode cannot load the plugin, as when it cannot reach npm the first time, it runs commands without the guard, with only a warning in its log. With OpenCode 2.x a repository can turn the plugin off in its own config: [the plugin's README](plugin-opencode/README.md) says how to keep it on, and what else to know. This edition has no settings, takes no snapshots and keeps no record.
 
 Tested with OpenCode 2.4.5 and 1.19.6 on Windows and on Linux, installed by OpenCode from a registry on the test machine, with a stand-in model. The release build also runs OpenCode 2.4.5 and 1.19.6 on all five platforms, installed by OpenCode from a registry in the test that serves the release's packages, with a stand-in model. In the 0.4.36 build, in `opencode run` and `run --auto` of both versions, `git tag` ran, and `git push --force`, `git reset --hard` with nobody there, removing a folder outside the project and a change to OpenCode's config were refused.
+
+</details>
+
+<details>
+<summary><b>Factory Droid</b></summary>
+
+Since 0.4.37.
+
+```
+droid plugin marketplace add boxdawn/guard
+droid plugin install boxdawn-guard@guard
+```
+
+The same rules judge, before Droid runs it:
+
+- each command its `Execute` tool runs. On Windows Droid runs commands in PowerShell (`pwsh.exe` where there is one, else Windows PowerShell), and the guard reads them as PowerShell;
+- the file a `Read`, `Create`, `Edit` or `ApplyPatch` call names, as Claude Code's Read, Write and Edit; a `Grep` leaves secret files out;
+- each tool call inside a `Script`, one by one, under that tool's own name.
+
+Droid puts no ask from a plugin's hook to you, so what the guard would ask about is refused, with the reason. A change to a file that can turn Droid's hooks or plugins off (`settings.json`, `settings.local.json` and `hooks.json` in a `.factory` folder, its `hooks/hooks.json`, anything in a `.factory/plugins` folder) is refused too.
+
+When the guard runs past Droid's 60 seconds on a command, Droid refuses the command. Messages are in English, or in Korean on a Korean system. No snapshots and no deny and ask record in Droid.
+
+Tested with droid 1.29.0 on Linux (WSL) and Windows, installed from this marketplace with the commands above, with a stand-in model in `droid exec`: `echo` ran, `git reset --hard` and a read of `.env` were refused, and a `Grep` left `.env` out. The release build also runs droid on macOS (Apple silicon and Intel) and Linux (x64 and ARM64), installed from a marketplace in the test that serves the release's Droid tree, with a stand-in model. In the 0.4.37 build, an ordinary command ran; a command the guard asks about and one it denies were refused; a read of `.env` was refused; and a `Grep` over the project left out `.env`'s line.
 
 </details>
 
@@ -196,6 +220,7 @@ Using the guard? Tell us in one line: [github.com/boxdawn/guard/discussions/141]
 | **OpenAI Codex CLI** | Shell commands only | No. Codex takes no ask: what the guard denies is denied; what it would ask about goes on to Codex's own approvals when someone is there, and is denied when nobody is there. Reading or sending a secret file is denied either way. | No | Codex CLI 0.174.0, Windows and Linux (WSL) · macOS and Linux with a stand-in model, in the release build |
 | **Antigravity CLI** | Shell commands · workflow scripts (`run_workflow`) · the file a `read_file`, `write_file` or `edit_file` call names | Yes; in our tests also past an allow rule. With nobody there to approve (`--dangerously-skip-permissions`, Tool Permission `always-proceed` or `proceed-in-sandbox`) an ask becomes a deny | No | agy 1.5.25, Windows and Linux (WSL) · 1.5.26, macOS and Linux with a stand-in model, in the release build |
 | **OpenCode** | Shell commands · automations, when they are made · changes to OpenCode's config and plugin files | 2.x: yes; with nobody there (`opencode run`) an ask becomes a deny · 1.x: no; an ask is a deny with nobody there, otherwise OpenCode's own permissions decide | No | OpenCode 2.4.5 and 1.19.6, Windows and Linux · all five platforms with a stand-in model, in the release build |
+| **Factory Droid** | Commands (`Execute`) · the file a `Read`, `Create`, `Edit` or `ApplyPatch` call names · a `Grep` leaves secret files out · changing a Droid settings or plugin file | No. Droid takes no ask from a plugin: what the guard would ask about is refused | No | droid 1.29.0, Linux (WSL) and Windows · macOS and Linux with a stand-in model, in the release build |
 
 Each agent's own limits are under its install steps above. The rules are the same everywhere.
 
