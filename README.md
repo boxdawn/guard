@@ -1,7 +1,7 @@
 <div align="center">
   <img src="https://avatars.githubusercontent.com/u/317308737?s=160&v=4" width="80" alt="Boxdawn" />
   <h1>Boxdawn guard</h1>
-  <p><strong>Checks each shell command your AI coding agent is about to run, and denies or asks about the risky ones with the reason. In Claude Code it can also bring back project files a command deleted.</strong></p>
+  <p><strong>Checks each shell command your AI coding agent is about to run, and denies or asks about the risky ones with the reason. In Claude Code and Copilot CLI it can also bring back project files a command deleted.</strong></p>
   <p>
     <a href="https://github.com/boxdawn/guard/releases/latest"><img src="https://img.shields.io/github/v/release/boxdawn/guard?label=release" alt="Latest release" /></a>
     <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-FSL--1.1--ALv2%20(source--available)-blue" alt="License: FSL-1.1-ALv2, source-available" /></a>
