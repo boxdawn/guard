@@ -23,7 +23,7 @@
         ]
       },
       {
-        "matcher": "Read|Grep|Write|Edit|MultiEdit",
+        "matcher": "Read|Grep|Write|Edit|MultiEdit|ApplyPatch",
         "hooks": [
           {
             "type": "command",

@@ -152,6 +152,11 @@ _TABLE = (
     ("`{}` changes `{}`, a Claude Code settings or plugin file: a change there can turn hooks, plugins and this "
      "guard off",
      "`{0}`: Claude Code 설정·플러그인 파일을 바꿉니다: `{1}`. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
+    ("`{}` is a Factory Droid settings or plugin file: a change there can turn hooks, plugins and this guard off",
+     "`{0}`: Factory Droid 설정·플러그인 파일입니다. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
+    ("`{}` changes `{}`, a Factory Droid settings or plugin file: a change there can turn hooks, plugins and this "
+     "guard off",
+     "`{0}`: Factory Droid 설정·플러그인 파일을 바꿉니다: `{1}`. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
     ("`{}` is an OpenCode config or plugin file: a change there can turn plugins and this guard off",
      "`{0}`: OpenCode 설정·플러그인 파일입니다. 바꾸면 플러그인과 이 차단기가 꺼질 수 있습니다"),
     ("this changes `{}`, an OpenCode config or plugin file: a change there can turn plugins and this guard off",

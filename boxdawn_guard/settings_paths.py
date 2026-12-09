@@ -1,4 +1,5 @@
-"""Which file a writing tool (`Write`, `Edit`, `MultiEdit`) changes that can turn this guard off,
+"""Which file a writing tool (`Write`, `Edit`, `MultiEdit`) changes that can turn this guard off (a
+Claude Code or a Factory Droid settings or plugin file),
 by its path as text only: nothing is read or looked up, but a Windows short (8.3) name (OpenCode's
 files, `writes_opencode_off`, and the shell's, `writes_guard_off(on_disk=True)`, are also followed
 on disk). Standard library only, so that the hook
@@ -78,42 +79,75 @@ def writes_guard_off(path: str, *, cwd: str, home: str, claude_dirs: Optional[di
     is read as Windows reads it (`_path_text`); elsewhere both that way and as the system reads
     it (`_posix_text`), and either one counts. On Windows a path or folder written with a short
     (8.3) name (`CLAUDE~1`) is also read by where it leads on this disk (`_real_text`)."""
-    readers = [lambda p: _path_text(p, cwd, home, windows=windows)]
-    if not windows:
-        readers.append(lambda p: _posix_text(p, cwd, home))
-    if windows and os.name == "nt" and _SHORT_NAME.search(path + "/" + cwd):
-        readers.append(lambda p: _real_text(p, cwd, home, windows))
-    for read in readers:
+    for read in _readers(path, cwd, home, windows):
         folders = {name: read(folder) for name, folder in (claude_dirs or {}).items()}
         if _turns_guard_off(read(path), folders):
             return True
     return False
 
 
+def writes_droid_off(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> bool:
+    """Whether a writing tool given `path` changes a Factory Droid settings, hooks or plugin file
+    (`_droid_config`), read as `writes_guard_off` reads a path."""
+    return any(_droid_config(read(path)) for read in _readers(path, cwd, home, windows))
+
+
+def _readers(path: str, cwd: str, home: str, windows: bool) -> list:
+    """How `writes_guard_off` reads a path: as Windows reads it; elsewhere also as the system does; on
+    Windows, given a short (8.3) name, also by where it leads on this disk."""
+    readers = [lambda p: _path_text(p, cwd, home, windows=windows)]
+    if not windows:
+        readers.append(lambda p: _posix_text(p, cwd, home))
+    if windows and os.name == "nt" and _SHORT_NAME.search(path + "/" + cwd):
+        readers.append(lambda p: _real_text(p, cwd, home, windows))
+    return readers
+
+
 def changes_guard_off(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt",
-                      real_folders: Optional[dict] = None) -> bool:
+                      real_folders: Optional[dict] = None, looked: Optional[dict] = None) -> bool:
     """For a shell command: whether writing, moving or removing `path`, or putting something in it
     (a folder), changes a file `_turns_guard_off` counts. Read as `writes_guard_off` reads a path,
     and by where it leads on this disk (`_real_text`). `real_folders`, for many paths in a few
     folders (what a glob matches): a folder looked up is kept there and only the folder is looked
-    up, once; the last part is put after where it leads. A text with no `claude` in it can be none of
-    these, so it is not read further: most paths a command writes cost a look at their letters."""
+    up, once; the last part is put after where it leads. `looked`: where a path leads, kept there
+    for the next check of the same path (`changes_droid_off`). A text with no `claude` in it can be
+    none of these, so it is not read further: most paths a command writes cost a look at their letters."""
+    return _changes(path, cwd, home, windows, real_folders, looked, "claude", lambda t: _turns_guard_off(t, {}))
+
+
+def changes_droid_off(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt",
+                      real_folders: Optional[dict] = None, looked: Optional[dict] = None) -> bool:
+    """As `changes_guard_off`, for a Factory Droid settings, hooks or plugin file (`_droid_config`): a
+    text with no `factory` in it is not read further."""
+    return _changes(path, cwd, home, windows, real_folders, looked, "factory", _droid_config)
+
+
+def _changes(path: str, cwd: str, home: str, windows: bool, real_folders: Optional[dict],
+             looked: Optional[dict], word: str, counts) -> bool:
+    # `looked` keeps each text read, by what it was read from, for the other check of the same path.
+    looked = {} if looked is None else looked
     texts = []
-    if "claude" in (path + "\0" + cwd + ("\0" + home if path.lstrip().startswith("~") else "")).lower():
-        texts.append(_path_text(path, cwd, home, windows=windows))
-        if not windows:
-            texts.append(_posix_text(path, cwd, home))
+    if word in (path + "\0" + cwd + ("\0" + home if path.lstrip().startswith("~") else "")).lower():
+        if ("text", path, cwd) not in looked:
+            looked[("text", path, cwd)] = [_path_text(path, cwd, home, windows=windows)] + \
+                ([] if windows else [_posix_text(path, cwd, home)])
+        texts += looked[("text", path, cwd)]
     if windows == (os.name == "nt"):
         if real_folders is None:
-            texts.append(_real_text(path, cwd, home, windows))
+            if (path, cwd) not in looked:
+                looked[(path, cwd)] = _real_text(path, cwd, home, windows)
+            texts.append(looked[(path, cwd)])
         else:
             folder, _, last = path.replace("\\", "/").rstrip("/").rpartition("/")
             if folder not in real_folders:
                 real_folders[folder] = _real_text(folder or ".", cwd, home, windows)
             joined = real_folders[folder] + "/" + last
-            if real_folders[folder] and "claude" in joined.lower():
-                texts.append(_path_text(joined, cwd, home, windows=True) if windows else _posix_text(joined, cwd, home))
-    return any(t and (_turns_guard_off(t, {}) or _turns_guard_off(t + "/-", {})) for t in texts)
+            if real_folders[folder] and word in joined.lower():
+                if ("joined", joined, cwd) not in looked:
+                    looked[("joined", joined, cwd)] = _path_text(joined, cwd, home, windows=True) if windows \
+                        else _posix_text(joined, cwd, home)
+                texts.append(looked[("joined", joined, cwd)])
+    return any(t and (counts(t) or counts(t + "/-")) for t in texts)
 
 
 def _turns_guard_off(text: str, folders: dict) -> bool:
@@ -121,6 +155,8 @@ def _turns_guard_off(text: str, folders: dict) -> bool:
     `.claude/settings.json` or `settings.local.json`, anything in a `.claude/plugins` (or
     `cowork_plugins`) folder, and the same in `folders` (the session's named folders, read the
     same way as `text`)."""
+    if not folders and ".claude" not in text:
+        return False  # most paths: no part named `.claude`, so none of these
     parts = [p for p in text.split("/") if p]
     if len(parts) >= 2 and parts[-2] == ".claude" and parts[-1] in _CLAUDE_SETTINGS:
         return True
@@ -136,6 +172,31 @@ def _turns_guard_off(text: str, folders: dict) -> bool:
         if (len(rest) == 1 and rest[0] in _CLAUDE_SETTINGS) or (len(rest) > 1 and rest[0] in _PLUGIN_FOLDERS):
             return True
     return False
+
+
+# Factory Droid reads hooks, and settings that turn a plugin's hooks (this guard's among them) off
+# (`hooksDisabled`, `enabledPlugins`), from `settings.json`, `settings.local.json` and `hooks.json`, and
+# the older `hooks/hooks.json`, in each `.factory` folder from the one it runs in up to the git root and
+# in `~/.factory`; it keeps its plugins in `~/.factory/plugins`. As in docs.factory.com
+# reference/hooks-reference, cli/configuration/settings and plugins, and measured with droid 1.29.0 on
+# Linux (12-08): each of these turned a plugin's hook off, the next session and the same one alike.
+_DROID_FILES = ("settings.json", "settings.local.json", "hooks.json")
+
+
+def _droid_config(text: str) -> bool:
+    """A Factory Droid settings, hooks or plugin file, by its path as text: `settings.json`,
+    `settings.local.json` or `hooks.json` in a `.factory` folder, its `hooks/hooks.json`, anything in a
+    `.factory/plugins` folder, and the `.factory` and `.factory/hooks` folders themselves (for what can
+    be put in them)."""
+    if ".factory" not in text:
+        return False  # most paths: no part named `.factory`, so none of these
+    parts = [p for p in text.split("/") if p]
+    if parts[-1:] == [".factory"] or parts[-2:] == [".factory", "hooks"] \
+            or parts[-3:] == [".factory", "hooks", "hooks.json"]:
+        return True
+    if len(parts) >= 2 and parts[-2] == ".factory" and parts[-1] in _DROID_FILES:
+        return True
+    return any(a == ".factory" and b == "plugins" for a, b in zip(parts, parts[1:-1]))
 
 
 # OpenCode reads its config from `opencode.json(c)` in any folder from the one it runs in up to the
@@ -283,4 +344,6 @@ def ordinary_change(raw: bytes) -> bool:
         return False
     cwd = payload.get("cwd")
     cwd = cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()
-    return not writes_guard_off(path, cwd=cwd, home=os.path.expanduser("~"), claude_dirs=claude_dirs())
+    home = os.path.expanduser("~")
+    return not (writes_guard_off(path, cwd=cwd, home=home, claude_dirs=claude_dirs())
+                or writes_droid_off(path, cwd=cwd, home=home))

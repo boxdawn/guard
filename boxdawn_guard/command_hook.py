@@ -26,10 +26,10 @@ import subprocess
 import sys
 
 from boxdawn_guard import block_log, judgment_log, messages_ko, secret_files, undo
-from boxdawn_guard.command_guard import evaluate, evaluate_file_tool
+from boxdawn_guard.command_guard import Verdict, evaluate, evaluate_file_tool
 from boxdawn_guard.rules_bundle import load_stored
 from boxdawn_guard.powershell_guard import evaluate_powershell
-from boxdawn_guard.settings_paths import WRITING_TOOLS, claude_dirs as _claude_dirs, writes_guard_off
+from boxdawn_guard.settings_paths import WRITING_TOOLS, claude_dirs as _claude_dirs, writes_droid_off, writes_guard_off
 
 
 # Reading with these is no less a read, but they get no `onFailure: block`: a
@@ -281,10 +281,20 @@ _DROID_TOOL = "_bdx_droid_tool"  # the name Droid gave the tool, kept for the re
 _DROID_MODES = frozenset({"off", "spec", "auto-low", "auto-medium", "auto-high"})
 _DROID_SAYS = ("at autonomy `{}`, Droid decides by itself whether to ask, so the guard cannot ask you: "
                "run it yourself if you mean it")
+# Droid's `ApplyPatch`, which GPT-5 models get in place of Create and Edit: `{"input": <the patch>}`, with
+# the files in its headers relative to the folder Droid runs in; a deny applies none of it (measured with
+# droid 1.29.0 on Linux, 12-09). A file it adds, changes or moves to is judged as one `Write` writes, a
+# file it deletes or moves away as one `rm` removes. Headers are read more loosely than a patch is.
+_DROID_PATCH = "ApplyPatch"
+_PATCH_HEAD = re.compile(r"(?i)^\s*\*{3}\s*(?:(add|update|delete)\s*file|move\s*to)\s*:(.*)$")
+# The names a Droid tool's reasons start with, said as Droid names it.
+_DROID_SPOKEN = {**{named: (tool,) for named, tool in _DROID_TOOLS.items()}, _DROID_PATCH: ("Write", "rm")}
 
 
 def _as_claude(payload):
     """A Grok Build or Droid hook input as the Claude Code one it stands for; anything else as it is."""
+    if isinstance(payload, dict) and payload.get("tool_name") == _DROID_PATCH:
+        return {**payload, _DROID_TOOL: _DROID_PATCH}  # no Claude Code tool stands for it
     if isinstance(payload, dict) and payload.get("tool_name") in _DROID_TOOLS:
         if payload["tool_name"] == "Execute" and not _DROID_SHELL_READ:
             return payload
@@ -379,7 +389,20 @@ def decide(payload: dict) -> dict | None:
 def _decide(payload: dict) -> dict | None:
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
-    if tool in _FILE_TOOLS:
+    if tool == _DROID_PATCH:
+        files = _patch_files(tool_input)
+        if files is None:
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": "Boxdawn guard: Droid sent an `ApplyPatch` "
+                                                                       "the guard cannot read; refusing"}}
+        written, deleted = files
+        cwd = payload.get("cwd")
+        cwd = cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()
+        home = os.path.expanduser("~")
+        if not deleted and not any(writes_guard_off(p, cwd=cwd, home=home, claude_dirs=_claude_dirs())
+                                   or writes_droid_off(p, cwd=cwd, home=home) for p in written):
+            return None  # an ordinary change, as for `Write`
+    elif tool in _FILE_TOOLS:
         if tool in WRITING_TOOLS and not isinstance(tool_input, dict):
             return None  # no path to judge
         paths = [tool_input.get(k) for k in _FILE_TOOLS[tool]]
@@ -389,8 +412,9 @@ def _decide(payload: dict) -> dict | None:
             paths = [p for p in paths if isinstance(p, str) and p.strip()]
             cwd = payload.get("cwd")
             cwd = cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()
-            if not any(writes_guard_off(p, cwd=cwd, home=os.path.expanduser("~"), claude_dirs=_claude_dirs())
-                       for p in paths):
+            home = os.path.expanduser("~")
+            if not any(writes_guard_off(p, cwd=cwd, home=home, claude_dirs=_claude_dirs())
+                       or writes_droid_off(p, cwd=cwd, home=home) for p in paths):
                 return None
         else:
             paths = [g for p in paths if isinstance(p, str) for g in _globs(p.strip())]
@@ -418,7 +442,11 @@ def _decide(payload: dict) -> dict | None:
         "unattended": droid or mode in rules.unattended_modes,
     }
     global _last_verdict
-    if tool in _FILE_TOOLS:
+    if tool == _DROID_PATCH:
+        verdict = _last_verdict = _patch_verdict(written, deleted, known_env, where)
+        if verdict is None:
+            return None
+    elif tool in _FILE_TOOLS:
         verdict = _last_verdict = evaluate_file_tool(tool, paths, claude_dirs=_claude_dirs(), **where)
     else:
         verdict = _last_verdict = (evaluate if tool == "Bash" else evaluate_powershell)(
@@ -481,10 +509,57 @@ def _for_droid(reasons, payload):
     for r in reasons:
         if r == "nobody is present to approve it":
             r = _DROID_SAYS.format(mode)
-        elif named and r.startswith(f"`{_DROID_TOOLS[named]}` "):
-            r = f"`{named}` " + r[len(_DROID_TOOLS[named]) + 3:]
+        elif named:
+            said = next((t for t in _DROID_SPOKEN.get(named, ()) if r.startswith(f"`{t}` ")), None)
+            r = f"`{named}` " + r[len(said) + 3:] if said else r
         out.append(r)
     return out
+
+
+def _patch_files(tool_input) -> tuple[list[str], list[str]] | None:
+    """The files a Droid `ApplyPatch` writes (added, changed, moved to) and those it deletes, by its
+    headers. None: an input not of that form."""
+    patch = tool_input.get("input") if isinstance(tool_input, dict) else None
+    if not isinstance(patch, str):
+        return None
+    written, deleted = [], []
+    # Lines as split at `\n` alone (as a patch is) and at every line break Python knows, both read.
+    for lines in (patch.split("\n"), patch.splitlines()):
+        updated = None
+        for line in lines:
+            head = _PATCH_HEAD.match(line)
+            path = head.group(2).strip() if head else ""
+            if not path:
+                continue
+            kind = (head.group(1) or "move").lower()
+            (deleted if kind == "delete" else written).append(path)
+            if kind == "move" and updated:
+                deleted.append(updated)  # a file moved away is gone from where it was
+            updated = path if kind == "update" else None
+    return list(dict.fromkeys(written)), list(dict.fromkeys(deleted))
+
+
+def _patch_verdict(written: list[str], deleted: list[str], known_env: dict, where: dict):
+    """A Droid patch's verdict: its files written as by `Write`, those deleted as by `rm`, together."""
+    parts = []
+    if written:
+        parts.append(evaluate_file_tool("Write", written, claude_dirs=_claude_dirs(), **where))
+    if deleted:
+        # A patch names each file as it is: `*`, `?` and `[`, which the shell rules read as a pattern
+        # even quoted, stand in as a plain letter (no such name is a settings file either).
+        line = "rm -f -- " + " ".join(shlex.quote(re.sub(r"[*?\[]", "_", p)) for p in deleted)
+        parts.append(evaluate(line, known_env=known_env, **where))
+    parts = [v for v in parts if v.decision is not None]
+    if len(parts) < 2:
+        return parts[0] if parts else None
+    nobody = "nobody is present to approve it"
+    reasons = [r for v in parts for r in v.reasons[:len(v.findings)]]
+    own_deny = any(v.decision == "deny" and not v.escalated for v in parts)
+    decision = "deny" if own_deny or any(v.decision == "deny" for v in parts) else "ask"
+    if any(nobody in v.reasons[len(v.findings):] for v in parts):
+        reasons.append(nobody)
+    return Verdict(decision, tuple(reasons), tuple(f for v in parts for f in v.findings),
+                   decision == "deny" and not own_deny)
 
 
 def _copies_to_go_back_to(payload: dict, data_dir: str | None) -> bool:
@@ -649,7 +724,7 @@ def main() -> int:
         _snapshot_before(payload, out)
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a call through
         tool = payload.get("tool_name") if isinstance(payload, dict) else None
-        if isinstance(tool, str) and tool in _FILE_TOOLS:
+        if isinstance(tool, str) and (tool in _FILE_TOOLS or tool == _DROID_PATCH):
             return 0
         out = {"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
