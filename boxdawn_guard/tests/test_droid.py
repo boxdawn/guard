@@ -145,3 +145,34 @@ def test_main_reads_droids_input(monkeypatch, capsys):
                                                                    summary="push"))))
     assert command_hook.main() == 0
     assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.fixture
+def snapshots(monkeypatch):
+    taken = []
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_UNDO", raising=False)  # undo on, as by default
+    monkeypatch.setattr(command_hook.undo, "before_command",
+                        lambda payload, data_dir: taken.append(payload["tool_input"]["command"]) or {"n": 1})
+    return taken
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_droid_takes_no_snapshot_before_a_command(snapshots, mode):
+    command_hook._snapshot_before(command_hook._as_claude(droid("Execute", mode, command="echo hi")), None)
+    assert snapshots == []
+    claude = {"tool_name": "Bash", "tool_input": {"command": "echo hi"}, "cwd": CWD, "permission_mode": "default"}
+    command_hook._snapshot_before(claude, None)
+    assert snapshots == ["echo hi"]
+
+
+def test_droid_has_no_snapshot_in_place_of_an_ask(snapshots, monkeypatch):
+    # The setting that lets a snapshot stand in for a `git reset --hard` ask is Claude Code's; in Droid
+    # the deny stays and no snapshot is taken.
+    monkeypatch.setattr(command_hook, "_undo_can_take", lambda payload, tool, verdict: True)
+    monkeypatch.setattr(command_hook, "_left_out_untracked", lambda project, row: True)
+    assert said(command_hook.decide(droid("Execute", "auto-high", command="git reset --hard", summary="x"))) == "deny"
+    assert snapshots == []
+    claude = {"tool_name": "Bash", "tool_input": {"command": "git reset --hard"}, "cwd": CWD,
+              "permission_mode": "default"}
+    assert command_hook.decide(claude) is None
+    assert snapshots == ["git reset --hard"]

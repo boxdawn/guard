@@ -94,3 +94,38 @@ def test_the_sh_launcher_runs_place_sh_with_droid(tmp_path):
     out = tmp_path / "out"
     subprocess.run(["sh", str(scripts / "droid-place")], check=True, env={**os.environ, "OUT": str(out)})
     assert out.read_text() == "droid"
+
+
+def test_place_ps1_takes_no_first_snapshot_for_droid():
+    with open(os.path.join(_PLUGIN, "scripts", "place.ps1"), encoding="utf-8") as f:
+        ps1 = f.read()
+    assert "} elseif ($args[0] -eq 'droid') {\n    $undoOn = $false\n} else {" in ps1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="place.sh; place.ps1 starts a Windows program, which no "
+                                                     "stand-in script can be")
+def test_place_sh_takes_no_first_snapshot_for_droid(tmp_path):
+    import platform
+    import threading
+    root, data, proj = tmp_path / "root", tmp_path / "data", tmp_path / "proj"
+    shutil.copytree(os.path.join(_PLUGIN, "scripts"), root / "scripts")
+    arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+    dist = root / "dist" / (("macos" if sys.platform == "darwin" else "linux") + "-" + arch)
+    dist.mkdir(parents=True)
+    (dist / "BUILD_ID").write_text("a\n")
+    seen = tmp_path / "seen.txt"
+    (dist / "bdxguard").write_text(f'#!/bin/sh\necho "$@" >> "{seen}"\n')
+    os.chmod(dist / "bdxguard", 0o755)
+    proj.mkdir()
+    (data / "undo").mkdir(parents=True)  # copies from before: still cleaned up
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_PLUGIN_OPTION_")}
+    env.update(CLAUDE_PLUGIN_ROOT=str(root), CLAUDE_PLUGIN_DATA=str(data), CLAUDE_PROJECT_DIR=str(proj))
+    done = subprocess.run(["sh", str(root / "scripts" / "place.sh"), "droid"], env=env, capture_output=True,
+                          text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    for _ in range(100):  # the script starts it in the background
+        if seen.exists() and seen.read_text().splitlines():
+            break
+        threading.Event().wait(0.05)
+    threading.Event().wait(0.3)  # an undo-start would come with it
+    assert seen.read_text().splitlines() == ["undo-clean"]

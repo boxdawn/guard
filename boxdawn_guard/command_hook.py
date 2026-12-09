@@ -291,6 +291,12 @@ _PATCH_HEAD = re.compile(r"(?i)^\s*\*{3}\s*(?:(add|update|delete)\s*file|move\s*
 _DROID_SPOKEN = {**{named: (tool,) for named, tool in _DROID_TOOLS.items()}, _DROID_PATCH: ("Write", "rm")}
 
 
+def _from_droid(payload: dict) -> bool:
+    """A call from Droid, by its tool name or its mode. Droid takes no snapshots."""
+    mode = payload.get("permission_mode")
+    return payload.get(_DROID_TOOL) is not None or (isinstance(mode, str) and mode in _DROID_MODES)
+
+
 def _as_claude(payload):
     """A Grok Build or Droid hook input as the Claude Code one it stands for; anything else as it is."""
     if isinstance(payload, dict) and payload.get("tool_name") == _DROID_PATCH:
@@ -434,7 +440,7 @@ def _decide(payload: dict) -> dict | None:
     known_env = {k: os.environ[k] for k in ("TEMP", "TMP", "TMPDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
                  if os.environ.get(k)}
     mode = payload.get("permission_mode")
-    droid = payload.get(_DROID_TOOL) is not None or (isinstance(mode, str) and mode in _DROID_MODES)
+    droid = _from_droid(payload)
     where = {
         "cwd": payload.get("cwd") or os.getcwd(),
         "home": os.path.expanduser("~"),
@@ -479,7 +485,7 @@ def _decide(payload: dict) -> dict | None:
         if tool == "Bash":
             return _grep_without_secrets(tool_input, verdict.grep_ends, payload.get("cwd"))
         return _search_without_secrets(tool, tool_input, payload.get("cwd"))
-    if _undo_can_take(payload, tool, verdict):
+    if not droid and _undo_can_take(payload, tool, verdict):
         payload[_SNAPSHOT_TAKEN] = True  # one snapshot per call: `_snapshot_before` takes no second one
         try:
             row = undo.before_command(payload, data_dir)
@@ -697,7 +703,7 @@ def _plain_repository(project: str) -> bool:
 def _snapshot_before(payload: dict, out: dict | None) -> None:
     """`undo` on: a snapshot of the project before a command that was not denied.
     The decision is already made and stays as it is, whatever happens here."""
-    if not undo.enabled() or payload.get("tool_name") not in ("Bash", "PowerShell"):
+    if not undo.enabled() or payload.get("tool_name") not in ("Bash", "PowerShell") or _from_droid(payload):
         return
     if payload.get(_SNAPSHOT_TAKEN):
         return  # `decide` took it already, in place of an ask
