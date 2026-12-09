@@ -18,6 +18,8 @@ _TABLE = (
      "값을 바꾼 뒤 그 값을 쓰는 코드가 너무 많아 다 읽지 못했습니다"),
     ("too many values set in the background to read",
      "백그라운드(`&`)로 정한 값이 너무 많아 다 읽지 못했습니다"),
+    ("too many values split into words to read",
+     "여러 낱말로 쪼개지는 값이 너무 많아 다 읽지 못했습니다"),
     ("the shell syntax could not be read", "이 명령은 문법을 읽지 못해 안전한지 확인하지 못했습니다"),
     ("the PowerShell syntax could not be read", "이 PowerShell 명령은 문법을 읽지 못해 안전한지 확인하지 못했습니다"),
     ("the PowerShell reader of this guard is missing", "차단기의 PowerShell 판독기가 없습니다"),

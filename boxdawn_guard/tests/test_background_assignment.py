@@ -96,13 +96,9 @@ def test_code_handed_to_a_shell_is_read_the_same_way(command):
     """bash -c 'X=1 & echo hi'; cp x /home/u/y""",
 ])
 def test_the_line_is_first_judged_with_no_background_reading(command, monkeypatch):
-    seen: list = []
-    token = command_guard._BACKGROUND_SEEN.set(seen)
-    try:
-        first = command_guard._judged_once(command, **KW)
-    finally:
-        command_guard._BACKGROUND_SEEN.reset(token)
-    assert seen, command  # it met the assignment, and only noted it
+    first, seen = command_guard._judged_without(lambda: command_guard._judged_once(command, **KW),
+                                                {"background", "split"})
+    assert seen == {"background"}, command  # it met the assignment, and only noted it
     monkeypatch.setattr(command_guard, "_without_background_sets", lambda text: None)
     assert evaluate(command, **KW) == first
 

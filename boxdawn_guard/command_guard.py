@@ -834,30 +834,51 @@ def _with_arguments(target: Node, words: list[Node], most: int = _INLINED_BYTES_
     return b"".join(out + [target.text[at - target.start_byte:]])
 
 
-def _background_twice(judged: Callable[[], Optional[Verdict]]) -> Optional[Verdict]:
-    """A line is judged first without the background reading of `_Judge.run`, as versions up
-    to 0.4.36 judged it: nothing that reading does can make this one read less. Only where it
-    met an assignment run in the background, the line is judged again with that reading, and
-    used where it decides more (`_stronger_of`)."""
-    seen: list = []
-    token = _BACKGROUND_SEEN.set(seen)
+def _judged_twice(judged: Callable[[], Optional[Verdict]]) -> Optional[Verdict]:
+    """A line is judged first without two second readings, as versions up to 0.4.36 judged it:
+    the background reading of `_Judge.run` and the reading with values split of `_Judge._read`.
+    Nothing those readings do can make this one read less. Only where it met an assignment run
+    in the background, the line is judged again with that reading alone, as 0.4.37 judged it;
+    only where either judgement met a value split into words, once more with both readings. Each
+    judgement reads scripts in its own time, so the reading with values split never takes the
+    time the background reading needs. Each is used where it decides more (`_stronger_of`)."""
+    verdict, seen = _judged_without(judged, {_BACKGROUND_READING, _SPLIT_READING})
+    if _BACKGROUND_READING in seen:
+        verdict, more = _judged_again(verdict, judged, {_SPLIT_READING})
+        seen |= more
+    if _SPLIT_READING in seen:
+        verdict, _ = _judged_again(verdict, judged, set())
+    return verdict
+
+
+def _judged_without(judged: Callable[[], Optional[Verdict]], off: set) -> tuple[Optional[Verdict], set]:
+    """`judged()` with the second readings in `off` not done; each that would have been done
+    is noted instead, in the set given back (`_noted`)."""
+    seen: set = set()
+    token = _SECOND_READINGS.set((frozenset(off), seen))
     try:
-        first = judged()
+        return judged(), seen
     finally:
-        _BACKGROUND_SEEN.reset(token)
-    if first is None or not seen or _strength(first) == _strength_most:
-        return first
+        _SECOND_READINGS.reset(token)
+
+
+def _judged_again(verdict: Optional[Verdict], judged: Callable[[], Optional[Verdict]],
+                  off: set) -> tuple[Optional[Verdict], set]:
+    """The line judged once more with the second readings in `off` not done, used where it
+    decides more than `verdict`, and the readings it noted."""
+    if verdict is None or _strength(verdict) == _strength_most:
+        return verdict, set()
     try:
-        second = judged()
+        again, seen = _judged_without(judged, off)
     except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
-        return first
-    return first if second is None else _stronger_of(first, second)
+        return verdict, set()
+    return (verdict if again is None else _stronger_of(verdict, again)), seen
 
 
 def _evaluate_once(command: str, *, cwd: str, home: str, rules: CommandRules,
                    unattended: bool = False, known_env: dict[str, str] | None = None) -> Verdict:
-    return _background_twice(lambda: _judged_once(command, cwd=cwd, home=home, rules=rules,
-                                                  unattended=unattended, known_env=known_env))
+    return _judged_twice(lambda: _judged_once(command, cwd=cwd, home=home, rules=rules,
+                                              unattended=unattended, known_env=known_env))
 
 
 def _judged_once(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -961,9 +982,22 @@ def _value(node: Node, env: dict | None = None) -> Value:
 # The second reading `evaluate` gives a line: `$'…'` decoded and `$(echo …)` replaced by
 # what it prints, where every word is known. Only ever added to the first reading.
 _FOLD: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_fold", default=False)
-# Set while a line is read without the background reading of `_Judge.run` (`_background_twice`):
-# a list, where each place that reading would have been done is noted instead.
-_BACKGROUND_SEEN: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("bdx_background_seen", default=None)
+# Set while a line is judged without some of two second readings, the background reading of
+# `_Judge.run` and the reading with values split of `_Judge._read` (`_judged_twice`): which are
+# not done, and a set where each that would have been done is noted instead (`_noted`).
+_BACKGROUND_READING, _SPLIT_READING = "background", "split"
+_SECOND_READINGS: contextvars.ContextVar[Optional[tuple[frozenset, set]]] = contextvars.ContextVar(
+    "bdx_second_readings", default=None)
+
+
+def _noted(reading: str) -> bool:
+    """Whether `reading` is not done in this judgement of the line (`_judged_twice`); if so,
+    that it would have been done is noted."""
+    off = _SECOND_READINGS.get()
+    if off is None or reading not in off[0]:
+        return False
+    off[1].add(reading)
+    return True
 _FOLDABLE = re.compile(r"\$'|\$\(|`")
 _ECHO_NESTED_MOST = 4  # `$(echo $(echo …))` deeper than this is left unread
 _ANSI_C = re.compile(r"\\(?:([abeEfnrtv\\'\"?])|([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})"
@@ -1121,6 +1155,8 @@ class _Judge:
     line_text: str = ""  # the bash code being judged now, at this depth
     rereads: int = 0
     background_rereads: int = 0  # code read once more for its assignments run in the background (`run`)
+    split_rereads: int = 0  # code read once more with values split into words (`_read`)
+    splitting: bool = False  # inside that reading (`_read_split`)
     made_links: list[str] = field(default_factory=list)  # by this same command: not on disk yet
     reals: dict = field(default_factory=dict)
     real_dirs: dict = field(default_factory=dict)  # where folders lead, for the settings checks (`_turns_off`)
@@ -1200,17 +1236,16 @@ class _Judge:
 
         Neither second reading keeps what it used of the line's counted limits on reading
         (`_line_limits`). The time it takes is not given back: the line is also judged once with
-        no background reading at all (`_background_twice`)."""
+        no background reading at all (`_judged_twice`)."""
         start = len(self.reasons)
         self._run(text, depth)
-        if "=" not in text or not _BACKGROUND.search(text) or depth > _MAX_DEPTH or (self.deadline and depth):
+        if ("=" not in text or not _BACKGROUND.search(text) or depth > _MAX_DEPTH or (self.deadline and depth)
+                or self.splitting):  # code inside the reading with values split had it in the first reading
             return
         quiet = _without_background_sets(text)
         if quiet is None:
             return
-        seen = _BACKGROUND_SEEN.get()
-        if seen is not None:  # the line's reading without it (`_background_twice`): only noted
-            seen.append(depth)
+        if _noted(_BACKGROUND_READING):  # a judgement of the line without it (`_judged_twice`)
             return
         if self.background_rereads >= _REREADS_MOST:
             self.flag("ask", "parse.too_deep", "too many values set in the background to read")
@@ -1265,14 +1300,19 @@ class _Judge:
         self.scripts_read, self.scripts_seen, read, seen, self.rereads, self.fetch_looks = limits
         self.ps_stdin_scripts = (read, seen, self.ps_stdin_scripts[2])
 
-    def _drop_repeats(self, start: int, said: int) -> None:
-        """Drop from what was said after `said` what the reading from `start` said already."""
-        first = Counter(zip(self.reasons[start:said], self.findings[start:said], self.places[start:said]))
+    def _drop_repeats(self, start: int, said: int, by_line: bool = False) -> None:
+        """Drop from what was said after `said` what the reading from `start` said already. With
+        `by_line`, a place is matched by its line alone: the later reading's text is not the line's."""
+        def key(row: tuple) -> tuple:
+            return row if not by_line or row[2] is None else (row[0], row[1], ("line", row[2][0]))
+
+        first = Counter(key(row) for row in zip(
+            self.reasons[start:said], self.findings[start:said], self.places[start:said]))
         later = list(zip(self.reasons[said:], self.findings[said:], self.places[said:]))
         del self.reasons[said:], self.findings[said:], self.places[said:]
         for row in later:
-            if first[row]:
-                first[row] -= 1
+            if first[key(row)]:
+                first[key(row)] -= 1
             else:
                 self.reasons.append(row[0])
                 self.findings.append(row[1])
@@ -1282,6 +1322,7 @@ class _Judge:
         if depth > _MAX_DEPTH:
             self.flag("ask", "parse.too_deep", "commands nested too deep to read")
             return
+        start = len(self.reasons)
         tree = _parse(text)
         root = tree.root_node
         if root.has_error or (_HEREDOC.search(text) and _LONE_EQ.search(text)) or _folds(root):
@@ -1303,8 +1344,40 @@ class _Judge:
             n.type in ("function_definition", "declaration_command", "subscript") for n in _walk(root))
         try:
             self._judge_tree(root, depth, 1)
+            # in a script read from disk, only its own text: a reading inside it could leave it
+            # unfinished; and not again inside the reading with values split
+            split = None if self.splitting or (self.deadline and depth) else _split_values(text, root, self.env)
         finally:
             self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text = outer
+        if split is None or _noted(_SPLIT_READING):  # a judgement of the line without it (`_judged_twice`)
+            return
+        self._read_split(split, depth, start)
+
+    def _read_split(self, text: str, depth: int, start: int) -> None:
+        """Read once more the code `_split_values` gave, after the code it came from. That reading
+        only adds: a reason both give on the same line is said once, and one only it gives points
+        at the command with the value split. Where a `grep` ends is not taken from it (it is not
+        the line typed); when a script's time runs out during it, what it added is dropped. Like
+        the second readings of `run`, it does not keep what it used of the line's counted limits
+        (`_line_limits`). No second reading is done inside it, of values split or set in the
+        background: the code inside had them in the first reading, and they would spend the
+        line's count of them before a later one of its own."""
+        if self.split_rereads >= _REREADS_MOST:
+            self.flag("ask", "parse.too_deep", "too many values split into words to read")
+            return
+        self.split_rereads += 1
+        said, ends, limits = len(self.reasons), len(self.grep_ends), self._line_limits()
+        self.splitting = True
+        try:
+            self._read(text, depth)
+        except _OutOfTime:
+            del self.reasons[said:], self.findings[said:], self.places[said:]
+            return
+        finally:
+            self.splitting = False
+            del self.grep_ends[ends:]
+            self._put_back(limits)
+        self._drop_repeats(start, said, by_line=True)
 
     def _known_changed(self) -> frozenset:
         """The `known_env` names the code judged now may set before a program it starts reads
@@ -4023,6 +4096,40 @@ def _without_background_sets(text: str) -> Optional[str]:
         return None
     for start, end in reversed(spans):
         data = data[:start] + b"_bdx_background=_" + b"\\\n" * data[start:end].count(b"\n") + data[end:]
+    return data.decode("utf-8", "replace")
+
+
+_IFS_BLANKS = re.compile(r"[ \t\n]+")  # what bash splits a value at, with IFS as it starts
+_NAME_BYTE = re.compile(rb"\w")
+
+
+def _split_values(text: str, root: Node, env: dict) -> Optional[str]:
+    """`text` with each `$X` or `${X}` that stands where words are split (`_splits`), and whose
+    value is known (`_lookup`) and holds a space, tab or line break, replaced by the words bash
+    splits it into: each as it is when plain (`_SPLIT_PLAIN`, a glob still a glob), else in single
+    quotes, so nothing in it is expanded again. A blank at either end of the value stays, so the
+    word it touches stays apart; after a name (`$D$F`) the words start with `''`, so the first is
+    not read as part of that name. None when there is none."""
+    if not env:
+        return None
+    data = text.encode("utf-8")
+    edits = []
+    for node in _walk(root):
+        if node.type not in ("simple_expansion", "expansion") or not _splits(node):
+            continue
+        value = _lookup(node, env)
+        if value is None or not _IFS_BLANKS.search(value):
+            continue
+        words = [w.encode("utf-8") for w in _IFS_BLANKS.split(value) if w]
+        new = b" ".join(w if _SPLIT_PLAIN.fullmatch(w) else _single_quoted(w) for w in words)
+        new = (b" " if _IFS_BLANKS.match(value) else b"") + new + (b" " if _IFS_BLANKS.search(value[-1]) else b"")
+        if node.start_byte and _NAME_BYTE.match(data, node.start_byte - 1) and _NAME_BYTE.match(new):
+            new = b"''" + new
+        edits.append((node.start_byte, node.end_byte, new or b" "))
+    if not edits:
+        return None
+    for start, end, new in sorted(edits, reverse=True):
+        data = data[:start] + new + data[end:]
     return data.decode("utf-8", "replace")
 
 
