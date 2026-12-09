@@ -52,6 +52,34 @@ def test_the_guard_runs_on_the_same_tools_as_in_claude_code_and_on_applypatch():
     assert droid[None][0] == claude[None][0] | {"ApplyPatch"}
 
 
+def test_every_file_tool_the_tree_names_gets_a_decision(monkeypatch):
+    # A file tool's hook lets the call through when the guard has nothing to say, so a tool named in
+    # the matcher that the guard does not judge is a hole: each one is refused on a secret or settings file.
+    pytest.importorskip("tree_sitter_bash")
+    from boxdawn_guard import command_hook
+    monkeypatch.setenv("HOME", "/home/me")
+    monkeypatch.setenv("USERPROFILE", "/home/me")
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "English")
+    monkeypatch.setattr(command_hook.os.path, "expanduser", lambda p: "/home/me" + p[1:] if p.startswith("~") else p)
+    cwd, settings = "/home/me/proj", "/home/me/proj/.factory/settings.json"
+    inputs = {
+        "Read": {"file_path": cwd + "/.env"},
+        "Grep": {"pattern": "KEY", "path": cwd + "/.env"},
+        "Write": {"file_path": settings, "content": "{}"},
+        "Edit": {"file_path": settings, "old_str": "a", "new_str": "b"},
+        "MultiEdit": {"file_path": settings, "edits": [{"old_string": "a", "new_string": "b"}]},
+        "ApplyPatch": {"input": f"*** Begin Patch\n*** Add File: {settings}\n+{{}}\n*** End Patch\n"},
+    }
+    droid_name = {"Write": "Create"}  # Droid's own name for it; the matcher's `Write` reaches it
+    (names, _), = [v for k, v in _guard_entries(_json(_DROID, "hooks", "hooks.json")).items() if k is None]
+    assert names == set(inputs)
+    for name in names:
+        payload = {"session_id": "s", "cwd": cwd, "permission_mode": "auto-high", "hook_event_name": "PreToolUse",
+                   "tool_name": droid_name.get(name, name), "tool_input": inputs[name]}
+        out = command_hook.decide(command_hook._as_claude(payload))
+        assert out is not None and out["hookSpecificOutput"]["permissionDecision"] == "deny", name
+
+
 def test_only_the_events_droid_runs():
     # Droid warns at every session about an event it does not know (PreSkillShellCommand); Claude
     # Code's other entries (Antigravity's tools, the CI notice) have no place there.
