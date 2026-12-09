@@ -164,3 +164,17 @@ def test_a_script_it_runs_is_not_followed(project):
     write(project, "scripts/y.sh", HOME_WIPE)
     assert judge(project, "bash scripts/x.sh").decision is None
     assert judge(project, "bash scripts/y.sh").decision == "ask"
+
+
+@pytest.mark.parametrize("first", [
+    "X=1 & echo hi; bash a1.sh; bash a2.sh; bash a3.sh; bash a4.sh",
+    "X=1 & echo hi; bash a1.sh; bash a2.sh; bash a3.sh; bash a4.sh; bash a5.sh; bash a6.sh; bash a7.sh",
+    "TMPDIR=/x bash a1.sh; bash a2.sh; bash a3.sh; bash a4.sh",
+])
+def test_a_second_reading_leaves_the_scripts_after_it_read_as_before(project, first):
+    # The code before is read twice (in the background, a value a program reads changed): the
+    # second reading spends none of the line's looks for scripts.
+    write(project, "x.sh", HOME_WIPE)
+    v = evaluate(f"bash -c '{first}'; bash x.sh", cwd=str(project), home=os.path.expanduser("~"),
+                 rules=RULES, known_env={"TMPDIR": "/tmp"})
+    assert v.decision == "ask" and "script.refused" in {f.rule for f in v.findings}, v.reasons

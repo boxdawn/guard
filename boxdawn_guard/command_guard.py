@@ -1159,7 +1159,10 @@ class _Judge:
         what runs after it has the value from before. The code is read as it is, which takes the
         value as set, and once more with each such assignment as one that sets nothing the code
         uses. That reading only adds too. In a script read from disk it is done for the script's
-        own text only, after the first reading, so it never leaves the first reading unfinished."""
+        own text only, after the first reading, so it never leaves the first reading unfinished.
+
+        Neither second reading keeps what it used of the line's limits on reading (`_line_limits`):
+        what the line goes on to read after it is read as it would be without it."""
         start = len(self.reasons)
         self._run(text, depth)
         if "=" not in text or not _BACKGROUND.search(text) or depth > _MAX_DEPTH or (self.deadline and depth):
@@ -1171,7 +1174,7 @@ class _Judge:
             self.flag("ask", "parse.too_deep", "too many values set in the background to read")
             return
         self.background_rereads += 1
-        said, ends = len(self.reasons), len(self.grep_ends)
+        said, ends, limits = len(self.reasons), len(self.grep_ends), self._line_limits()
         try:
             self._run(quiet, depth)
         except _OutOfTime:  # a script's time ran out: what the first reading found stands
@@ -1179,6 +1182,7 @@ class _Judge:
             return
         finally:
             del self.grep_ends[ends:]  # where a `grep` ends in the rewritten code, not in the line typed
+            self._put_back(limits)
         self._drop_repeats(start, said)
 
     def _run(self, text: str, depth: int) -> None:
@@ -1195,12 +1199,27 @@ class _Judge:
                 self.rereads += 1
                 start = len(self.reasons)
                 self._read(text, depth)
-                said = len(self.reasons)
+                said, limits = len(self.reasons), self._line_limits()
                 self.known_changed = changed
-                self._read(text, depth)
+                try:
+                    self._read(text, depth)
+                finally:
+                    self._put_back(limits)
                 self._drop_repeats(start, said)
         finally:
             self.known_changed, self.line_text = outer
+
+    def _line_limits(self) -> tuple:
+        """What the line has used so far of its limits on reading: scripts looked for on disk (how
+        many, which, and by when they must be read), rereads of changed values, and looks for a
+        download. A second reading of code puts them back as it found them (`_put_back`), so what
+        the first reading goes on to read is read as it was before that second reading."""
+        return (self.scripts_read, set(self.scripts_seen), self.script_deadline, self.ps_stdin_scripts,
+                self.rereads, list(self.fetched), set(self.fetch_said), self.fetch_looks)
+
+    def _put_back(self, limits: tuple) -> None:
+        (self.scripts_read, self.scripts_seen, self.script_deadline, self.ps_stdin_scripts,
+         self.rereads, self.fetched, self.fetch_said, self.fetch_looks) = limits
 
     def _drop_repeats(self, start: int, said: int) -> None:
         """Drop from what was said after `said` what the reading from `start` said already."""
