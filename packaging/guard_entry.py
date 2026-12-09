@@ -1,5 +1,9 @@
-import os
-import sys
+from boxdawn_guard import hook_time
+
+hook_time.start()  # first: a line is decided within its time from here (`hook_time.LINE_SECONDS`)
+
+import os  # noqa: E402
+import sys  # noqa: E402
 
 if sys.argv[1:2] == ["fetch-rules"]:
     # Session start. stderr only: a SessionStart hook's stdout goes into
