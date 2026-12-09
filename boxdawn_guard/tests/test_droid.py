@@ -1,5 +1,6 @@
 """Factory Droid runs this plugin's hooks with two tools of its own name (`Execute` for Bash,
-`Create` for Write; `Read` and `Edit` as in Claude Code) and the same input keys. In none of its
+`Create` for Write; `Read` and `Edit` as in Claude Code) and the same input keys, but for `Grep`'s globs
+(`glob_pattern`). In none of its
 permission modes does a hook's ask reach the person (Droid's own permissions decide, they let
 read-only tools through, and `droid exec` ran the call), so a Droid call's ask is a deny."""
 from __future__ import annotations
@@ -10,7 +11,7 @@ import pytest
 
 pytest.importorskip("tree_sitter_bash")
 
-from boxdawn_guard import command_hook, messages_ko  # noqa: E402
+from boxdawn_guard import command_hook, messages_ko, secret_files  # noqa: E402
 
 CWD = "/home/me/proj"
 
@@ -123,6 +124,44 @@ def test_a_recursive_grep_keeps_secret_files_out():
     assert said(out) is None
     command = out["hookSpecificOutput"]["updatedInput"]["command"]
     assert "--exclude=.env" in command and out["hookSpecificOutput"]["updatedInput"]["summary"] == "x"
+
+
+EXCLUDES = list(secret_files.SEARCH_EXCLUDES)
+
+
+@pytest.mark.parametrize("given, kept", [
+    (None, []),
+    ("*.ts", ["*.ts"]),
+    (["*.ts", "*.tsx"], ["*.ts", "*.tsx"]),
+    ("", []),
+])
+@pytest.mark.parametrize("mode", MODES)
+def test_droids_grep_gets_the_secret_files_left_out_in_glob_pattern(given, kept, mode):
+    # Measured with droid 1.29.0: its Grep reads `glob_pattern` (each one ripgrep `--glob`) and not `glob`.
+    tool_input = {"pattern": "KEY", "output_mode": "content", **({} if given is None else {"glob_pattern": given})}
+    out = command_hook.decide(droid("Grep", mode, **tool_input))["hookSpecificOutput"]
+    assert "permissionDecision" not in out
+    changed = out["updatedInput"]
+    assert changed["glob_pattern"] == kept + EXCLUDES and "glob" not in changed
+    assert {k: v for k, v in changed.items() if k != "glob_pattern"} == \
+        {k: v for k, v in tool_input.items() if k != "glob_pattern"}
+
+
+def test_droids_grep_sent_back_as_changed_is_not_changed_again():
+    changed = command_hook.decide(droid("Grep", pattern="KEY"))["hookSpecificOutput"]["updatedInput"]
+    assert command_hook.decide(droid("Grep", **changed)) is None
+
+
+def test_a_glob_pattern_cannot_hide_behind_the_excludes():
+    out = command_hook.decide(droid("Grep", pattern="KEY", glob_pattern=[*EXCLUDES, ".env"]))["hookSpecificOutput"]
+    assert out["updatedInput"]["glob_pattern"][-len(EXCLUDES):] == EXCLUDES
+
+
+def test_claude_codes_grep_still_gets_glob():
+    claude = {"tool_name": "Grep", "tool_input": {"pattern": "KEY"}, "cwd": CWD, "permission_mode": "default",
+              "hook_event_name": "PreToolUse"}
+    changed = command_hook.decide(claude)["hookSpecificOutput"]["updatedInput"]
+    assert changed["glob"] == " ".join(EXCLUDES) and "glob_pattern" not in changed
 
 
 def test_going_back_to_a_snapshot_says_why_in_droids_terms():

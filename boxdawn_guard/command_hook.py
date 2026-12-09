@@ -121,21 +121,31 @@ def _with_secret_folder(paths: list[str], tool_input: dict, cwd: str | None) -> 
     return [p for p in paths if not isinstance(path, str) or p != path.strip()] + [found]
 
 
-def _search_without_secrets(tool: str, tool_input: dict, cwd: str | None) -> dict | None:
+def _search_without_secrets(tool: str, tool_input: dict, cwd: str | None, droid: bool = False) -> dict | None:
     """`Grep` over a folder reads `.env` without naming it, and a window on every
-    such search would be too many. No decision: the normal permission flow stays."""
+    such search would be too many. No decision: the normal permission flow stays.
+    Droid's `Grep` takes its globs in `glob_pattern` (see `_DROID_TOOLS`)."""
     if tool != "Grep":
         return None
     roots = _search_roots(tool_input, cwd)
     if _one_file(roots):
         return None
-    glob = tool_input.get("glob")
-    excludes = " ".join(secret_files.search_excludes(*roots))
-    if isinstance(glob, str) and glob.endswith(excludes):  # sent back as we changed it; the last glob wins
-        return None
+    if droid:
+        given = tool_input.get("glob_pattern")
+        given = [given] if isinstance(given, str) and given else list(given) if isinstance(given, list) else []
+        excludes = list(secret_files.search_excludes(*roots))
+        if given[-len(excludes):] == excludes:  # sent back as we changed it; the last glob wins
+            return None
+        changed = {**tool_input, "glob_pattern": given + excludes}
+    else:
+        glob = tool_input.get("glob")
+        excludes = " ".join(secret_files.search_excludes(*roots))
+        if isinstance(glob, str) and glob.endswith(excludes):  # sent back as we changed it; the last glob wins
+            return None
+        changed = {**tool_input, "glob": f"{glob} {excludes}" if isinstance(glob, str) and glob else excludes}
     return {"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
-        "updatedInput": {**tool_input, "glob": f"{glob} {excludes}" if isinstance(glob, str) and glob else excludes},
+        "updatedInput": changed,
         "additionalContext": messages_ko.SEARCH_NOTE if _korean() else
                              "Boxdawn guard keeps secret files such as .env out of folder searches, "
                              "so a file may be missing here. Give a file's path to search it.",
@@ -269,10 +279,13 @@ _GROK_CUT = "_bdx_grok_cut"  # Grok cut a string in the input short (`toolInputT
 
 
 # Factory Droid runs Claude Code plugins' hooks too, with its own names for two tools and the same
-# input keys (docs.factory.com/reference/hooks-reference; measured with droid 1.29.0 on Linux and
-# Windows). On Windows `Execute` runs the command in PowerShell: pwsh.exe where there is one, else
-# Windows PowerShell (its build tries them in that order; measured 12-09: `$PSVersionTable` read,
-# `%COMSPEC%` not, with Git Bash on the PATH). There it is judged as a `PowerShell` call.
+# keys for the paths and commands judged here (docs.factory.com/reference/hooks-reference; measured
+# with droid 1.29.0 on Linux and Windows). Not the same: `Grep` takes its globs in `glob_pattern`, one
+# glob or a list, each one ripgrep `--glob`, and does not read a `glob` key (measured 12-09); `Edit`
+# says `old_str`/`new_str`, which nothing here reads. On Windows `Execute` runs the command in
+# PowerShell: pwsh.exe where there is one, else Windows PowerShell (its build tries them in that
+# order; measured 12-09: `$PSVersionTable` read, `%COMSPEC%` not, with Git Bash on the PATH). There
+# it is judged as a `PowerShell` call.
 _DROID_TOOLS = {"Execute": "Bash", "Create": "Write"}
 _DROID_POWERSHELL = os.name == "nt"
 _DROID_TOOL = "_bdx_droid_tool"  # the name Droid gave the tool, kept for the reason
@@ -431,7 +444,7 @@ def _decide(payload: dict) -> dict | None:
         if tool == "Grep":
             paths = _with_secret_folder(paths, tool_input, payload.get("cwd"))
         if not paths:
-            return _search_without_secrets(tool, tool_input, payload.get("cwd"))
+            return _search_without_secrets(tool, tool_input, payload.get("cwd"), _from_droid(payload))
     elif tool not in ("Bash", "PowerShell"):
         return None
     elif not isinstance(tool_input.get("command"), str):
@@ -488,7 +501,7 @@ def _decide(payload: dict) -> dict | None:
     if verdict is None or verdict.decision is None:
         if tool == "Bash":
             return _grep_without_secrets(tool_input, verdict.grep_ends, payload.get("cwd"))
-        return _search_without_secrets(tool, tool_input, payload.get("cwd"))
+        return _search_without_secrets(tool, tool_input, payload.get("cwd"), droid)
     if not droid and _undo_can_take(payload, tool, verdict):
         payload[_SNAPSHOT_TAKEN] = True  # one snapshot per call: `_snapshot_before` takes no second one
         try:
