@@ -1123,6 +1123,7 @@ class _Judge:
     background_rereads: int = 0  # code read once more for its assignments run in the background (`run`)
     made_links: list[str] = field(default_factory=list)  # by this same command: not on disk yet
     reals: dict = field(default_factory=dict)
+    real_dirs: dict = field(default_factory=dict)  # where folders lead, for the settings checks (`_turns_off`)
     secret_answers: dict = field(default_factory=dict)  # `_is_secret`'s, by its question
     grep_ends: list[int] = field(default_factory=list)
     fetched: list = field(default_factory=list)  # [(keys of a file this line downloaded, the name shown)]
@@ -2097,7 +2098,7 @@ class _Judge:
         def changes(path: str, base: str, matched: bool = False) -> bool:
             path, base = self._native(self._joined(path, base)), self._native(base)
             return check(path, cwd=base, home=home, windows=self._windows,
-                         real_folders=folders if matched else None, looked=paths)
+                         real_folders=folders if matched else None, looked=paths, real_dirs=self.real_dirs)
 
         return self._changes_from_workdirs(named, glob, changes, lambda n, p: by_name(n), globbed)
 
