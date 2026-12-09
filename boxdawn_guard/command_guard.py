@@ -355,17 +355,31 @@ def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
                                known_env=known_env)
     # A line that defines a function and calls it is read once more with each call replaced by
     # the function's body, the call's words in place of `$1`, `$@` …: that reading only adds too.
-    if _strength(verdict) == _strength_most or not _DEFINES_FUNCTION.search(command):
-        return verdict
+    kw = dict(cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
+    if _strength(verdict) != _strength_most and _DEFINES_FUNCTION.search(command):
+        verdict = _inlined_reading(verdict, command, False, **kw)
+    # An alias it defines is read as a function (`_aliases_as_functions`), in a reading of its own.
+    if _strength(verdict) != _strength_most and _DEFINES_ALIAS.search(command):
+        verdict = _inlined_reading(verdict, command, True, **kw)
+    return verdict
+
+
+def _inlined_reading(verdict: Verdict, command: str, aliases: bool, *, cwd: str, home: str,
+                     rules: CommandRules, unattended: bool, known_env: dict[str, str] | None) -> Verdict:
+    """`verdict`, with what the line is found to do when read with the functions it defines put in
+    where they are called (`_inline_functions`); with `aliases`, its aliases read as functions too."""
     # It gets `_INLINE_SECONDS` of the line's time: past them, the line is asked about without it.
     line = _LINE_TIME.get()
     share = _LineTime(min(line.deadline, time.monotonic() + _INLINE_SECONDS), [])
     token = _LINE_TIME.set(share)
     try:
         try:
-            inlined = _inline_functions(command)
+            text, defined = (_aliases_as_functions(command) or (None, [])) if aliases else (command, [])
+            inlined = None if text is None else _inline_functions(text)
             if inlined is None:
                 return verdict
+            for d in defined:  # the calls are put in: the definitions do nothing themselves
+                inlined = inlined.replace(d, ":")
         except _TooMuchToInline:
             return _stronger_of(verdict, _asked(_TOO_MANY_FUNCTIONS, unattended))
         except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
@@ -378,7 +392,7 @@ def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     except _TooLong:
         found = [verdict, *map(_unplaced, share.found)]
         if time.monotonic() > line.deadline:
-            line.found += found[1:]
+            line.found += found  # `verdict` too: it may hold what an earlier such reading found
             raise
         hook_time.cuts += 1
         return _found_and_asked(found, _TOO_MANY_FUNCTIONS, unattended)
@@ -459,6 +473,9 @@ _strength_most = (_LEVEL["deny"], True)
 
 # A function defined on the line (`f() { cp "$@"; }`, `function f { … }`) and called there.
 _DEFINES_FUNCTION = re.compile(r"\(\s*\)|\bfunction\s")
+# An alias defined on the line (`alias q='rm -rf'`): read as a function (`_aliases_as_functions`).
+_DEFINES_ALIAS = re.compile(r"\balias\b")
+_ALIAS_NAME = re.compile(rb"[A-Za-z_][\w.+@:-]*")  # a name that also reads as a function's
 _INLINE_DEPTH = 16           # a call in a body, in a body …: deeper, the line is asked about
 _INLINED_BYTES_MOST = 32000  # what the bodies put in add, a call at least `_INLINE_CALL_BYTES`: more, the same
 _INLINE_CALL_BYTES = 16
@@ -617,6 +634,72 @@ def _inline_functions(command: str) -> Optional[str]:
         if data == root.text or not _readable(data):
             return None
     return data.decode("utf-8", "replace")
+
+
+def _aliases_as_functions(command: str) -> Optional[tuple[str, list[str]]]:
+    """The line with each `alias NAME=VALUE` on it read as the function `NAME() { VALUE "$@" }`:
+    a later `NAME words` runs `VALUE words`, as the shell puts an alias's
+    text in place of its name. With it, those definitions as written: an alias does nothing until
+    it is used, so they are not judged as a function's body is (`_inlined_reading`). None when it
+    defines none. Read whether the shell expands aliases or not (bash only with `shopt -s
+    expand_aliases`, zsh always), and on the line that defines them too (bash expands them from the
+    next line on): this reading only adds. A value that starts with the alias's own name runs that
+    command (`alias rm='rm -i'`): the shell does not expand an alias in its own text, so it is
+    called with `command`, which no function stands for. Other values are left as they were."""
+    if not _DEFINES_ALIAS.search(command):
+        return None
+    root = _parse(command).root_node
+    edits = []
+    for n in _walk(root):
+        head = n.child_by_field_name("name") if n.type == "command" else None
+        if head is None or not head.named_children:
+            continue
+        words = [head.named_children[0], *_arguments(n)]
+        while words and _value(words[0]) in ("command", "builtin"):  # `builtin alias …`
+            words = words[1:]
+        if not words or _value(words[0]) != "alias":  # `\alias`, `'alias'` too
+            continue
+        defined = []
+        for word in words[1:]:
+            text = _written_out(word)
+            if text is None or b"=" not in text:
+                continue
+            name, value = text.split(b"=", 1)
+            if not _ALIAS_NAME.fullmatch(name):
+                continue
+            if re.match(rb"\s*" + re.escape(name) + rb"(?![^\s;&|()<>])", value):
+                value = b"command " + value.lstrip()
+            function = name + b"() { " + value + b' "$@"\n}'
+            if _one_function(function):
+                defined.append(function)
+        if defined:
+            edits.append((n.start_byte, n.end_byte, b"\n".join(defined)))
+    if not edits:
+        return None
+
+    def put(chosen: list) -> bytes:
+        out, at = [], 0
+        for start, end, new in chosen:
+            out += [root.text[at:start], new]
+            at = end
+        return b"".join(out + [root.text[at:]])
+    data = put(edits)
+    if not root.has_error and not _readable(data):  # leave out the ones that make it unreadable
+        if len(edits) > _INLINE_RETRIES_MOST:
+            raise _TooMuchToInline
+        edits = [e for e in edits if _readable(put([e]))]
+        data = put(edits)
+        if data == root.text:
+            return None
+    return data.decode("utf-8", "replace"), [new.decode("utf-8", "replace") for _, _, new in edits]
+
+
+def _one_function(data: bytes) -> bool:
+    """`data` reads as one function's definition and nothing more: an alias's value put in it
+    opens no quote or group that the rest of the line would close."""
+    _on_time()
+    root = _parse(data.decode("utf-8", "replace")).root_node
+    return not root.has_error and [c.type for c in root.named_children] == ["function_definition"]
 
 
 def _readable(data: bytes) -> bool:
