@@ -17,18 +17,27 @@ on:
   workflow_dispatch:
 
 jobs:
-  latest:
+  # Two jobs: neither holds the other back when it fails (an expired NPM_TOKEN, a
+  # release that cannot be marked), and the job with NPM_TOKEN gets no write rights.
+  release:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write  # gh release edit
     steps:
       - uses: actions/checkout@v4
-      # Before npm, so that an expired NPM_TOKEN does not hold it back.
       - name: mark the release the marketplace names as latest
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash packaging/release_latest.sh
+
+  latest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
