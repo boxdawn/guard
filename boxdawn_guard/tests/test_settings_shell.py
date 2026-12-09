@@ -95,6 +95,74 @@ def test_many_matches_look_their_folder_up_once(tmp_path, monkeypatch):
     assert "git.push_force" in {f.rule for f in v.findings}, v.findings
 
 
+def test_many_named_paths_that_are_not_there_look_their_folder_up_once(tmp_path, monkeypatch):
+    """A path with nothing at it is looked up by its folder, once: a script that removes many build
+    folders by name costs a look at each, not a look up of each."""
+    import boxdawn_guard.settings_paths as sp
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "clean.sh").write_text("".join(f"rm -rf ./build/d{n}\n" for n in range(400)))
+    (proj / "late.sh").write_text("git push --force origin main\n")
+    looked = []
+    real = os.path.realpath
+    monkeypatch.setattr(sp.os.path, "realpath", lambda p, *a, **k: looked.append(p) or real(p, *a, **k))
+    cwd, home = str(proj).replace("\\", "/"), str(tmp_path / "home").replace("\\", "/")
+    assert evaluate("rm -rf " + " ".join(f"build/d{n}" for n in range(400)), cwd=cwd, home=home,
+                    rules=RULES).decision is None
+    assert len(looked) < 20, len(looked)
+    looked.clear()
+    v = evaluate("bash clean.sh; bash late.sh", cwd=cwd, home=home, rules=RULES)
+    assert "git.push_force" in {f.rule for f in v.findings}, v.findings
+    assert len(looked) < 40, len(looked)
+
+
+def _link_folder(link, target):
+    if sys.platform == "win32":
+        import _winapi  # a junction: made without Windows' rights to make a link
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target)
+
+
+def test_a_path_with_nothing_at_it_leads_where_realpath_says(tmp_path):
+    """`_realpath` with its folders kept gives what `os.path.realpath` gives, through a linked folder,
+    a broken link, folders that are not there, `.` and `..`."""
+    import boxdawn_guard.settings_paths as sp
+    claude = tmp_path / "real" / ".claude"
+    claude.mkdir(parents=True)
+    (claude / "settings.json").write_text("{}")
+    proj = tmp_path / "proj"
+    (proj / "src").mkdir(parents=True)
+    _link_folder(proj / "cfg", claude)
+    names = ["cfg/settings.json", "cfg/settings.local.json", "cfg/none/settings.json", "build/d1",
+             "build/x/y", "cfg", "cfg/", "cfg/.", "cfg/..", "src/../cfg/settings.local.json",
+             "gone/../cfg/settings.local.json", "./cfg/./a.json", "settings.json", "src/a", "src"]
+    if sys.platform != "win32":
+        (proj / "broken").symlink_to(tmp_path / "nowhere")
+        (proj / "src" / "s.json").symlink_to(claude / "settings.json")
+        names += ["broken", "broken/x", "gone/../src/s.json", "/" + str(proj) + "/cfg/a.json", "//x"]
+    real_dirs = {}
+    for _ in range(2):  # and again with the folders kept from the first round
+        for name in names:
+            full = os.path.join(str(proj), name)
+            assert sp._realpath(full, real_dirs) == os.path.realpath(full), name
+    assert real_dirs
+
+
+@pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+def test_a_settings_file_through_a_linked_folder_asks_there_or_not(tmp_path, name):
+    """Through a linked folder, whether the file is there (looked up whole) or not (by its folder)."""
+    claude = tmp_path / "real" / ".claude"
+    claude.mkdir(parents=True)
+    (claude / "settings.json").write_text("{}")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    _link_folder(proj / "cfg", claude)
+    cwd, home = str(proj).replace("\\", "/"), str(tmp_path / "home").replace("\\", "/")
+    for command in (f"rm -f cfg/{name}", f"rm -rf ./build/d1; cp a.json ./cfg/{name}"):
+        assert judged(command, cwd=cwd, home=home)[1], command  # (on Windows the folder is outside: denied)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="`//host` is a share on Windows only")
 @pytest.mark.parametrize("path", ["//host/share/x", "\\\\host\\share\\x", "//?/UNC/host/share/x"])
 def test_a_path_on_another_computer_is_not_looked_up(path, monkeypatch):

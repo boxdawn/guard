@@ -104,26 +104,31 @@ def _readers(path: str, cwd: str, home: str, windows: bool) -> list:
 
 
 def changes_guard_off(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt",
-                      real_folders: Optional[dict] = None, looked: Optional[dict] = None) -> bool:
+                      real_folders: Optional[dict] = None, looked: Optional[dict] = None,
+                      real_dirs: Optional[dict] = None) -> bool:
     """For a shell command: whether writing, moving or removing `path`, or putting something in it
     (a folder), changes a file `_turns_guard_off` counts. Read as `writes_guard_off` reads a path,
     and by where it leads on this disk (`_real_text`). `real_folders`, for many paths in a few
     folders (what a glob matches): a folder looked up is kept there and only the folder is looked
     up, once; the last part is put after where it leads. `looked`: where a path leads, kept there
-    for the next check of the same path (`changes_droid_off`). A text with no `claude` in it can be
-    none of these, so it is not read further: most paths a command writes cost a look at their letters."""
-    return _changes(path, cwd, home, windows, real_folders, looked, "claude", lambda t: _turns_guard_off(t, {}))
+    for the next check of the same path (`changes_droid_off`). `real_dirs`: where folders lead, kept
+    there for the next path with nothing at it in the same folder (`_realpath`). A text with no
+    `claude` in it can be none of these, so it is not read further: most paths a command writes cost
+    a look at their letters."""
+    return _changes(path, cwd, home, windows, real_folders, looked, "claude", lambda t: _turns_guard_off(t, {}),
+                    real_dirs)
 
 
 def changes_droid_off(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt",
-                      real_folders: Optional[dict] = None, looked: Optional[dict] = None) -> bool:
+                      real_folders: Optional[dict] = None, looked: Optional[dict] = None,
+                      real_dirs: Optional[dict] = None) -> bool:
     """As `changes_guard_off`, for a Factory Droid settings, hooks or plugin file (`_droid_config`): a
     text with no `factory` in it is not read further."""
-    return _changes(path, cwd, home, windows, real_folders, looked, "factory", _droid_config)
+    return _changes(path, cwd, home, windows, real_folders, looked, "factory", _droid_config, real_dirs)
 
 
 def _changes(path: str, cwd: str, home: str, windows: bool, real_folders: Optional[dict],
-             looked: Optional[dict], word: str, counts) -> bool:
+             looked: Optional[dict], word: str, counts, real_dirs: Optional[dict] = None) -> bool:
     # `looked` keeps each text read, by what it was read from, for the other check of the same path.
     looked = {} if looked is None else looked
     texts = []
@@ -135,8 +140,10 @@ def _changes(path: str, cwd: str, home: str, windows: bool, real_folders: Option
     if windows == (os.name == "nt"):
         if real_folders is None:
             if (path, cwd) not in looked:
-                looked[(path, cwd)] = _real_text(path, cwd, home, windows)
-            texts.append(looked[(path, cwd)])
+                looked[(path, cwd)] = _real_path(path, cwd, home, real_dirs)
+            real = looked[(path, cwd)]
+            if real and word in real.lower():  # as for a glob's match below
+                texts.append(_path_text(real, cwd, home, windows=True) if windows else _posix_text(real, cwd, home))
         else:
             folder, _, last = path.replace("\\", "/").rstrip("/").rpartition("/")
             if folder not in real_folders:
@@ -256,8 +263,16 @@ def writes_opencode_off(path: str, *, cwd: str, home: str, opencode_dirs: Option
 
 
 def _real_text(path: str, cwd: str, home: str, windows: bool) -> str:
-    """Where `path` leads on this disk (`os.path.realpath`), read as the other readers read a path;
-    "" for a path on another computer (`_remote`), which is not looked up."""
+    """Where `path` leads on this disk (`_real_path`), read as the other readers read a path."""
+    real = _real_path(path, cwd, home)
+    if not real:
+        return ""
+    return _path_text(real, cwd, home, windows=True) if windows else _posix_text(real, cwd, home)
+
+
+def _real_path(path: str, cwd: str, home: str, real_dirs: Optional[dict] = None) -> str:
+    """Where `path` leads on this disk (`os.path.realpath`); "" for a path on another computer
+    (`_remote`), which is not looked up. `real_dirs`: see `_realpath`."""
     path = path.strip()
     if path == "~" or path.startswith(("~/", "~\\")):
         path = home + path[1:]
@@ -265,10 +280,33 @@ def _real_text(path: str, cwd: str, home: str, windows: bool) -> str:
     if _remote(full):
         return ""
     try:
-        real = os.path.realpath(full)
+        return _realpath(full, real_dirs)
     except (OSError, ValueError):
         return ""
-    return _path_text(real, cwd, home, windows=True) if windows else _posix_text(real, cwd, home)
+
+
+def _realpath(full: str, real_dirs: Optional[dict]) -> str:
+    """`os.path.realpath(full)`. With `real_dirs`, a path with nothing at its last part (not even a
+    broken link) is where its folder leads with that part put after, which is what realpath gives
+    it: the folder is looked up once and kept there. A command naming many files that are not there
+    in a few folders (`rm -rf build/d1 … build/d999`) then costs one look at each and one look up
+    of each folder, not a look up of each (a handle opened on Windows for each part of the path)."""
+    if real_dirs is not None:
+        if os.name == "nt":
+            full = os.path.normpath(full)  # as realpath and Windows read it there first
+        folder, last = os.path.split(full)
+        # Elsewhere `..` after a part that is not there is not there to the system, but realpath goes
+        # on past it: such a path is looked up whole.
+        if folder and last and last != "." and ".." not in full.replace("\\", "/").split("/"):
+            try:
+                os.lstat(full)
+            except FileNotFoundError:
+                if folder not in real_dirs:
+                    real_dirs[folder] = os.path.realpath(folder)
+                return os.path.join(real_dirs[folder], last)
+            except (OSError, ValueError):
+                pass  # looked up whole, as before
+    return os.path.realpath(full)
 
 
 _DRIVE_REMOTE = 4  # GetDriveTypeW
