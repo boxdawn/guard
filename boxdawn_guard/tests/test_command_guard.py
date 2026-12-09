@@ -131,6 +131,17 @@ def test_spelled_out_deny_shows_beside_an_unattended_ask():
     assert {"git.push_force", "secret.read"} <= {f.rule for f in v.findings}
 
 
+@pytest.mark.parametrize("command", ["cat $'.env'; echo x > .claude/settings.json",
+                                     "cat $(echo .env); git reset --hard"])
+def test_a_spelled_out_rule_stays_beside_an_ask_as_strong(command):
+    """Where both readings ask, a rule only the second finds stays: a host answers by it
+    (Codex refuses a secret file read with someone there, and lets another ask through)."""
+    v = evaluate(command, cwd=CWD, home=HOME, rules=RULES, known_env=KNOWN_ENV)
+    first = {"claude.settings"} if "claude" in command else {"git.reset_hard"}
+    assert v.decision == "ask" and {f.rule for f in v.findings} == first | {"secret.read"}
+    assert len(v.reasons) == len(v.findings) and (not v.places or len(v.places) == len(v.reasons))
+
+
 def test_spelled_out_findings_keep_their_count():
     twice = evaluate("git push $(echo -f); git push $(echo -f)", cwd=CWD, home=HOME, rules=RULES,
                      known_env=KNOWN_ENV)
