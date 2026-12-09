@@ -833,8 +833,34 @@ def _with_arguments(target: Node, words: list[Node], most: int = _INLINED_BYTES_
     return b"".join(out + [target.text[at - target.start_byte:]])
 
 
+def _background_twice(judged: Callable[[], Optional[Verdict]]) -> Optional[Verdict]:
+    """A line is judged first without the background reading of `_Judge.run`, as versions up
+    to 0.4.36 judged it: nothing that reading does can make this one read less. Only where it
+    met an assignment run in the background, the line is judged again with that reading, and
+    used where it decides more (`_stronger_of`)."""
+    seen: list = []
+    token = _BACKGROUND_SEEN.set(seen)
+    try:
+        first = judged()
+    finally:
+        _BACKGROUND_SEEN.reset(token)
+    if first is None or not seen or _strength(first) == _strength_most:
+        return first
+    try:
+        second = judged()
+    except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
+        return first
+    return first if second is None else _stronger_of(first, second)
+
+
 def _evaluate_once(command: str, *, cwd: str, home: str, rules: CommandRules,
                    unattended: bool = False, known_env: dict[str, str] | None = None) -> Verdict:
+    return _background_twice(lambda: _judged_once(command, cwd=cwd, home=home, rules=rules,
+                                                  unattended=unattended, known_env=known_env))
+
+
+def _judged_once(command: str, *, cwd: str, home: str, rules: CommandRules,
+                 unattended: bool = False, known_env: dict[str, str] | None = None) -> Verdict:
     judge = _Judge(cwd=cwd, home=home, rules=rules, known_env=dict(known_env or {}), reads_scripts=True)
     try:
         judge.run(command, depth=0)
@@ -928,6 +954,9 @@ def _value(node: Node, env: dict | None = None) -> Value:
 # The second reading `evaluate` gives a line: `$'…'` decoded and `$(echo …)` replaced by
 # what it prints, where every word is known. Only ever added to the first reading.
 _FOLD: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_fold", default=False)
+# Set while a line is read without the background reading of `_Judge.run` (`_background_twice`):
+# a list, where each place that reading would have been done is noted instead.
+_BACKGROUND_SEEN: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("bdx_background_seen", default=None)
 _FOLDABLE = re.compile(r"\$'|\$\(|`")
 _ECHO_NESTED_MOST = 4  # `$(echo $(echo …))` deeper than this is left unread
 _ANSI_C = re.compile(r"\\(?:([abeEfnrtv\\'\"?])|([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})"
@@ -1162,13 +1191,19 @@ class _Judge:
         own text only, after the first reading, so it never leaves the first reading unfinished.
 
         Neither second reading keeps what it used of the line's limits on reading (`_line_limits`):
-        what the line goes on to read after it is read as it would be without it."""
+        what the line goes on to read after it is read as it would be without it. The line is
+        also judged once with no background reading at all (`_background_twice`): the time a
+        second reading takes cannot be given back."""
         start = len(self.reasons)
         self._run(text, depth)
         if "=" not in text or not _BACKGROUND.search(text) or depth > _MAX_DEPTH or (self.deadline and depth):
             return
         quiet = _without_background_sets(text)
         if quiet is None:
+            return
+        seen = _BACKGROUND_SEEN.get()
+        if seen is not None:  # the line's reading without it (`_background_twice`): only noted
+            seen.append(depth)
             return
         if self.background_rereads >= _REREADS_MOST:
             self.flag("ask", "parse.too_deep", "too many values set in the background to read")

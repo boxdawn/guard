@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("tree_sitter_bash")
 
-from boxdawn_guard import messages_ko  # noqa: E402
+from boxdawn_guard import command_guard, messages_ko  # noqa: E402
 from boxdawn_guard.command_guard import evaluate  # noqa: E402
 from boxdawn_guard.command_rules_source import default_command_rules  # noqa: E402
 
@@ -177,4 +177,12 @@ def test_a_second_reading_leaves_the_scripts_after_it_read_as_before(project, fi
     write(project, "x.sh", HOME_WIPE)
     v = evaluate(f"bash -c '{first}'; bash x.sh", cwd=str(project), home=os.path.expanduser("~"),
                  rules=RULES, known_env={"TMPDIR": "/tmp"})
+    assert v.decision == "ask" and "script.refused" in {f.rule for f in v.findings}, v.reasons
+
+
+def test_the_line_judged_with_no_background_reading_stands(project, monkeypatch):
+    # Even a background reading that kept what it spent cannot make the line read less.
+    monkeypatch.setattr(command_guard._Judge, "_put_back", lambda self, limits: None)
+    write(project, "x.sh", HOME_WIPE)
+    v = judge(project, "bash -c 'X=1 & echo hi; bash a1.sh; bash a2.sh; bash a3.sh; bash a4.sh'; bash x.sh")
     assert v.decision == "ask" and "script.refused" in {f.rule for f in v.findings}, v.reasons

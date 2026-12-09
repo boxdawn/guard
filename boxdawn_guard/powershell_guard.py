@@ -29,7 +29,7 @@ from typing import Callable, Optional
 from boxdawn_guard import secret_files
 from boxdawn_guard.command_guard import (
     CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _REREADS_MOST, _STDIN_FILES, _Judge, _OutOfTime,
-    _cmd_code, _code_or_file, _powershell_option, _strength, _strength_most, _stronger_of,
+    _background_twice, _cmd_code, _code_or_file, _powershell_option, _strength, _strength_most, _stronger_of,
 )
 
 Parse = Callable[[str], dict]
@@ -354,6 +354,14 @@ def _spells_out(tree: dict) -> bool:
 def _evaluate_powershell_once(command: str, *, cwd: str, home: str, rules: CommandRules,
                               unattended: bool = False, known_env: dict[str, str] | None = None,
                               parse: Parse = parse) -> Optional[Verdict]:
+    return _background_twice(lambda: _judged_powershell_once(command, cwd=cwd, home=home, rules=rules,
+                                                             unattended=unattended, known_env=known_env,
+                                                             parse=parse))
+
+
+def _judged_powershell_once(command: str, *, cwd: str, home: str, rules: CommandRules,
+                            unattended: bool = False, known_env: dict[str, str] | None = None,
+                            parse: Parse = parse) -> Optional[Verdict]:
     judge = _Judge(cwd=cwd, home=home, rules=rules, known_env=dict(known_env or {}), reads_scripts=True,
                    ps_parse=parse)
     ps = _PowerShell(judge, parse, {k.lower(): v for k, v in (known_env or {}).items()}, home)

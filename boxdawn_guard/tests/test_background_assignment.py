@@ -6,6 +6,7 @@ import pytest
 
 pytest.importorskip("tree_sitter_bash")
 
+from boxdawn_guard import command_guard  # noqa: E402
 from boxdawn_guard.command_guard import evaluate  # noqa: E402
 from boxdawn_guard.command_rules_source import default_command_rules  # noqa: E402
 
@@ -87,3 +88,25 @@ def test_where_a_grep_ends_is_counted_in_the_line_typed(command):
 def test_code_handed_to_a_shell_is_read_the_same_way(command):
     got, rules = judged(command)
     assert got == "ask" and "redirect.outside" in rules, (command, got, rules)
+
+
+@pytest.mark.parametrize("command", [
+    'D=/home/u/.bashrc; D=/dev/null & echo hi > "$D"',
+    "X=1 & rm -rf ~",
+    """bash -c 'X=1 & echo hi'; cp x /home/u/y""",
+])
+def test_the_line_is_first_judged_with_no_background_reading(command, monkeypatch):
+    seen: list = []
+    token = command_guard._BACKGROUND_SEEN.set(seen)
+    try:
+        first = command_guard._judged_once(command, **KW)
+    finally:
+        command_guard._BACKGROUND_SEEN.reset(token)
+    assert seen, command  # it met the assignment, and only noted it
+    monkeypatch.setattr(command_guard, "_without_background_sets", lambda text: None)
+    assert evaluate(command, **KW) == first
+
+
+def test_a_rule_only_the_background_reading_finds_is_kept_at_the_same_strength():
+    v = evaluate("F=.env; F=README.md & cat $F; cp x /home/u/y", **KW)
+    assert v.decision == "ask" and {f.rule for f in v.findings} >= {"secret.read", "cp.outside"}, v.reasons
