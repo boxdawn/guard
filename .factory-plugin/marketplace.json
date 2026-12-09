@@ -1,0 +1,19 @@
+{
+  "name": "boxdawn",
+  "owner": {
+    "name": "Boxdawn"
+  },
+  "plugins": [
+    {
+      "name": "boxdawn-guard",
+      "version": "0.4.37",
+      "description": "Judges each shell command and file tool call before Factory Droid runs it: deny, or no decision.",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/boxdawn/guard-copilot.git",
+        "path": "droid",
+        "ref": "v0.4.37"
+      }
+    }
+  ]
+}
