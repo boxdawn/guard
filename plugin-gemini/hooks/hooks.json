@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "^(run_shell_command|write_file|replace|read_file|read_many_files)$",
+        "hooks": [
+          {
+            "name": "boxdawn-guard",
+            "type": "command",
+            "command": "set \\' ; node \"$BDX_GEMINI_EXT/scripts/gemini-hook.js\" || echo \"{\\\"decision\\\": \\\"deny\\\", \\\"reason\\\": \\\"Boxdawn guard: the guard program did not answer; refusing\\\"}\" ; exit $? ; \\' ; . \"$env:BDX_GEMINI_EXT\\scripts\\gemini-hook.cmd\"",
+            "env": {
+              "BDX_GEMINI_EXT": "${extensionPath}"
+            },
+            "timeout": 30000
+          }
+        ]
+      }
+    ]
+  }
+}
