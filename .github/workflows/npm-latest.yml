@@ -3,10 +3,13 @@ name: npm latest
 # OpenCode users who follow @boxdawn/oc@latest get a release when Claude Code
 # users do: when the release PR (release/<tag>) that points the marketplace at
 # it is merged. The release job published the packages under `next`; this
-# moves `latest` to the version that marketplace.json names.
+# moves `latest` to the version that marketplace.json names. It also marks that
+# version's GitHub release as latest, which the release job left unmarked, so
+# what installs from the release marked latest follows at the same time.
 #
 # To take a release back: point the marketplace at the one before (a PR), and
 # npm dist-tag add @boxdawn/oc@<that version> latest
+# gh release edit <that tag> --latest
 on:
   push:
     branches: [main]
@@ -17,8 +20,15 @@ jobs:
   latest:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: write  # gh release edit
     steps:
       - uses: actions/checkout@v4
+      # Before npm, so that an expired NPM_TOKEN does not hold it back.
+      - name: mark the release the marketplace names as latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash packaging/release_latest.sh
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
