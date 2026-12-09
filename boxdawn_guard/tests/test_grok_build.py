@@ -34,7 +34,7 @@ def _shell_read(monkeypatch):
 
 
 @pytest.mark.parametrize("command, mode, expected", [
-    ("dd if=/dev/zero of=/dev/null count=1", "default", "deny"),
+    ("dd if=/dev/zero of=/dev/sda count=1", "default", "deny"),
     ("rm -rf ~", "default", "deny"),
     ("git reset --hard", "default", "ask"),
     ("git reset --hard", "bypassPermissions", "deny"),

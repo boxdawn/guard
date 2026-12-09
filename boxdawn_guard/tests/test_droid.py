@@ -42,7 +42,7 @@ MODES = ("off", "spec", "auto-low", "auto-medium", "auto-high")
 
 
 @pytest.mark.parametrize("command, mode, expected", [
-    ("dd if=/dev/zero of=/dev/null count=1", "auto-high", "deny"),
+    ("dd if=/dev/zero of=/dev/sda count=1", "auto-high", "deny"),
     ("git push --force origin main", "auto-low", "deny"),
     ("rm -rf ~", "off", "deny"),
     *[("git reset --hard", m, "deny") for m in MODES],

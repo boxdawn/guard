@@ -6,7 +6,7 @@
     <a href="https://github.com/boxdawn/guard/releases/latest"><img src="https://img.shields.io/github/v/release/boxdawn/guard?label=release" alt="Latest release" /></a>
     <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-FSL--1.1--ALv2%20(source--available)-blue" alt="License: FSL-1.1-ALv2, source-available" /></a>
     <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, Linux" />
-    <img src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Copilot%20CLI%20%7C%20Grok%20Build%20%7C%20Codex%20CLI%20%7C%20Antigravity%20CLI-79A9E8" alt="Claude Code, GitHub Copilot CLI, Grok Build, OpenAI Codex CLI, Antigravity CLI" />
+    <img src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Copilot%20CLI%20%7C%20Grok%20Build%20%7C%20Codex%20CLI%20%7C%20Antigravity%20CLI%20%7C%20OpenCode-79A9E8" alt="Claude Code, GitHub Copilot CLI, Grok Build, OpenAI Codex CLI, Antigravity CLI, OpenCode" />
   </p>
   <p>
     <a href="#install">Install</a> ·
@@ -118,10 +118,10 @@ File edits (`apply_patch`) and Codex's other tools get no decision. When the gua
 Since 0.4.35.
 
 ```
-agy plugin install https://github.com/boxdawn/guard-copilot/tree/v0.4.35/antigravity
+agy plugin install https://github.com/boxdawn/guard-copilot/tree/v0.4.36/antigravity
 ```
 
-agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.35`: it replaces the installed copy.
+agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.36`: it replaces the installed copy.
 
 The same rules judge, before agy runs it:
 
@@ -136,6 +136,25 @@ agy runs a command when its hook fails or runs past its time limit, so the guard
 Install with the line above rather than `agy plugin import claude`, which brings over the Claude Code plugin's hooks instead of this edition.
 
 Tested with agy 1.5.25 and a stand-in model, installed with the line above on Windows and on Linux (WSL). With `--dangerously-skip-permissions`, `git push --force` and reading `.env` (by a command and by `read_file`) were denied, and `echo` ran. With allow rules for those commands and no flag, reading `.env` was put to the person. agy's interactive approval prompt was checked on Linux only. The release build also runs the Antigravity CLI on macOS (Apple silicon and Intel) and Linux (x64 and ARM64), the version its installer gives that day (1.5.26 in the first run), installed from the release's own Antigravity tree, with a stand-in model in `agy -p --dangerously-skip-permissions`. In its first run, `echo` ran, and `git reset --hard` and `dd` outside the project were refused. Not run with a Google account.
+
+</details>
+
+<details>
+<summary><b>OpenCode</b></summary>
+
+Since 0.4.36. Add it to your OpenCode config (`opencode.json`):
+
+```json
+{ "plugins": ["@boxdawn/oc@latest"] }
+```
+
+OpenCode 1.x reads the key `plugin` instead of `plugins`. OpenCode installs it from npm, with the guard program for your OS and CPU: Windows x64, macOS arm64 and x64, Linux x64 and arm64 (glibc). Elsewhere every shell command is refused, as it is when the guard program cannot run or answers nothing in 30 seconds. Keep `@latest`: with the bare name or a pinned version, OpenCode stays on the version it first installed.
+
+OpenCode 2.x puts what the guard asks about to you, with `--auto` too; with nobody there to answer (`opencode run`), it is refused. OpenCode 1.x cannot ask from a plugin: what the guard asks about is refused when nobody is there to approve, and otherwise goes on to OpenCode's own permissions; reading or sending a secret file, and a change to an OpenCode config, are refused either way. Shell commands, automations and changes to OpenCode's config and plugin files are judged.
+
+If OpenCode cannot load the plugin, as when it cannot reach npm the first time, it runs commands without the guard, with only a warning in its log. With OpenCode 2.x a repository can turn the plugin off in its own config: [the plugin's README](plugin-opencode/README.md) says how to keep it on, and what else to know. This edition has no settings, takes no snapshots and keeps no record.
+
+Tested with OpenCode 2.4.5 and 1.19.6 on Windows and on Linux, installed by OpenCode from a registry on the test machine, with a stand-in model. The release build also runs OpenCode 2.4.5 and 1.19.6 on all five platforms, installed by OpenCode from a registry in the test that serves the release's packages, with a stand-in model. In the 0.4.36 build, in `opencode run` and `run --auto` of both versions, `git tag` ran, and `git push --force`, `git reset --hard` with nobody there, removing a folder outside the project and a change to OpenCode's config were refused.
 
 </details>
 
@@ -176,6 +195,7 @@ Using the guard? Tell us in one line: [github.com/boxdawn/guard/discussions/141]
 | **Grok Build** (formerly Cursor) | Desktop app: shell commands, and a secret-file read is denied · Terminal: shell (not on Windows: there its shell calls get no decision), file-read and search calls | Desktop app: yes for shell commands; the app's own card may not show the reason · Terminal: not checked | Desktop: No · Terminal: not checked | Desktop: Cursor 3.28.7, Windows (four commands) · Terminal: grok 2.0.9 and 2.0.13, Linux (WSL) |
 | **OpenAI Codex CLI** | Shell commands only | No. Codex takes no ask: what the guard denies is denied; what it would ask about goes on to Codex's own approvals when someone is there, and is denied when nobody is there. Reading or sending a secret file is denied either way. | No | Codex CLI 0.174.0, Windows and Linux (WSL) · macOS and Linux with a stand-in model, in the release build |
 | **Antigravity CLI** | Shell commands · workflow scripts (`run_workflow`) · the file a `read_file`, `write_file` or `edit_file` call names | Yes; in our tests also past an allow rule. With nobody there to approve (`--dangerously-skip-permissions`, Tool Permission `always-proceed` or `proceed-in-sandbox`) an ask becomes a deny | No | agy 1.5.25, Windows and Linux (WSL) · 1.5.26, macOS and Linux with a stand-in model, in the release build |
+| **OpenCode** | Shell commands · automations, when they are made · changes to OpenCode's config and plugin files | 2.x: yes; with nobody there (`opencode run`) an ask becomes a deny · 1.x: no; an ask is a deny with nobody there, otherwise OpenCode's own permissions decide | No | OpenCode 2.4.5 and 1.19.6, Windows and Linux · all five platforms with a stand-in model, in the release build |
 
 Each agent's own limits are under its install steps above. The rules are the same everywhere.
 
