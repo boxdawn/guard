@@ -1,0 +1,5 @@
+# Droid installs this tree with git, under the user's git settings: line ends the shells need,
+# whatever core.autocrlf says (a CRLF in a script sh runs stops it, and the guard is not placed).
+scripts/droid-place text eol=lf
+scripts/place.sh text eol=lf
+scripts/droid-place.cmd text eol=crlf

@@ -1,0 +1,13 @@
+# Factory Droid runs the SessionStart command in hooks/hooks.json,
+#   sh "${CLAUDE_PLUGIN_ROOT}/scripts/droid-place" || "${CLAUDE_PLUGIN_ROOT}/scripts/droid-place.cmd"
+# with sh on macOS and Linux. On Windows it ran it with cmd in our tests (droid 1.29.0), where sh is
+# usually not found and the .cmd runs instead; Factory's docs say Git Bash when Git for Windows is
+# installed, where this file runs and hands over to place.ps1 as the .cmd would. Either way one of
+# the two starts place.ps1. Droid fills in ${CLAUDE_PLUGIN_ROOT} itself, and sets
+# CLAUDE_PLUGIN_ROOT and CLAUDE_PLUGIN_DATA for the place scripts. Read by sh, so a copy that lost
+# its executable bit still runs.
+d=$(dirname "$0")
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*|Windows_NT*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$d/place.ps1" droid ;;
+  *) exec sh "$d/place.sh" droid ;;
+esac

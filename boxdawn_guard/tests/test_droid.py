@@ -1,14 +1,17 @@
 """Factory Droid runs this plugin's hooks with two tools of its own name (`Execute` for Bash,
-`Create` for Write; `Read` and `Edit` as in Claude Code) and the same input keys. In none of its
+`Create` for Write; `Read` and `Edit` as in Claude Code) and the same input keys, but for `Grep`'s globs
+(`glob_pattern`). In none of its
 permission modes does a hook's ask reach the person (Droid's own permissions decide, they let
 read-only tools through, and `droid exec` ran the call), so a Droid call's ask is a deny."""
 from __future__ import annotations
+
+import os
 
 import pytest
 
 pytest.importorskip("tree_sitter_bash")
 
-from boxdawn_guard import command_hook, messages_ko  # noqa: E402
+from boxdawn_guard import command_hook, messages_ko, secret_files  # noqa: E402
 
 CWD = "/home/me/proj"
 
@@ -30,7 +33,7 @@ def why(out):
 
 @pytest.fixture(autouse=True)
 def _posix_home(monkeypatch):
-    monkeypatch.setattr(command_hook, "_DROID_SHELL_READ", True)
+    monkeypatch.setattr(command_hook, "_DROID_POWERSHELL", False)
     monkeypatch.setenv("HOME", "/home/me")
     monkeypatch.setenv("USERPROFILE", "/home/me")
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "English")
@@ -123,18 +126,67 @@ def test_a_recursive_grep_keeps_secret_files_out():
     assert "--exclude=.env" in command and out["hookSpecificOutput"]["updatedInput"]["summary"] == "x"
 
 
+EXCLUDES = list(secret_files.SEARCH_EXCLUDES)
+
+
+@pytest.mark.parametrize("given, kept", [
+    (None, []),
+    ("*.ts", ["*.ts"]),
+    (["*.ts", "*.tsx"], ["*.ts", "*.tsx"]),
+    ("", []),
+])
+@pytest.mark.parametrize("mode", MODES)
+def test_droids_grep_gets_the_secret_files_left_out_in_glob_pattern(given, kept, mode):
+    # Measured with droid 1.29.0: its Grep reads `glob_pattern` (each one ripgrep `--glob`) and not `glob`.
+    tool_input = {"pattern": "KEY", "output_mode": "content", **({} if given is None else {"glob_pattern": given})}
+    out = command_hook.decide(droid("Grep", mode, **tool_input))["hookSpecificOutput"]
+    assert "permissionDecision" not in out
+    changed = out["updatedInput"]
+    assert changed["glob_pattern"] == kept + EXCLUDES and "glob" not in changed
+    assert {k: v for k, v in changed.items() if k != "glob_pattern"} == \
+        {k: v for k, v in tool_input.items() if k != "glob_pattern"}
+
+
+def test_droids_grep_sent_back_as_changed_is_not_changed_again():
+    changed = command_hook.decide(droid("Grep", pattern="KEY"))["hookSpecificOutput"]["updatedInput"]
+    assert command_hook.decide(droid("Grep", **changed)) is None
+
+
+def test_a_glob_pattern_cannot_hide_behind_the_excludes():
+    out = command_hook.decide(droid("Grep", pattern="KEY", glob_pattern=[*EXCLUDES, ".env"]))["hookSpecificOutput"]
+    assert out["updatedInput"]["glob_pattern"][-len(EXCLUDES):] == EXCLUDES
+
+
+def test_claude_codes_grep_still_gets_glob():
+    claude = {"tool_name": "Grep", "tool_input": {"pattern": "KEY"}, "cwd": CWD, "permission_mode": "default",
+              "hook_event_name": "PreToolUse"}
+    changed = command_hook.decide(claude)["hookSpecificOutput"]["updatedInput"]
+    assert changed["glob"] == " ".join(EXCLUDES) and "glob_pattern" not in changed
+
+
 def test_going_back_to_a_snapshot_says_why_in_droids_terms():
     out = command_hook.decide(droid("Execute", "auto-high", command="bdxguard undo restore 1", summary="x"))
     assert said(out) == "deny"
     assert "at autonomy `auto-high`" in why(out) and "nobody is present" not in why(out)
 
 
-def test_on_windows_its_shell_calls_stay_unread(monkeypatch):
-    # Which shell `Execute` uses there is not known.
-    monkeypatch.setattr(command_hook, "_DROID_SHELL_READ", False)
-    assert command_hook.decide(droid("Execute", "auto-high", command="git push --force", summary="x")) is None
-    assert said(command_hook.decide(droid("Create", "auto-high", file_path=CWD + "/.claude/settings.json",
-                                          content="{}"))) == "deny"
+def test_on_windows_execute_is_a_powershell_call(monkeypatch):
+    # There `Execute` runs PowerShell: pwsh.exe, else Windows PowerShell (measured with droid 1.29.0).
+    monkeypatch.setattr(command_hook, "_DROID_POWERSHELL", True)
+    seen = command_hook._as_claude(droid("Execute", "auto-high", command="git push --force", summary="x"))
+    assert seen["tool_name"] == "PowerShell" and seen[command_hook._DROID_TOOL] == "Execute"
+    assert command_hook._as_claude(droid("Create", "auto-high", file_path="x", content=""))["tool_name"] == "Write"
+
+
+@pytest.mark.skipif(not (os.environ.get("BDX_PSPARSE") and os.path.isfile(os.environ["BDX_PSPARSE"])),
+                    reason="BDX_PSPARSE (bdxpsparse.exe) not built")
+def test_on_windows_a_powershell_line_is_judged_and_named_as_droid_names_the_tool(monkeypatch):
+    monkeypatch.setattr(command_hook, "_DROID_POWERSHELL", True)
+    out = command_hook.decide(droid("Execute", "auto-high", command="git push --force origin main", summary="x"))
+    assert said(out) == "deny" and "`PowerShell`" not in why(out)
+    out = command_hook.decide(droid("Execute", "auto-high", command="git reset --hard", summary="x"))
+    assert said(out) == "deny" and "at autonomy `auto-high`" in why(out)
+    assert said(command_hook.decide(droid("Execute", "auto-high", command="Get-ChildItem", summary="x"))) is None
 
 
 def test_main_reads_droids_input(monkeypatch, capsys):
@@ -145,3 +197,38 @@ def test_main_reads_droids_input(monkeypatch, capsys):
                                                                    summary="push"))))
     assert command_hook.main() == 0
     assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.fixture
+def snapshots(monkeypatch):
+    taken = []
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_UNDO", raising=False)  # undo on, as by default
+    monkeypatch.setattr(command_hook.undo, "before_command",
+                        lambda payload, data_dir: taken.append(payload["tool_input"]["command"]) or {"n": 1})
+    return taken
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_droid_takes_no_snapshot_before_a_command(snapshots, mode):
+    command_hook._snapshot_before(command_hook._as_claude(droid("Execute", mode, command="echo hi")), None)
+    assert snapshots == []
+    # Known by its mode alone too: a call that carries no Droid tool name.
+    for tool in ("Bash", "PowerShell"):
+        command_hook._snapshot_before({**droid(tool, mode, command="echo hi")}, None)
+    assert snapshots == []
+    claude = {"tool_name": "Bash", "tool_input": {"command": "echo hi"}, "cwd": CWD, "permission_mode": "default"}
+    command_hook._snapshot_before(claude, None)
+    assert snapshots == ["echo hi"]
+
+
+def test_droid_has_no_snapshot_in_place_of_an_ask(snapshots, monkeypatch):
+    # The setting that lets a snapshot stand in for a `git reset --hard` ask is Claude Code's; in Droid
+    # the deny stays and no snapshot is taken.
+    monkeypatch.setattr(command_hook, "_undo_can_take", lambda payload, tool, verdict: True)
+    monkeypatch.setattr(command_hook, "_left_out_untracked", lambda project, row: True)
+    assert said(command_hook.decide(droid("Execute", "auto-high", command="git reset --hard", summary="x"))) == "deny"
+    assert snapshots == []
+    claude = {"tool_name": "Bash", "tool_input": {"command": "git reset --hard"}, "cwd": CWD,
+              "permission_mode": "default"}
+    assert command_hook.decide(claude) is None
+    assert snapshots == ["git reset --hard"]

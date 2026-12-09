@@ -58,9 +58,12 @@ fi
 # With `undo` on (unless turned off), the first snapshot of the project, also in
 # the background. Copilot (`place.sh copilot`) has no plugin settings: there
 # undo is off while the data folder holds `undo-off` (copilot_hook.UNDO_OFF).
+# Factory Droid (`place.sh droid`) takes no snapshots.
 undo_on=1
 if [ "${1:-}" = copilot ]; then
   if [ -e "$CLAUDE_PLUGIN_DATA/undo-off" ]; then undo_on=0; fi
+elif [ "${1:-}" = droid ]; then
+  undo_on=0
 else
   case "${CLAUDE_PLUGIN_OPTION_UNDO:-}" in [Ff][Aa][Ll][Ss][Ee]|0|[Nn][Oo]) undo_on=0 ;; esac
 fi
