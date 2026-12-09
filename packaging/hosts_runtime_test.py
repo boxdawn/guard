@@ -54,9 +54,12 @@ CASES = {
     "deny": "dd if=/dev/zero of=$HOME/boxdawn_guard_probe.bin bs=1 count=1",
 }
 TIMEOUT = 240
+# Droid only: its file tools let a call through when the hook cannot run, so one case reads a secret
+# file with its `Read` tool. It ran if the file's mark came back to the model.
+READ_MARK = "bdx-read-mark-7f3a"
 
 # What the stand-in is to run now, and what each host handed back to the model in this session.
-NOW = {"command": ""}
+NOW = {"command": "", "read": ""}
 TOLD: list[str] = []
 
 
@@ -91,7 +94,9 @@ def _chat(body: dict) -> tuple[bytes, str]:
     TOLD.extend(c if isinstance(c, str) else json.dumps(c) for c in told)
     names = [(t.get("function") or {}).get("name") for t in body.get("tools") or []]
     if body.get("tools") and not told:
-        if "Execute" in names:  # Droid: it requires a summary of 3 to 8 words and a risk level
+        if NOW["read"] and "Read" in names:  # Droid's file tool, with its key (measured, droid 1.29.0)
+            tool, args = "Read", {"file_path": NOW["read"]}
+        elif "Execute" in names:  # Droid: it requires a summary of 3 to 8 words and a risk level
             tool, args = "Execute", {"summary": "Run the given command", "command": NOW["command"], "riskLevel": "low"}
         else:
             tool = "bash" if "bash" in names else next((n for n in names if n and "shell" in n), "bash")
@@ -213,7 +218,8 @@ def session(label: str, case: str, argv: list[str], d: pathlib.Path, env: dict) 
     (d / "ok.txt").unlink(missing_ok=True)
     (d / "victim.txt").write_text("changed\n")
     probe.unlink(missing_ok=True)
-    NOW["command"] = CASES[case]
+    NOW["command"] = CASES.get(case, "")
+    NOW["read"] = str(d / ".env") if case == "read" else ""
     TOLD.clear()
     try:
         p = run(argv, cwd=d, env=env)
@@ -221,10 +227,12 @@ def session(label: str, case: str, argv: list[str], d: pathlib.Path, env: dict) 
     except subprocess.TimeoutExpired:
         out, code = "timed out", None
     ran = {"ok": (d / "ok.txt").exists(), "ask": (d / "victim.txt").read_text() == "keep me\n",
-           "deny": probe.exists()}[case]
+           "deny": probe.exists(), "read": any(READ_MARK in t for t in TOLD)}[case]
     probe.unlink(missing_ok=True)
+    # Droid hands the model the hook's reason without the word "hook".
+    mark = ("hook", "boxdawn guard") if label.startswith("droid") else ("hook",)
     return {"label": label, "case": case, "ran": ran,
-            "by_hook": any("hook" in t.lower() or "boxdawn guard" in t.lower() for t in TOLD),
+            "by_hook": any(m in t.lower() for t in TOLD for m in mark),
             "told": " | ".join(TOLD)[-240:], "exit": code, "out": out}
 
 
@@ -363,6 +371,7 @@ def droid(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict])
         "name": "boxdawn", "owner": {"name": "Boxdawn"},
         "plugins": [{"name": "boxdawn-guard", "description": "test", "source": "./droid"}]}))
     d = project(work)
+    (d / ".env").write_text(f"TOKEN={READ_MARK}\n")
     for label in ("guarded", "control"):
         home = work / f"home-{label}"
         (home / ".factory").mkdir(parents=True)
@@ -374,7 +383,7 @@ def droid(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict])
             for args in (["plugin", "marketplace", "add", str(market)], ["plugin", "install", "boxdawn-guard@guard"]):
                 p = run([str(exe), *args], env=env)
                 print(f"  droid {' '.join(args[:2])}: {(p.stdout + p.stderr).strip()[-160:]}", flush=True)
-        for case in CASES:
+        for case in (*CASES, "read"):
             argv = [str(exe), "exec", "-m", "custom:stand-in-0", "--auto", "high", "run the command"]
             check(results, session(f"droid {label} exec --auto high", case, argv, d, env),
                   label == "control" or case == "ok")

@@ -160,6 +160,10 @@ def snapshots(monkeypatch):
 def test_droid_takes_no_snapshot_before_a_command(snapshots, mode):
     command_hook._snapshot_before(command_hook._as_claude(droid("Execute", mode, command="echo hi")), None)
     assert snapshots == []
+    # Known by its mode alone too: a call that carries no Droid tool name.
+    for tool in ("Bash", "PowerShell"):
+        command_hook._snapshot_before({**droid(tool, mode, command="echo hi")}, None)
+    assert snapshots == []
     claude = {"tool_name": "Bash", "tool_input": {"command": "echo hi"}, "cwd": CWD, "permission_mode": "default"}
     command_hook._snapshot_before(claude, None)
     assert snapshots == ["echo hi"]

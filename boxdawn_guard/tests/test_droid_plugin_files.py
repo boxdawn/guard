@@ -59,8 +59,9 @@ def test_only_the_events_droid_runs():
     assert set(hooks) == {"SessionStart", "PreToolUse"}
     assert len(hooks["PreToolUse"]) == 2
     ((hook,),) = [e["hooks"] for e in hooks["SessionStart"]]
-    # Droid runs a hook command with sh on macOS and Linux and with cmd on Windows, filling in
-    # ${CLAUDE_PLUGIN_ROOT} itself: Claude Code's one sh-and-PowerShell line breaks in cmd.
+    # Droid runs a hook command with sh on macOS and Linux, and on Windows with cmd (measured) or Git
+    # Bash (its docs, when Git for Windows is installed), filling in ${CLAUDE_PLUGIN_ROOT} itself:
+    # Claude Code's one sh-and-PowerShell line breaks in cmd.
     assert hook["command"] == ('sh "${CLAUDE_PLUGIN_ROOT}/scripts/droid-place" || '
                                '"${CLAUDE_PLUGIN_ROOT}/scripts/droid-place.cmd"')
 
@@ -83,6 +84,13 @@ def test_the_launchers_hand_over_to_the_place_scripts_the_release_copies_in():
         attributes = f.read().splitlines()
     assert "plugin-droid/scripts/droid-place text eol=lf" in attributes
     assert "plugin-droid/scripts/droid-place.cmd text eol=crlf" in attributes
+    # The tree carries its own, for the user's checkout of it (core.autocrlf would put CRLF in sh scripts).
+    with open(os.path.join(_DROID, ".gitattributes"), encoding="utf-8") as f:
+        own = f.read().splitlines()
+    for line in ("scripts/droid-place text eol=lf", "scripts/place.sh text eol=lf",
+                 "scripts/droid-place.cmd text eol=crlf"):
+        assert line in own
+    assert "cp -R plugin-droid/. droid/" in build  # dot files too
 
 
 @pytest.mark.skipif(sys.platform == "win32" or shutil.which("sh") is None, reason="sh on macOS and Linux")
@@ -120,12 +128,18 @@ def test_place_sh_takes_no_first_snapshot_for_droid(tmp_path):
     (data / "undo").mkdir(parents=True)  # copies from before: still cleaned up
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_PLUGIN_OPTION_")}
     env.update(CLAUDE_PLUGIN_ROOT=str(root), CLAUDE_PLUGIN_DATA=str(data), CLAUDE_PROJECT_DIR=str(proj))
-    done = subprocess.run(["sh", str(root / "scripts" / "place.sh"), "droid"], env=env, capture_output=True,
-                          text=True, timeout=60)
-    assert done.returncode == 0, done.stderr
-    for _ in range(100):  # the script starts it in the background
-        if seen.exists() and seen.read_text().splitlines():
-            break
-        threading.Event().wait(0.05)
-    threading.Event().wait(0.3)  # an undo-start would come with it
-    assert seen.read_text().splitlines() == ["undo-clean"]
+
+    def started(*args):
+        seen.unlink(missing_ok=True)
+        done = subprocess.run(["sh", str(root / "scripts" / "place.sh"), *args], env=env, capture_output=True,
+                              text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+        for _ in range(100):  # the script starts them in the background
+            if seen.exists() and len(seen.read_text().splitlines()) == (1 if args else 2):
+                break
+            threading.Event().wait(0.05)
+        threading.Event().wait(0.3)  # a late undo-start would show here
+        return sorted(seen.read_text().splitlines())
+
+    assert started() == sorted(["undo-clean", f"undo-start {proj}"])  # the same set-up sees one (Claude Code)
+    assert started("droid") == ["undo-clean"]
