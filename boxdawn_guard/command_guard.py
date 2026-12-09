@@ -1190,10 +1190,9 @@ class _Judge:
         uses. That reading only adds too. In a script read from disk it is done for the script's
         own text only, after the first reading, so it never leaves the first reading unfinished.
 
-        Neither second reading keeps what it used of the line's limits on reading (`_line_limits`):
-        what the line goes on to read after it is read as it would be without it. The line is
-        also judged once with no background reading at all (`_background_twice`): the time a
-        second reading takes cannot be given back."""
+        Neither second reading keeps what it used of the line's counted limits on reading
+        (`_line_limits`). The time it takes is not given back: the line is also judged once with
+        no background reading at all (`_background_twice`)."""
         start = len(self.reasons)
         self._run(text, depth)
         if "=" not in text or not _BACKGROUND.search(text) or depth > _MAX_DEPTH or (self.deadline and depth):
@@ -1245,16 +1244,18 @@ class _Judge:
             self.known_changed, self.line_text = outer
 
     def _line_limits(self) -> tuple:
-        """What the line has used so far of its limits on reading: scripts looked for on disk (how
-        many, which, and by when they must be read), rereads of changed values, and looks for a
-        download. A second reading of code puts them back as it found them (`_put_back`), so what
-        the first reading goes on to read is read as it was before that second reading."""
-        return (self.scripts_read, set(self.scripts_seen), self.script_deadline, self.ps_stdin_scripts,
-                self.rereads, list(self.fetched), set(self.fetch_said), self.fetch_looks)
+        """How much the line has used so far of its counted limits on reading: scripts looked for
+        on disk (how many, and which), rereads of changed values, and looks for a download. A
+        second reading of code puts them back as it found them (`_put_back`), so it never leaves
+        a later part of the line with fewer looks than before. What it noted stays (a download
+        it saw is still one), and so does the time the scripts must be read by: a window given
+        anew after each second reading could make a line many times slower."""
+        read, seen, _ = self.ps_stdin_scripts
+        return self.scripts_read, set(self.scripts_seen), read, seen, self.rereads, self.fetch_looks
 
     def _put_back(self, limits: tuple) -> None:
-        (self.scripts_read, self.scripts_seen, self.script_deadline, self.ps_stdin_scripts,
-         self.rereads, self.fetched, self.fetch_said, self.fetch_looks) = limits
+        self.scripts_read, self.scripts_seen, read, seen, self.rereads, self.fetch_looks = limits
+        self.ps_stdin_scripts = (read, seen, self.ps_stdin_scripts[2])
 
     def _drop_repeats(self, start: int, said: int) -> None:
         """Drop from what was said after `said` what the reading from `start` said already."""
