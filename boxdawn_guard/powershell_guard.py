@@ -786,6 +786,7 @@ class _PowerShell:
             j.fetch_step(_native_path(raw), self._native_args(c), notes=not cmdlet)  # also curl.exe and wget.exe
             if value is not False and value is not None and value.lower() not in _HARMLESS:
                 j._note_fetched(_native_path(value))
+                self._where(value)  # the file it saves in is written over: a settings file asks
         except Exception:  # noqa: BLE001 - it only adds an ask; the judgement does not wait on it
             pass
 
@@ -983,6 +984,13 @@ class _PowerShell:
         if _provider(t):
             return "outside"
         if re.match(r"^[A-Za-z]:(?![\\/])", t) and len(t) > 2:
+            folders = self.j.workdirs
+            if t[:2].lower() != self.j.cwd[:2].lower():  # on this drive, from the folder the line is in
+                self.j.workdirs = [None]  # on another, from its own, known only at run time: by name
+            try:
+                self.j._settings_change(t[2:].replace("\\", "/"), bool(re.search(r"[*?\[]", t)), "unknown")
+            finally:
+                self.j.workdirs = folders
             return "unknown"  # C:file is relative to that drive's own current directory
         return self.j._where(t, removes_link)
 

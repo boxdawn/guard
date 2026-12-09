@@ -501,7 +501,7 @@ def test_windows_working_directories(cwd, command, expected):
     ("mv ~/.claude/projects/p/memory/a.md.tmp ~/.claude/projects/p/memory/a.md", None, []),
     ("cp a.md /home/me/.claude/projects/p/memory/b.md", None, []),
     ("cp a ~/.claude/settings.json", "ask", ["claude.settings", "cp.outside"]),
-    ("cp a ~/.claude/plugins/data/boxdawn-guard/current/bdxguard.exe", "ask", ["cp.outside"]),
+    ("cp a ~/.claude/plugins/data/boxdawn-guard/current/bdxguard.exe", "ask", ["claude.settings", "cp.outside"]),
     ("cp a ~/.claude/projects/p/notes.md", "ask", ["cp.outside"]),
     ("cp a ~/.claude/projects/memory/b.md", "ask", ["cp.outside"]),
 ])
