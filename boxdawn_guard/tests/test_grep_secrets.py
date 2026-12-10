@@ -94,8 +94,9 @@ def test_a_command_sent_back_as_changed_is_not_changed_again():
 
 @pytest.mark.skipif(shutil.which("grep") is None or shutil.which("sh") is None, reason="needs grep")
 def test_the_real_grep_leaves_the_secrets_out(tmp_path):
-    secrets = [".env", ".env.local", "CERT.PFX", "id_rsa", ".netrc", ".npmrc", "src/.env", ".ssh/key", ".aws/credentials",
-               ".kube/config", ".docker/config.json", ".config/gh/hosts.yml", ".claude/.credentials.json"]
+    secrets = [".env", ".env.local", "CERT.PFX", "id_rsa", "id_ed25519", "id_ecdsa", "deploy/id_dsa", ".netrc", ".npmrc",
+               "src/.env", ".ssh/key", ".aws/credentials", ".kube/config", ".docker/config.json", ".config/gh/hosts.yml",
+               ".claude/.credentials.json"]
     plain = ["notes.txt", "src/app.txt", "src/config", "id_rsa_helper.py"]
     for name in secrets + plain:
         path = tmp_path / name
