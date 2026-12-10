@@ -50,7 +50,8 @@ _GREP_LONG_VALUES = ("--regexp", "--file", "--max-count", "--context", "--after-
                      "--devices", "--include", "--exclude", "--exclude-dir", "--exclude-from", "--label",
                      "--binary-files", "--group-separator")
 GREP_EXCLUDES = (
-    *(f"--exclude={n}" for n in (".env", *sorted(_NAMES - {".dockercfg"}), "id_rsa",  # the line stays short "id_ed25519", "id_ecdsa", "id_dsa",
+    # Not `.dockercfg`: the line stays short.
+    *(f"--exclude={n}" for n in (".env", *sorted(_NAMES - {".dockercfg"}), "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
                                  ".credentials.json", "hosts.yml")),
     "--exclude='.env.*'", "--exclude='*.[pP]12'", "--exclude='*.[pP][fF][xX]'",
     *(f"--exclude-dir={d}" for d in (".ssh", ".aws", ".docker", ".kube")),
