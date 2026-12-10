@@ -169,6 +169,11 @@ _TABLE = (
      "OpenCode 설정·플러그인 파일을 바꿉니다: `{0}`. 바꾸면 플러그인과 이 차단기가 꺼질 수 있습니다"),
     ("OpenCode 1.x cannot ask you first: make the change yourself if you mean it",
      "OpenCode 1.x 는 먼저 물을 수 없습니다. 바꾸려면 직접 고치세요"),
+    ("the guard cannot look through all that this search covers, and it may show secret files: add `--include`, or name "
+     "the files or a smaller folder",
+     "이 검색의 범위를 차단기가 다 살펴볼 수 없어, 비밀 파일 내용이 나올 수 있습니다. `--include` 를 붙이거나 파일 또는 더 작은 폴더를 지정하세요"),
+    ("this search would show the secret file `{}`: add `--include` or name the files to search",
+     "이 검색은 비밀 파일 `{0}` 의 내용도 보여 줍니다. `--include` 를 붙이거나 검색할 파일을 지정하세요"),
     ("`{}` is a Gemini CLI settings or extension file: a change there can turn hooks, extensions and this guard off",
      "`{0}`: Gemini CLI 설정·확장 파일입니다. 바꾸면 훅·확장과 이 차단기가 꺼질 수 있습니다"),
     ("this changes `{}`, a Gemini CLI settings or extension file: a change there can turn hooks, extensions and this "

@@ -40,7 +40,7 @@ from typing import Callable, Optional
 import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
 
-from boxdawn_guard import hook_time, secret_files
+from boxdawn_guard import grep_walk, hook_time, secret_files
 from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apart to load fast
     _CLAUDE_SETTINGS, _DEVICE_DRIVE, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS,
     _path_text, _posix_text, _text_where, _turns_guard_off, changes_droid_off, changes_gemini_off,
@@ -2695,13 +2695,22 @@ class _Judge:
             self.raw_args = outer_raw
         grep = posixpath.basename(name).lower()
         if depth == 0 and grep in secret_files.GREPS:
-            recursive, paths, includes = secret_files.grep_reads(args)
+            recursive, paths, includes, _ = secret_files.grep_reads(args)
             if grep == "rgrep" or recursive:
                 start = secret_files.grep_folder(paths, self.workdirs)
                 if start is not None:
                     self.flag("ask", "secret.read", f"`{name}` reads the secret file `{start}`", self._where(start))
                 elif not secret_files.grep_must_stay(args, paths, includes):
                     self.grep_ends.append(node.child_by_field_name("name").end_byte)
+        if gemini_host() and not any(f.rule == "secret.read" for f in self.findings):
+            # Its hook cannot leave secret files out of a search (`gemini_hook`): a look at what this one reads.
+            found = grep_walk.look(self, node, name, args, depth)
+            if found == grep_walk.NOT_KNOWN:
+                self.flag("ask", "secret.read", "the guard cannot look through all that this search covers, and it may show "
+                                                "secret files: add `--include`, or name the files or a smaller folder")
+            elif found is not None:
+                self.flag("ask", "secret.read", f"this search would show the secret file `{found}`: add `--include` or "
+                                                "name the files to search", self._where(found))
         final = self._final(name, args)[0]
         if final and final.lower() in secret_files.SENDERS:
             for n in _walk(node):  # `curl -d "$(cat .env)"`

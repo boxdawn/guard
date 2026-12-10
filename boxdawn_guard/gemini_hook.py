@@ -23,8 +23,9 @@ Measured with Gemini CLI 0.73.0 on Windows (PowerShell 5.1) and Linux, a stand-i
   mode) runs without this hook.
 - Gemini CLI's policy judges the arguments a hook gives back in `hookSpecificOutput.tool_input`, not
   the model's: a grep given `--exclude` flags after its name could slip past a deny rule written for
-  the line as the model sent it. So no search is changed here; a search may show a secret file that
-  .gitignore does not leave out.
+  the line as the model sent it. So no search is changed here. A recursive `grep` in Bash that would
+  read a secret file is refused instead, by a look at what it searches (`grep_walk`); another search,
+  Gemini CLI's `grep_search` or PowerShell's `Select-String` over a folder, may show one.
 - A hook that prints nothing, exits without a deny, cannot be started or runs past its timeout lets
   the call run: the launchers in the extension's `scripts/` print a deny when this program does not
   answer, and this program gives one when its time is up (`hook_time`).
@@ -46,7 +47,7 @@ import re
 import shlex
 import sys
 
-from boxdawn_guard import ancestors, hook_time
+from boxdawn_guard import ancestors, grep_walk, hook_time
 
 _SHELL_TOOL = "run_shell_command"
 _FILE_TOOLS = {"read_file": "Read", "write_file": "Write", "replace": "Edit"}
@@ -222,7 +223,8 @@ def decide(payload: dict) -> dict | None:
     os.environ["CLAUDE_PLUGIN_OPTION_KEEP_SECRETS_OUT_OF_GREP"] = "false"  # no search changed (above)
     os.environ["BDX_GUARD_HOST"] = "gemini"  # Gemini CLI's files are settings too (`command_guard._settings_change`)
     if name == _SHELL_TOOL:
-        return _decide_shell(args, cwd)
+        with grep_walk.one_line():
+            return _decide_shell(args, cwd)
     if name == _MANY_FILES:
         include = args.get("include")
         if not isinstance(include, list) or not all(isinstance(p, str) for p in include):
