@@ -353,38 +353,66 @@ def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
               unattended: bool, known_env: dict[str, str] | None) -> Verdict:
     verdict = _evaluate_folded(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                known_env=known_env)
-    # A line that defines a function and calls it is read once more with each call replaced by
-    # the function's body, the call's words in place of `$1`, `$@` …: that reading only adds too.
-    if _strength(verdict) == _strength_most or not _DEFINES_FUNCTION.search(command):
-        return verdict
-    # It gets `_INLINE_SECONDS` of the line's time: past them, the line is asked about without it.
+    kw = dict(cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
+    # The line is read once more for each of these, as the shell runs it; each reading only adds.
+    # `time D=x` sets D for the rest of the line, as `D=x` does: read with that `time` taken out.
+    if _strength(verdict) != _strength_most and _TIMED.search(command):
+        verdict = _another_reading(verdict, command, _timed_assignments, _TOO_LONG, **kw)
+    # A line that defines a function and calls it: read with each call replaced by the function's
+    # body, the call's words in place of `$1`, `$@` ….
+    if _strength(verdict) != _strength_most and _DEFINES_FUNCTION.search(command):
+        verdict = _another_reading(verdict, command, _inline_functions, _TOO_MANY_FUNCTIONS, **kw)
+    # An alias it defines: read as a function (`_aliases_as_functions`), in a reading of its own.
+    if _strength(verdict) != _strength_most and _DEFINES_ALIAS.search(command):
+        verdict = _another_reading(verdict, command, _aliases_inlined, _TOO_MANY_FUNCTIONS, **kw)
+    return verdict
+
+
+def _aliases_inlined(command: str) -> Optional[str]:
+    """The line with its aliases read as functions and put in where they are called; the
+    definitions themselves do nothing, as an alias does nothing until it is used. None when it
+    uses none."""
+    got = _aliases_as_functions(command)
+    inlined = None if got is None else _inline_functions(got[0])
+    if inlined is None:
+        return None
+    for d in got[1]:
+        inlined = inlined.replace(d, ":")
+    return inlined
+
+
+def _another_reading(verdict: Verdict, command: str, rewrite, reason: str, *, cwd: str, home: str,
+                     rules: CommandRules, unattended: bool, known_env: dict[str, str] | None) -> Verdict:
+    """`verdict`, with what the line is found to do when read as `rewrite` gives it (None: as
+    it is). The reading gets `_INLINE_SECONDS` of the line's time: past them, the line is asked
+    about (`reason`) without it."""
     line = _LINE_TIME.get()
     share = _LineTime(min(line.deadline, time.monotonic() + _INLINE_SECONDS), [])
     token = _LINE_TIME.set(share)
     try:
         try:
-            inlined = _inline_functions(command)
-            if inlined is None:
+            text = rewrite(command)
+            if text is None:
                 return verdict
         except _TooMuchToInline:
-            return _stronger_of(verdict, _asked(_TOO_MANY_FUNCTIONS, unattended))
+            return _stronger_of(verdict, _asked(reason, unattended))
         except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
             return verdict
         try:
-            other = _evaluate_folded(inlined, cwd=cwd, home=home, rules=rules, unattended=unattended,
+            other = _evaluate_folded(text, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                      known_env=known_env)
         except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
             return verdict
     except _TooLong:
         found = [verdict, *map(_unplaced, share.found)]
         if time.monotonic() > line.deadline:
-            line.found += found[1:]
+            line.found += found  # `verdict` too: it may hold what an earlier such reading found
             raise
         hook_time.cuts += 1
-        return _found_and_asked(found, _TOO_MANY_FUNCTIONS, unattended)
+        return _found_and_asked(found, reason, unattended)
     finally:
         _LINE_TIME.reset(token)
-    # Its lines are not the line typed: a part it points at is named without a line number.
+    # Its lines may not be the line typed: a part it points at is named without a line number.
     return _stronger_of(verdict, _unplaced(other))
 
 
@@ -459,6 +487,12 @@ _strength_most = (_LEVEL["deny"], True)
 
 # A function defined on the line (`f() { cp "$@"; }`, `function f { … }`) and called there.
 _DEFINES_FUNCTION = re.compile(r"\(\s*\)|\bfunction\s")
+# An alias defined on the line (`alias q='rm -rf'`): read as a function (`_aliases_as_functions`).
+_DEFINES_ALIAS = re.compile(r"\balias\b")
+_ALIAS_NAME = re.compile(rb"[A-Za-z_][\w.+@:-]*")  # a name that also reads as a function's
+_TIMED = re.compile(r"\btime\b")
+_BOTH_TEXTS_MOST = 64000  # here-document text read both as written and as given (`_with_unescaped`)
+_ASSIGNMENT_WORD = re.compile(rb"[A-Za-z_]\w*(\[[^\]]*\])?\+?=")
 _INLINE_DEPTH = 16           # a call in a body, in a body …: deeper, the line is asked about
 _INLINED_BYTES_MOST = 32000  # what the bodies put in add, a call at least `_INLINE_CALL_BYTES`: more, the same
 _INLINE_CALL_BYTES = 16
@@ -617,6 +651,93 @@ def _inline_functions(command: str) -> Optional[str]:
         if data == root.text or not _readable(data):
             return None
     return data.decode("utf-8", "replace")
+
+
+def _timed_assignments(command: str) -> Optional[str]:
+    """The line with each `time` that times nothing but assignments (`time D=x`, `time -p D=x`)
+    blanked out, so that they read as the assignments bash keeps; None when there is none. Blanked
+    with spaces: every other offset stays where it was. After an assignment (`X=1 time D=x`) `time`
+    is no keyword but the program, and D is that program's alone."""
+    if not _TIMED.search(command):
+        return None
+    root = _parse(command).root_node
+    data = bytearray(root.text)
+    for n in _walk(root):
+        head = n.child_by_field_name("name") if n.type == "command" else None
+        if head is None or head.text != b"time" or n.children[0].start_byte != head.start_byte:
+            continue
+        args = _arguments(n)
+        while args and args[0].text in (b"-p", b"--"):
+            args = args[1:]
+        if args and all(_ASSIGNMENT_WORD.match(a.text) for a in args):
+            data[head.start_byte:args[0].start_byte] = b" " * (args[0].start_byte - head.start_byte)
+    return None if data == root.text else data.decode("utf-8", "replace")
+
+
+def _aliases_as_functions(command: str) -> Optional[tuple[str, list[str]]]:
+    """The line with each `alias NAME=VALUE` on it read as the function `NAME() { VALUE "$@" }`:
+    a later `NAME words` runs `VALUE words`, as the shell puts an alias's
+    text in place of its name. With it, those definitions as written: an alias does nothing until
+    it is used, so they are not judged as a function's body is (`_aliases_inlined`). None when it
+    defines none. Read whether the shell expands aliases or not (bash only with `shopt -s
+    expand_aliases`, zsh always), and on the line that defines them too (bash expands them from the
+    next line on): this reading only adds. A value that starts with the alias's own name runs that
+    command (`alias rm='rm -i'`): the shell does not expand an alias in its own text, so it is
+    called with `command`, which no function stands for. Other values are left as they were."""
+    if not _DEFINES_ALIAS.search(command):
+        return None
+    root = _parse(command).root_node
+    edits = []
+    for n in _walk(root):
+        head = n.child_by_field_name("name") if n.type == "command" else None
+        if head is None or not head.named_children:
+            continue
+        words = [head.named_children[0], *_arguments(n)]
+        while words and _value(words[0]) in ("command", "builtin"):  # `builtin alias …`
+            words = words[1:]
+        if not words or _value(words[0]) != "alias":  # `\alias`, `'alias'` too
+            continue
+        defined = []
+        for word in words[1:]:
+            text = _written_out(word)
+            if text is None or b"=" not in text:
+                continue
+            name, value = text.split(b"=", 1)
+            if not _ALIAS_NAME.fullmatch(name):
+                continue
+            if re.match(rb"\s*" + re.escape(name) + rb"(?![^\s;&|()<>])", value):
+                value = b"command " + value.lstrip()
+            function = name + b"() { " + value + b' "$@"\n}'
+            if _one_function(function):
+                defined.append(function)
+        if defined:
+            edits.append((n.start_byte, n.end_byte, b"\n".join(defined)))
+    if not edits:
+        return None
+
+    def put(chosen: list) -> bytes:
+        out, at = [], 0
+        for start, end, new in chosen:
+            out += [root.text[at:start], new]
+            at = end
+        return b"".join(out + [root.text[at:]])
+    data = put(edits)
+    if not root.has_error and not _readable(data):  # leave out the ones that make it unreadable
+        if len(edits) > _INLINE_RETRIES_MOST:
+            raise _TooMuchToInline
+        edits = [e for e in edits if _readable(put([e]))]
+        data = put(edits)
+        if data == root.text:
+            return None
+    return data.decode("utf-8", "replace"), [new.decode("utf-8", "replace") for _, _, new in edits]
+
+
+def _one_function(data: bytes) -> bool:
+    """`data` reads as one function's definition and nothing more: an alias's value put in it
+    opens no quote or group that the rest of the line would close."""
+    _on_time()
+    root = _parse(data.decode("utf-8", "replace")).root_node
+    return not root.has_error and [c.type for c in root.named_children] == ["function_definition"]
 
 
 def _readable(data: bytes) -> bool:
@@ -799,6 +920,32 @@ def _written_out(word: Node) -> Optional[bytes]:
             return None
     value = _value(word)
     return None if value is None else value.encode("utf-8", "replace")
+
+
+def _unescaped(redirect: Node, text: Value) -> Value:
+    """A here-document's text as the shell gives it, when its mark is not quoted (`<<EOF`) and
+    that differs from the text as written: a backslash before `$`, `` ` `` or `\\` is taken away,
+    and a backslash before a line break takes the break with it (`\\$T` is given as `$T`). None
+    otherwise."""
+    if text is None or redirect.type != "heredoc_redirect":
+        return None
+    start = next((c for c in redirect.children if c.type == "heredoc_start"), None)
+    if start is None or re.search(rb"['\"\\]", start.text):
+        return None
+    given = re.sub(r"\\([$`\\])|\\\n", lambda m: m.group(1) or "", text)
+    return None if given == text else given
+
+
+def _with_unescaped(texts: list[Value], redirects: list, *, both: bool) -> list[Value]:
+    """Here-document texts, each as the shell gives it where that differs from the text as written
+    (`_unescaped`). With `both`, the texts as written are kept first and those given added, both to
+    be judged, so the line is judged on no less than before; done for the line's own commands only,
+    and texts not long (`_BOTH_TEXTS_MOST`): each here-document in a shell fed by one would be
+    judged twice more, and a long text read twice could leave the line's time short."""
+    given = [u if (u := _unescaped(r, t)) is not None else t for t, r in zip(texts, redirects)]
+    if not both:
+        return given
+    return texts + [u for u in given if u not in texts]
 
 
 def _single_quoted(value: bytes) -> bytes:
@@ -1628,7 +1775,8 @@ class _Judge:
         the statement it is (`_stdin_first`), which versions up to 0.4.26 read, so that nothing
         they judged goes unjudged. Empty when there is neither."""
         picks = [r for r in (self._stdin_redirect(node), _stdin_first(_statement_redirects(node))) if r is not None]
-        return [self._redirect_text(r) for r in {r.id: r for r in picks}.values()]
+        picks = list({r.id: r for r in picks}.values())
+        return _with_unescaped([self._redirect_text(r) for r in picks], picks, both=False)
 
     def _redirect_text(self, r: Node) -> Value:
         """What a here-string or here-document gives, None when known only at run time."""
@@ -2388,7 +2536,10 @@ class _Judge:
         # never judged on less than before. `fed_now` is the first reading's, `fed_before` the other's.
         redirects, before = _redirects_of(node), _statement_redirects(node)  # once: `.parent` is slow
         now_r, first_r = self._stdin_redirect(node, redirects), _stdin_first(before)
-        texts = [self._redirect_text(r) for r in {r.id: r for r in (now_r, first_r) if r is not None}.values()]
+        picked = list({r.id: r for r in (now_r, first_r) if r is not None}.values())
+        texts = [self._redirect_text(r) for r in picked]
+        both = depth == 0 and sum(len(t or "") for t in texts) <= _BOTH_TEXTS_MOST
+        texts = _with_unescaped(texts, picked, both=both)
         fed, text = bool(texts), texts[0] if texts else None
         fed_now, fed_before = now_r is not None, first_r is not None
         either = not (fed_now and fed_before)  # one of the two readings has no here-document
@@ -2581,6 +2732,15 @@ class _Judge:
             return
 
         self._secret_args(name, args)
+
+        if name == "trap":
+            # `trap 'TEXT' EXIT`: the shell runs TEXT later, when the signal comes or it ends. Judged
+            # here, with the values known here. Text known only at run time is asked about, as `eval`'s is.
+            given = args[1:] if args[:1] == ["--"] else args
+            if len(given) >= 2 and given[0] is None:
+                self.flag("ask", "eval.runtime", "`trap` runs text known only at run time")
+            elif len(given) >= 2 and given[0] != "-" and not given[0].startswith("-"):
+                self.run(given[0], depth + 1)
 
         if name in _DB_RESET_NAMES:
             line = " ".join([name] + ["?" if a is None else a for a in args])
