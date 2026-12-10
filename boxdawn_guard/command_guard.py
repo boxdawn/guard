@@ -42,8 +42,8 @@ from tree_sitter import Language, Node, Parser
 
 from boxdawn_guard import hook_time, secret_files
 from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apart to load fast
-    _CLAUDE_SETTINGS, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS, _path_text,
-    _posix_text, _text_where, _turns_guard_off, changes_droid_off, changes_guard_off, opencode_dirs,
+    _CLAUDE_SETTINGS, _DEVICE_DRIVE, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS,
+    _path_text, _posix_text, _text_where, _turns_guard_off, changes_droid_off, changes_guard_off, opencode_dirs,
     opencode_host, writes_droid_off, writes_guard_off, writes_opencode_off)
 
 Value = Optional[str]  # None: only known at run time
@@ -2302,21 +2302,36 @@ class _Judge:
         a Claude Code, Factory Droid or OpenCode settings or plugin file asks."""
         # Paths read and where they lead, folders looked up, globs listed: once for both checks.
         looked: tuple = ({}, {}, {})
+        # The `?` of a Windows device prefix (`//?/C:/…`, `\\?\C:\…`) is no glob: such a path with no
+        # other `*?[` is read as written too.
+        written = glob and self._windows and _glob_only_in_device_prefix(named)
         if not any(f.rule == "claude.settings" for f in self.findings) \
-                and (_claude_settings(named) or self._claude_change(named, glob, looked)):
+                and (_claude_settings(named) or self._claude_change(named, glob, looked)
+                     or written and self._from_one_folder(self._claude_change, named, False, looked)):
             self.flag("ask", "claude.settings",
                       f"`{named}` is a Claude Code settings file: a change there can turn hooks, plugins and this guard off",
                       where)
         if not any(f.rule == "droid.settings" for f in self.findings) \
-                and (_droid_settings(named) or self._droid_change(named, glob, looked)):
+                and (_droid_settings(named) or self._droid_change(named, glob, looked)
+                     or written and self._from_one_folder(self._droid_change, named, False, looked)):
             self.flag("ask", "droid.settings",
                       f"`{named}` is a Factory Droid settings or plugin file: a change there can turn hooks, plugins "
                       "and this guard off", where)
         if opencode_host() and not any(f.rule == "opencode.settings" for f in self.findings) \
-                and self._opencode_change(named, glob):
+                and (self._opencode_change(named, glob)
+                     or written and self._from_one_folder(self._opencode_change, named, False)):
             self.flag("ask", "opencode.settings",
                       f"`{named}` is an OpenCode config or plugin file: a change there can turn plugins and this "
                       "guard off", where)
+
+    def _from_one_folder(self, change: Callable[..., bool], *args) -> bool:
+        """`change(*args)` for a path whole from its drive: the same file from every folder the command
+        may be in, so looked up from one and not once more for each `cd` on the line."""
+        folders, self.workdirs = self.workdirs, self.workdirs[:1]
+        try:
+            return change(*args)
+        finally:
+            self.workdirs = folders
 
     def _opencode_change(self, named: str, glob: bool) -> bool:
         """Whether writing, moving or removing `named` changes an OpenCode config or code it loads
@@ -4216,6 +4231,14 @@ _HANDLERS = {
     "lvremove": _Judge._backups, "vgremove": _Judge._backups,
 }
 
+
+
+def _glob_only_in_device_prefix(path: str) -> bool:
+    """Whether `path` is whole from its drive after a Windows device prefix (`//?/C:/…`, `\\\\?\\C:\\…`,
+    `/??/C:/…`) and its only `*?[` are those of the prefix: Windows reads it as written, not as a glob."""
+    text = path.replace("\\", "/")
+    rest = _DEVICE_DRIVE.sub("", text, count=1)
+    return rest != text and rest[1:3] == ":/" and not re.search(r"[*?\[]", rest)
 
 
 def _claude_settings(path: str) -> bool:
