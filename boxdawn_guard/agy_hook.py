@@ -41,7 +41,7 @@ import os
 import shlex
 import sys
 
-from boxdawn_guard import ancestors
+from boxdawn_guard import ancestors, hook_time
 
 _SHELLS = ("PowerShell", "Bash") if os.name == "nt" else ("Bash",)
 _FILE_TOOLS = {"read_file": "Read", "write_file": "Write", "edit_file": "Edit"}
@@ -251,6 +251,9 @@ def decide(payload: dict) -> dict | None:
 
 
 def main() -> int:
+    # Not done in time (`hook_time.Answer`): a deny, as for a guard that fails. Who is there to
+    # approve an ask is found among the processes above this one (`_nobody_asks`): too slow to wait on.
+    answer = hook_time.Answer(lambda: _deny("Boxdawn guard: the check took too long; refusing"))
     try:
         # Bytes: see `command_hook.main`. `-sig`: a shell that pipes the input on may put a BOM first.
         stdin = sys.stdin
@@ -260,7 +263,5 @@ def main() -> int:
             "Boxdawn guard: Antigravity sent an input the guard cannot read; refusing")
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a command through
         out = _deny(f"Boxdawn guard: failed ({type(exc).__name__}); refusing")
-    if out:
-        sys.stdout.write(json.dumps(out))
-        sys.stdout.flush()
+    answer.say(out or None)
     return 0

@@ -40,7 +40,7 @@ from typing import Callable, Optional
 import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
 
-from boxdawn_guard import secret_files
+from boxdawn_guard import hook_time, secret_files
 from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apart to load fast
     _CLAUDE_SETTINGS, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS, _path_text,
     _posix_text, _text_where, _turns_guard_off, changes_droid_off, changes_guard_off, opencode_dirs,
@@ -155,6 +155,85 @@ class _OutOfTime(Exception):
     """A script read from disk took longer than its share of the hook's time."""
 
 
+class _TooLong(BaseException):
+    """The line's judging went past its time (`hook_time.LINE_SECONDS` from the hook's start).
+    Not an `Exception`: no `except Exception` on the way may take it for a crash, or for a
+    reading to drop. Only the `evaluate` or `evaluate_powershell` that set the time catches it."""
+
+
+@dataclass
+class _LineTime:
+    deadline: float
+    found: list  # the verdicts of the readings judged so far, one cut short included
+
+
+_LINE_TIME: contextvars.ContextVar[Optional[_LineTime]] = contextvars.ContextVar("bdx_line_time", default=None)
+_TOO_LONG = "this line takes too long to read"
+_TOO_MANY_FUNCTIONS = "the functions this line calls are too many or too deep to read"
+
+
+def _on_time() -> None:
+    """`_TooLong` past the line's time. Outside `evaluate` and `evaluate_powershell` there is none."""
+    line = _LINE_TIME.get()
+    if line is not None and time.monotonic() > line.deadline:
+        raise _TooLong
+
+
+def _time_left(most: float) -> float:
+    line = _LINE_TIME.get()
+    return most if line is None else max(0.0, min(most, line.deadline - time.monotonic()))
+
+
+def _in_time(judged: Callable[[], Optional[Verdict]], started: Optional[float],
+             unattended: bool) -> Optional[Verdict]:
+    """`judged()`, within the line's time: `hook_time.LINE_SECONDS` from `started` (now when not
+    given). Past it, what the readings found by then (`_noted_in_time`), and an ask for the rest
+    (a deny with nobody present). Inside another line's judging, that line's time holds."""
+    if _LINE_TIME.get() is not None:
+        return judged()
+    line = _LineTime((time.monotonic() if started is None else started) + hook_time.LINE_SECONDS, [])
+    token = _LINE_TIME.set(line)
+    try:
+        return judged()
+    except _TooLong:
+        hook_time.cuts += 1
+        return _found_and_asked(line.found, _TOO_LONG, unattended)
+    finally:
+        _LINE_TIME.reset(token)
+
+
+def _noted_in_time(verdict: Verdict) -> None:
+    """A reading's verdict, one cut short too: what the line's judging found, should it run out of time."""
+    line = _LINE_TIME.get()
+    if line is not None:
+        line.found.append(verdict)
+
+
+def _asked(reason: str, unattended: bool) -> Verdict:
+    if unattended:
+        return Verdict("deny", (reason, "nobody is present to approve it"), (Finding("parse.too_deep", "ask"),),
+                       True, (), (None, None))
+    return Verdict("ask", (reason,), (Finding("parse.too_deep", "ask"),), places=(None,))
+
+
+def _found_and_asked(found: list, reason: str, unattended: bool) -> Verdict:
+    """What the readings in `found` decide together, as `_stronger_of` puts readings together, and
+    the ask `reason` (a deny with nobody present). What a reading found before it was cut short
+    stays: judging only adds to what it found. In the order they were judged, as each later
+    reading adds to the first: one that crashed adds nothing (`_stronger_of`), and the ask stands for it."""
+    if not found:
+        return _asked(reason, unattended)
+    verdict = found[0]
+    for v in found[1:]:
+        verdict = _stronger_of(verdict, v)
+    return _stronger_of(verdict, _asked(reason, unattended))
+
+
+def _unplaced(verdict: Verdict) -> Verdict:
+    """A reading of other lines than the line typed: a part it points at is named without a line number."""
+    return replace(verdict, places=tuple(None if p is None else (None, p[1]) for p in verdict.places))
+
+
 @dataclass(frozen=True)
 class CustomRule:
     """A rule a paying org added (server 0032), matched on what this guard
@@ -253,7 +332,8 @@ _TARGET_OF_WHERE = {"inside": "project", "cwd": "project_root",
 
 
 def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
-             unattended: bool = False, known_env: dict[str, str] | None = None) -> Verdict:
+             unattended: bool = False, known_env: dict[str, str] | None = None,
+             started: Optional[float] = None) -> Verdict:
     """`known_env`: variables whose value the caller read from the process
     environment (the hook passes TEMP/TMP/TMPDIR/USERPROFILE/APPDATA/LOCALAPPDATA). Used only when the line
     itself never assigns them — the same rules as any other variable.
@@ -261,33 +341,51 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     A line with `$'…'`, `$(…)` or backticks is read twice: as it is, and with `$'…'`
     decoded and `$(echo …)` of known words replaced by what it prints. The second reading
     only ever adds: it is used where it decides more than the first (`cat $'.env'`,
-    `git push $(echo -f)`), never where it decides less."""
+    `git push $(echo -f)`), never where it decides less.
+
+    `started`: when the hook started (`hook_time.started`; now when not given). The line is
+    decided within `hook_time.LINE_SECONDS` of it: past that, it is asked about (`_in_time`)."""
+    return _in_time(lambda: _evaluate(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                      known_env=known_env), started, unattended)
+
+
+def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
+              unattended: bool, known_env: dict[str, str] | None) -> Verdict:
     verdict = _evaluate_folded(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                known_env=known_env)
     # A line that defines a function and calls it is read once more with each call replaced by
     # the function's body, the call's words in place of `$1`, `$@` …: that reading only adds too.
     if _strength(verdict) == _strength_most or not _DEFINES_FUNCTION.search(command):
         return verdict
+    # It gets `_INLINE_SECONDS` of the line's time: past them, the line is asked about without it.
+    line = _LINE_TIME.get()
+    share = _LineTime(min(line.deadline, time.monotonic() + _INLINE_SECONDS), [])
+    token = _LINE_TIME.set(share)
     try:
-        inlined = _inline_functions(command)
-        if inlined is None:
+        try:
+            inlined = _inline_functions(command)
+            if inlined is None:
+                return verdict
+        except _TooMuchToInline:
+            return _stronger_of(verdict, _asked(_TOO_MANY_FUNCTIONS, unattended))
+        except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
             return verdict
-    except _TooMuchToInline:
-        reason = "the functions this line calls are too many or too deep to read"
-        if unattended:
-            return _stronger_of(verdict, Verdict("deny", (reason, "nobody is present to approve it"),
-                                                 (Finding("parse.too_deep", "ask"),), True, (), (None, None)))
-        return _stronger_of(verdict, Verdict("ask", (reason,), (Finding("parse.too_deep", "ask"),), places=(None,)))
-    except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
-        return verdict
-    try:
-        other = _evaluate_folded(inlined, cwd=cwd, home=home, rules=rules, unattended=unattended,
-                                 known_env=known_env)
-    except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
-        return verdict
+        try:
+            other = _evaluate_folded(inlined, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                     known_env=known_env)
+        except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
+            return verdict
+    except _TooLong:
+        found = [verdict, *map(_unplaced, share.found)]
+        if time.monotonic() > line.deadline:
+            line.found += found[1:]
+            raise
+        hook_time.cuts += 1
+        return _found_and_asked(found, _TOO_MANY_FUNCTIONS, unattended)
+    finally:
+        _LINE_TIME.reset(token)
     # Its lines are not the line typed: a part it points at is named without a line number.
-    other = replace(other, places=tuple(None if p is None else (None, p[1]) for p in other.places))
-    return _stronger_of(verdict, other)
+    return _stronger_of(verdict, _unplaced(other))
 
 
 def _evaluate_folded(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -365,6 +463,7 @@ _INLINE_DEPTH = 16           # a call in a body, in a body …: deeper, the line
 _INLINED_BYTES_MOST = 32000  # what the bodies put in add, a call at least `_INLINE_CALL_BYTES`: more, the same
 _INLINE_CALL_BYTES = 16
 _INLINE_RETRIES_MOST = 64    # calls tried one by one when together they make the line unreadable
+_INLINE_SECONDS = 2.0        # of the line's time, for its reading with the bodies put in: past it, the same
 _SPLIT_PLAIN = re.compile(rb"[\w./:@%+,=*?\[\]-]+")  # a piece of a value put in unquoted, as it is
 _QUOTED_PLAIN = re.compile(rb'[^"\\$`]*')            # a value put in a double-quoted string as it is
 _SCOPES = frozenset({"subshell", "command_substitution", "process_substitution"})
@@ -522,6 +621,7 @@ def _inline_functions(command: str) -> Optional[str]:
 
 def _readable(data: bytes) -> bool:
     """Read as `_Judge._read` reads a line: no error, no line break read as a blank."""
+    _on_time()
     root = _parse(data.decode("utf-8", "replace")).root_node
     return not (root.has_error or _folds(root))
 
@@ -603,6 +703,7 @@ def _replacement(call: Node, name: bytes, words: list[Node], seen, depth: int, s
     """What a call runs, written out: its function's body, or the one command that body is,
     with the call's words put in, its redirects, and the calls in it replaced too. None when it
     is not put in."""
+    _on_time()
     if name in stack:
         return None
     if depth >= _INLINE_DEPTH:
@@ -863,8 +964,11 @@ def _evaluate_once(command: str, *, cwd: str, home: str, rules: CommandRules,
 def _judged_once(command: str, *, cwd: str, home: str, rules: CommandRules,
                  unattended: bool = False, known_env: dict[str, str] | None = None) -> Verdict:
     judge = _Judge(cwd=cwd, home=home, rules=rules, known_env=dict(known_env or {}), reads_scripts=True)
+    cut = False
     try:
         judge.run(command, depth=0)
+    except _TooLong:
+        cut = True
     except Exception as exc:  # noqa: BLE001 - a guard that crashes must not pass
         judge.flag("ask", "guard.crashed", f"the guard could not read this command ({type(exc).__name__})")
     decision = judge.decision
@@ -873,8 +977,12 @@ def _judged_once(command: str, *, cwd: str, home: str, rules: CommandRules,
         decision = "deny"
         judge.reasons.append("nobody is present to approve it")
     places = (judge.places + [None] * len(judge.reasons))[:len(judge.reasons)]
-    return Verdict(decision, tuple(judge.reasons), tuple(judge.findings), escalated, tuple(sorted(set(judge.grep_ends))),
-                   tuple(places))
+    verdict = Verdict(decision, tuple(judge.reasons), tuple(judge.findings), escalated,
+                      tuple(sorted(set(judge.grep_ends))), tuple(places))
+    _noted_in_time(verdict)
+    if cut:
+        raise _TooLong
+    return verdict
 
 
 
@@ -1327,6 +1435,7 @@ class _Judge:
         stack = [start]
         while stack:
             node = stack.pop()
+            _on_time()
             if self.deadline and time.monotonic() > self.deadline:
                 raise _OutOfTime
             loop = _literal_loop(node) if self.loops_ok else None
@@ -1967,6 +2076,7 @@ class _Judge:
         while "/../" in path:  # realpath on Windows drops `x/..` before it looks at x; a shell goes through x
             head, _, tail = path.partition("/../")
             path = posixpath.join(posixpath.dirname(self._real(head)), tail)
+        _on_time()
         return _posix(os.path.realpath(self._native(path)).replace(os.sep, "/"))
 
     def _native(self, path: str) -> str:
@@ -2012,6 +2122,7 @@ class _Judge:
         worst = "inside"
         order = {"inside": 0, "cwd": 1, "outside": 2, "unknown": 3}
         for base in self.workdirs:
+            _on_time()
             if self.deadline and time.monotonic() > self.deadline:
                 raise _OutOfTime  # a script with many `cd`s: each one is a folder tried here
             if base is None and not (target.startswith("/") or target.startswith("~")
@@ -2027,7 +2138,7 @@ class _Judge:
                 if where != "outside" and through_glob:
                     pattern = self._native(self._joined(through_glob, glob_escape(base or self.cwd)))
                     if any(self._lands(m, base or self.cwd, False) == "outside"
-                           for m in islice(iglob(pattern), 1000)):
+                           for m in _timed(islice(iglob(pattern), 1000))):
                         where = "outside"
                 folded = self._fold(path)
                 if any(folded == self._fold(m) and not keep_last or folded.startswith(self._fold(m) + "/")
@@ -2110,6 +2221,7 @@ class _Judge:
         globbed = {} if globbed is None else globbed
         relative = not (named.startswith(("/", "~")) or _posix(named) != named)
         for base in self.workdirs:
+            _on_time()
             if base is None and relative:
                 if by_name(named, glob):
                     return True
@@ -2120,7 +2232,7 @@ class _Judge:
                 try:
                     pattern = self._native(self._joined(named, glob_escape(base or self.cwd)))
                     if pattern not in globbed:
-                        matches = list(islice(iglob(pattern), 1000))
+                        matches = list(_timed(islice(iglob(pattern), 1000)))
                         globbed[pattern] = (matches, len(matches) < 1000)
                     matches, whole = globbed[pattern]
                 except (OSError, ValueError):  # a path Windows does not take (too long)
@@ -2155,6 +2267,7 @@ class _Judge:
         # a long line asks this of the same word in the same folders many times
         key = (target, glob_matches_dots, self.cwd, self.home, tuple(self.workdirs))
         if key not in self.secret_answers:
+            _on_time()
             self.secret_answers[key] = any(
                 secret_files.is_secret(target if base is None else self._absolute(target, base),
                                        glob_matches_dots=glob_matches_dots)
@@ -2366,6 +2479,7 @@ class _Judge:
     def _judge(self, name: Value, args: list[Value], depth: int, *,
                stdin_fed: bool = False, stdin_text: Value = None) -> None:
         r = self.rules
+        _on_time()
         if self.deadline and time.monotonic() > self.deadline:
             raise _OutOfTime
         if name is None:
@@ -2861,6 +2975,7 @@ class _Judge:
             native = self._native(self._absolute(path, base))
             if native.replace("\\", "/").startswith("//") or native in self.scripts_seen:
                 continue
+            _on_time()
             self.scripts_read += 1
             try:
                 if not os.path.isfile(native) or os.path.getsize(native) > _SCRIPT_BYTES_MOST:
@@ -4108,8 +4223,16 @@ def _walk(node: Node):
     stack = [node]
     while stack:
         n = stack.pop()
+        _on_time()
         yield n
         stack.extend(reversed(n.children))
+
+
+def _timed(items):
+    """`items`, with the line's time looked at before each (a look at the disk each, say)."""
+    for item in items:
+        _on_time()
+        yield item
 
 
 _LOOP_VALUES_MOST = 16  # a longer list is judged as before: its variable unknown

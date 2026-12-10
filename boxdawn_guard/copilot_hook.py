@@ -7,8 +7,8 @@ nothing. Copilot calls this for every tool, so the rest get no decision.
 
 Copilot lets a call through when a hook times out or prints something it cannot
 read, and has no setting for it. So this answers deny itself before its own
-limit: keep DEADLINE_SECONDS well under `timeoutSec`. A guard that never gets
-as far as `main` is not covered.
+limit (`hook_time.Answer`): keep its time well under `timeoutSec`. A guard that
+never gets as far as `main` is not covered.
 
 Undo: on unless the data folder holds `UNDO_OFF` (Copilot plugins have no
 settings). After the decision, a snapshot as in Claude Code; a deadline that
@@ -26,10 +26,10 @@ import json
 import os
 import re
 import sys
-import threading
 import time
 
-DEADLINE_SECONDS = 10
+from boxdawn_guard import hook_time
+
 # A snapshot gets `undo.HOOK_BUDGET` and its rows `undo.LOG_WAIT`; past them it stops a git and
 # starts the rest in the background. This much more time must be left too, or it is not started.
 _SNAPSHOT_MARGIN = 2.0
@@ -111,26 +111,11 @@ def _snapshot(payload: dict, out: dict | None, room: float) -> None:
                 "before": command[:200] if isinstance(command, str) else "", "session": claude.get("session_id")})
 
 
-def main(deadline: float = DEADLINE_SECONDS) -> int:
-    said = threading.Lock()  # never released: the first answer is the only one
-    decided: list = []  # the decision once made: the deadline then gives it, not a deny
-
-    def say(out: dict | None) -> bool:
-        if not said.acquire(blocking=False):
-            return False
-        if out is not None:
-            sys.stdout.write(json.dumps(out))
-            sys.stdout.flush()
-        return True
-
-    def too_late() -> None:
-        if say(decided[0] if decided else _answer("deny", "the check took too long; refusing")):
-            os._exit(0)
-
-    started = time.monotonic()
-    timer = threading.Timer(deadline, too_late)
-    timer.daemon = True
-    timer.start()
+def main(deadline: float | None = None) -> int:
+    """`deadline`: seconds from the hook's start (`hook_time.Answer`; its own by default). The
+    decision once made: the deadline then gives it, not a deny. Copilot does not say whether
+    anyone is there to approve an ask."""
+    answer = hook_time.Answer(lambda: _answer("deny", "the check took too long; refusing"), deadline)
     payload = None
     try:
         # Bytes: see `command_hook.main`.
@@ -141,14 +126,13 @@ def main(deadline: float = DEADLINE_SECONDS) -> int:
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a call through
         out = _answer("deny", f"failed ({type(exc).__name__}); refusing")
         payload = None
-    decided.append(out)
+    answer.decided(out)
     if payload is not None:
         try:
-            _snapshot(payload, out, deadline - (time.monotonic() - started))
+            _snapshot(payload, out, answer.left())
         except Exception:  # noqa: BLE001 - a snapshot that fails must not stop or change a command
             pass
-    timer.cancel()
-    say(out)
+    answer.say(out)
     return 0
 
 

@@ -29,6 +29,8 @@ import os
 import re
 import sys
 
+from boxdawn_guard import hook_time
+
 _SHELLS = ("PowerShell", "Bash") if os.name == "nt" else ("Bash",)
 _RANK = {"deny": 2, "ask": 1}
 
@@ -86,18 +88,29 @@ def decide(payload: dict) -> dict:
     return _answer("allow")
 
 
+def _late(payload) -> dict:
+    """Not done in time (`hook_time.Answer`): a read goes on, as when the guard fails; a command is asked about."""
+    if isinstance(payload, dict) and payload.get("hook_event_name") == "beforeReadFile":
+        return _answer("allow")
+    if isinstance(payload, dict) and payload.get("hook_event_name") == "beforeShellExecution":
+        return _answer("ask", "Boxdawn guard: this line takes too long to read")
+    return _answer("deny", "Boxdawn guard: the check took too long; refusing")
+
+
 def main() -> int:
     payload = None
+    answer = hook_time.Answer(lambda: _late(payload))
     try:
         # Bytes: see `command_hook.main`. `-sig`: a PowerShell that pipes the input on may put a BOM first.
         stdin = sys.stdin
         raw = stdin.buffer.read().decode("utf-8-sig") if hasattr(stdin, "buffer") else stdin.read()
         payload = json.loads(raw or "{}")
+        if isinstance(payload, dict) and payload.get("hook_event_name") == "beforeReadFile":
+            answer.stop()  # as for Claude Code's file tools (`command_hook.main`): the host's own limit
         out = decide(payload)
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a command through
         reading = isinstance(payload, dict) and payload.get("hook_event_name") == "beforeReadFile"
         # A read goes on, as with Claude Code's Read: a guard that cannot judge must not stop every file.
         out = _answer("allow") if reading else _answer("deny", f"Boxdawn guard: failed ({type(exc).__name__}); refusing")
-    sys.stdout.write(json.dumps(out))
-    sys.stdout.flush()
+    answer.say(out)
     return 0

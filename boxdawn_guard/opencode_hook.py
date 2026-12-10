@@ -51,7 +51,7 @@ import os
 import shlex
 import sys
 
-from boxdawn_guard import ancestors
+from boxdawn_guard import ancestors, hook_time
 
 # Claude Code's mode in which nobody approves anything: an ask is judged again in it for the reason.
 _UNATTENDED = "bypassPermissions"
@@ -238,7 +238,17 @@ def decide(payload: dict) -> dict | None:
     return None
 
 
+def _late(payload) -> dict:
+    """Not done in time (`hook_time.Answer`): an ask where OpenCode 2 can ask someone there (its
+    `kind` says so); else a deny, as for a guard that fails."""
+    if isinstance(payload, dict) and payload.get("api") == 2 and payload.get("kind") == "shell":
+        return _answer("ask", "Boxdawn guard: this line takes too long to read")
+    return _deny("Boxdawn guard: the check took too long; refusing")
+
+
 def main() -> int:
+    payload = None
+    answer = hook_time.Answer(lambda: _late(payload))
     try:
         # Bytes: see `command_hook.main`. `-sig`: a shell that pipes the input on may put a BOM first.
         stdin = sys.stdin
@@ -247,7 +257,5 @@ def main() -> int:
         out = decide(payload) if isinstance(payload, dict) else _deny(_CANNOT_READ)
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a command through
         out = _deny(f"Boxdawn guard: failed ({type(exc).__name__}); refusing")
-    if out:
-        sys.stdout.write(json.dumps(out))
-        sys.stdout.flush()
+    answer.say(out or None)
     return 0

@@ -25,7 +25,7 @@ import shutil
 import subprocess
 import sys
 
-from boxdawn_guard import block_log, judgment_log, messages_ko, secret_files, undo
+from boxdawn_guard import block_log, hook_time, judgment_log, messages_ko, secret_files, undo
 from boxdawn_guard.command_guard import Verdict, evaluate, evaluate_file_tool
 from boxdawn_guard.rules_bundle import load_stored
 from boxdawn_guard.powershell_guard import evaluate_powershell
@@ -375,17 +375,26 @@ def _path_judged(payload: dict) -> bool:
 
 # The verdict of the last `decide` call, for an entry point that answers by the rule (`codex_hook`).
 _last_verdict = None
+# Whether nobody is present, once `decide` knows: the timer's answer (`_late`) is a deny until then.
+_unattended = None
+# `hook_time.cuts` when the last `decide` call started.
+_cuts_before = 0
 
 
 def last_rules() -> frozenset:
-    """The rule ids the last `decide` call found, ask or deny; empty when it judged nothing."""
+    """The rule ids the last `decide` call found, ask or deny; empty when it judged nothing. With
+    them `hook_time.CUT_SHORT`, not a rule, when its line or its functions' reading ran out of
+    time: the rest of the line was not read, so its ask counts wherever the line is judged under
+    two shells (`codex_hook.counted_asks`)."""
     verdict = _last_verdict
-    return frozenset(f.rule for f in verdict.findings) if verdict is not None else frozenset()
+    found = frozenset(f.rule for f in verdict.findings) if verdict is not None else frozenset()
+    return found | {hook_time.CUT_SHORT} if hook_time.cuts > _cuts_before else found
 
 
 def decide(payload: dict) -> dict | None:
-    global _last_verdict
+    global _last_verdict, _cuts_before
     _last_verdict = None
+    _cuts_before = hook_time.cuts
     payload = _as_claude(payload)
     out = _decide(payload)
     if isinstance(payload, dict) and payload.get(_GROK_CUT) and not _path_judged(payload) and \
@@ -464,7 +473,8 @@ def _decide(payload: dict) -> dict | None:
         "rules": rules,
         "unattended": droid or mode in rules.unattended_modes,
     }
-    global _last_verdict
+    global _last_verdict, _unattended
+    _unattended = where["unattended"]
     if tool == _DROID_PATCH:
         verdict = _last_verdict = _patch_verdict(written, deleted, known_env, where)
         if verdict is None:
@@ -473,7 +483,7 @@ def _decide(payload: dict) -> dict | None:
         verdict = _last_verdict = evaluate_file_tool(tool, paths, claude_dirs=_claude_dirs(), **where)
     else:
         verdict = _last_verdict = (evaluate if tool == "Bash" else evaluate_powershell)(
-            tool_input["command"], known_env=known_env, **where)
+            tool_input["command"], known_env=known_env, started=hook_time.started(), **where)
         # Asked with undo off too while copies taken when it was on are still there to go back to.
         if _UNDO_RESTORE.search(tool_input["command"]) and _copies_to_go_back_to(payload, data_dir) and \
                 (verdict is None or verdict.decision != "deny"):
@@ -571,7 +581,7 @@ def _patch_verdict(written: list[str], deleted: list[str], known_env: dict, wher
         # A patch names each file as it is: `*`, `?` and `[`, which the shell rules read as a pattern
         # even quoted, stand in as a plain letter (no such name is a settings file either).
         line = "rm -f -- " + " ".join(shlex.quote(re.sub(r"[*?\[]", "_", p)) for p in deleted)
-        parts.append(evaluate(line, known_env=known_env, **where))
+        parts.append(evaluate(line, known_env=known_env, started=hook_time.started(), **where))
     parts = [v for v in parts if v.decision is not None]
     if len(parts) < 2:
         return parts[0] if parts else None
@@ -735,19 +745,47 @@ def _snapshot_before(payload: dict, out: dict | None) -> None:
         pass
 
 
+def _late(payload) -> dict | None:
+    """The answer when the hook is not done in time (`hook_time.Answer`): for a shell command an
+    ask, or a deny with nobody present or not yet known to be; for a file tool none, as when the
+    guard fails."""
+    tool = payload.get("tool_name") if isinstance(payload, dict) else None
+    if isinstance(tool, str) and (tool in _FILE_TOOLS or tool == _DROID_PATCH):
+        return None
+    reasons = ["this line takes too long to read"] + (["nobody is present to approve it"] if _unattended else [])
+    try:
+        said = _said(reasons, ())
+    except Exception:  # noqa: BLE001 - the language is never worth the answer
+        said = "; ".join(reasons)
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                   "permissionDecision": "ask" if _unattended is False else "deny",
+                                   "permissionDecisionReason": "Boxdawn guard: " + said}}
+
+
 def main() -> int:
-    payload = None
+    global _unattended
+    payload, _unattended = None, None
+    answer = hook_time.Answer(lambda: _late(payload))
     try:
         # Bytes: the default stdin encoding on a Korean Windows is cp949 and the
         # hook input is UTF-8, so a Korean file name would stop the read.
         stdin = sys.stdin
         raw = stdin.buffer.read().decode("utf-8") if hasattr(stdin, "buffer") else stdin.read()
         payload = _as_claude(json.loads(raw or "{}"))
+        if isinstance(payload, dict) and (payload.get("tool_name") in _FILE_TOOLS or
+                                          payload.get("tool_name") == _DROID_PATCH):
+            # No timer: its answer would be none, as when the guard fails, and the host gives that
+            # itself at its own limit (no `onFailure` there). A search kept off the secret files
+            # (`_search_without_secrets`) may take longer and still be in time.
+            answer.stop()
         out = decide(payload)
+        answer.decided(out)
+        answer.stop()  # a snapshot has its own time (`undo.HOOK_BUDGET`), and Claude Code waits for it
         _snapshot_before(payload, out)
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a call through
         tool = payload.get("tool_name") if isinstance(payload, dict) else None
         if isinstance(tool, str) and (tool in _FILE_TOOLS or tool == _DROID_PATCH):
+            answer.say(None)
             return 0
         out = {"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -755,8 +793,7 @@ def main() -> int:
             "permissionDecisionReason": messages_ko.FAILED.format(type(exc).__name__) if _korean()
             else f"Boxdawn guard failed ({type(exc).__name__}); refusing",
         }}
-    if out is not None:
-        sys.stdout.write(json.dumps(out))
+    answer.say(out)
     return 0
 
 
