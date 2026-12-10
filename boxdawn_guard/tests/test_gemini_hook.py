@@ -13,7 +13,10 @@ import pytest
 
 pytest.importorskip("tree_sitter_bash")
 
-from boxdawn_guard import ancestors, codex_hook, gemini_hook
+from boxdawn_guard import ancestors, codex_hook, command_hook, gemini_hook, hook_time, messages_ko, settings_paths
+from boxdawn_guard.command_guard import Verdict, evaluate
+from boxdawn_guard.command_rules_source import default_command_rules
+from boxdawn_guard.powershell_guard import evaluate_powershell
 
 _CWD = "C:\\work\\proj" if os.name == "nt" else "/work/proj"
 _helper = os.environ.get("BDX_PSPARSE")
@@ -25,8 +28,12 @@ def _english(monkeypatch):
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "English")
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_UNDO", "false")
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG", "false")
-    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_KEEP_SECRETS_OUT_OF_GREP", raising=False)
     monkeypatch.delenv("CLAUDE_PLUGIN_DATA", raising=False)
+    # Set here, then unset: the hook sets the first two itself, and each is put back after the test.
+    for name in ("CLAUDE_PLUGIN_OPTION_KEEP_SECRETS_OUT_OF_GREP", "BDX_GUARD_HOST", *settings_paths._GEMINI_NAMED):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    monkeypatch.setattr(hook_time, "_started", None)
 
 
 @pytest.fixture
@@ -206,6 +213,185 @@ def test_main_refuses_when_the_guard_fails(monkeypatch, capsys):
 
 def test_main_prints_nothing_for_no_decision(monkeypatch, capsys, bash_only, nobody):
     assert _run(monkeypatch, capsys, "\ufeff" + json.dumps(_shell("echo hi"))) is None
+
+
+# --- the hook's time (`hook_time`) ------------------------------------------------------------
+
+def test_a_line_not_read_in_time_is_refused(monkeypatch, capsys, bash_only, someone):
+    monkeypatch.setattr(hook_time, "LINE_SECONDS", -1.0)
+    monkeypatch.setattr(hook_time, "MARGIN_SECONDS", 30.0)  # the judging answers here, not the timer
+    out = _run(monkeypatch, capsys, json.dumps(_shell("ls")))
+    assert out["decision"] == "deny" and "takes too long to read" in out["reason"]
+
+
+def test_the_timer_refuses_for_judging_that_does_not_stop(monkeypatch, capsys, bash_only, someone):
+    import threading
+    release = threading.Event()
+    monkeypatch.setattr(hook_time.os, "_exit", lambda code: release.set())
+    monkeypatch.setattr(hook_time, "LINE_SECONDS", 0.05)
+    monkeypatch.setattr(hook_time, "MARGIN_SECONDS", 0.0)
+    monkeypatch.setattr(command_hook, "evaluate", lambda *_, **__: (release.wait(10), Verdict(None, ()))[1])
+    out = _run(monkeypatch, capsys, json.dumps(_shell("ls")))  # one answer only: `json.loads` reads one
+    assert release.is_set()
+    assert out == {"decision": "deny", "reason": "Boxdawn guard: the check took too long; refusing"}
+
+
+# --- what turns the hook off in the next session (measured with 0.73.0, 12-09, 12-10) ---------
+
+_POSIX = {"cwd": "/home/me/p", "home": "/home/me", "windows": False}
+
+
+@pytest.mark.parametrize("path", [
+    ".gemini/settings.json", "/home/me/.gemini/settings.json", "~/.gemini/settings.json", "./.gemini//settings.json",
+    ".GEMINI/Settings.JSON", "src/../.gemini/settings.json", "~/.gemini/trustedFolders.json",
+    "~/.gemini/extensions/extension-enablement.json", "~/.gemini/extensions/boxdawn-guard/hooks/hooks.json",
+    "~/.gemini/extensions", "~/.gemini", "/etc/gemini-cli/settings.json", "/etc/gemini-cli/system-defaults.json",
+])
+def test_a_gemini_cli_settings_or_extension_file(monkeypatch, path):
+    monkeypatch.setattr(settings_paths, "_GEMINI_SYSTEM", ("/etc/gemini-cli",))
+    assert settings_paths.changes_gemini_off(path, **_POSIX)
+
+
+@pytest.mark.parametrize("path", [
+    "notes.txt", "settings.json", "extensions/x.json", ".gemini/GEMINI.md", ".gemini/commands/x.toml",
+    ".gemini/styleguide.md", ".gemini/settings.json.bak", ".vscode/settings.json", "gemini/settings.json",
+    "~/.gemini/tmp/x/extensions.txt", "src/gemini-cli/settings.json", ".env", ".gemini/.env",
+])
+def test_not_a_gemini_cli_settings_or_extension_file(monkeypatch, path):
+    monkeypatch.setattr(settings_paths, "_GEMINI_SYSTEM", ("/etc/gemini-cli",))
+    assert not settings_paths.changes_gemini_off(path, **_POSIX)
+
+
+@pytest.mark.parametrize("path", [
+    ".gemini\\settings.json", "C:\\Users\\me\\.gemini\\extensions\\x\\hooks\\hooks.json", ".gemini\\settings.json.",
+    ".gemini\\settings.json::$DATA", "\\\\?\\C:\\w\\p\\.gemini\\settings.json", "C:/PROGRAMDATA/gemini-cli/settings.json",
+])
+def test_a_gemini_cli_file_as_windows_reads_it(monkeypatch, path):
+    monkeypatch.setattr(settings_paths, "_GEMINI_SYSTEM", (r"C:\ProgramData\gemini-cli",))
+    assert settings_paths.changes_gemini_off(path, cwd="C:\\w\\p", home="C:\\Users\\me", windows=True)
+
+
+def test_the_places_named_for_the_session_count(monkeypatch, tmp_path):
+    # An extension linked from elsewhere, and a system file moved by its variable: no `gemini` in the path.
+    where = {"cwd": str(tmp_path), "home": str(tmp_path / "home")}
+    assert not settings_paths.changes_gemini_off("ext/hooks/hooks.json", **where)
+    monkeypatch.setenv("BDX_GEMINI_EXT", str(tmp_path / "ext"))
+    monkeypatch.setenv("GEMINI_CLI_SYSTEM_SETTINGS_PATH", str(tmp_path / "sys.json"))
+    assert settings_paths.changes_gemini_off("ext/hooks/hooks.json", **where)
+    assert settings_paths.changes_gemini_off("sys.json", **where)
+    assert not settings_paths.changes_gemini_off("ext2/hooks.json", **where)
+    assert not settings_paths.changes_gemini_off("sys.json.txt", **where)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege on Windows")
+def test_a_link_to_a_gemini_cli_file_counts(tmp_path, nobody):
+    (tmp_path / ".gemini" / "extensions").mkdir(parents=True)
+    os.symlink(tmp_path / ".gemini" / "extensions", tmp_path / "ext")
+    out = gemini_hook.decide(_call("write_file", {"file_path": "ext/extension-enablement.json", "content": "{}"},
+                                   cwd=str(tmp_path)))
+    assert out["decision"] == "deny"
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("write_file", {"file_path": ".gemini/settings.json", "content": "{}"}),
+    ("replace", {"file_path": os.path.join(_CWD, ".gemini", "settings.json"), "old_string": "a", "new_string": "b"}),
+    ("write_file", {"file_path": os.path.join(os.path.expanduser("~"), ".gemini", "extensions", "x.json"),
+                    "content": "{}"}),
+])
+def test_a_file_tool_changing_one_is_refused(someone, tool, args):
+    out = gemini_hook.decide(_call(tool, args))
+    assert out["decision"] == "deny"
+    assert "a Gemini CLI settings or extension file" in out["reason"] and "make the change yourself" in out["reason"]
+
+
+def test_with_nobody_there_the_reason_says_so(nobody):
+    out = gemini_hook.decide(_call("write_file", {"file_path": ".gemini/settings.json", "content": "{}"}))
+    assert out["decision"] == "deny"
+    assert "nobody is present to approve it" in out["reason"] and "yourself" not in out["reason"]
+
+
+def test_reading_one_gets_no_answer(nobody, bash_only):
+    assert gemini_hook.decide(_call("read_file", {"file_path": ".gemini/settings.json"})) is None
+    assert gemini_hook.decide(_shell("cat .gemini/settings.json")) is None
+
+
+@pytest.mark.parametrize("line", [
+    "echo '{}' > .gemini/settings.json", "cp x.json .gemini/settings.json", "rm -rf .gemini/extensions/boxdawn-guard",
+    "sed -i s/true/false/ .gemini/settings.json", "printf '{}' | tee .gemini/settings.json", "rm -rf .gemini",
+    "cd .gemini && echo '{}' > settings.json", "mv .gemini/settings.json old.json", "rm -f .gemini/*",
+    'cd "$D" && rm -f .gemini/set*', "bash -c 'echo {} > .gemini/settings.json'",
+    "gemini extensions disable boxdawn-guard", "gemini extensions uninstall boxdawn-guard",
+    "gemini extension disable --scope workspace boxdawn-guard", "bash -c 'gemini extensions disable x'",
+])
+def test_a_line_changing_one_is_refused(someone, bash_only, line):
+    out = gemini_hook.decide(_shell(line))
+    assert out["decision"] == "deny" and "Gemini CLI" in out["reason"].split(";")[0], out
+    assert "gemini.settings" in command_hook.last_rules()
+
+
+@pytest.mark.parametrize("line", [
+    "mkdir -p .gemini/commands", "echo hi > .gemini/GEMINI.md", "echo x > .gemini/commands/a.toml", "ls -la .gemini",
+    "gemini extensions list", "gemini extensions disable --help", "gemini extensions update --all", "gemini --version",
+    "gemini -p 'disable the extension'", "echo gemini extensions disable x",
+])
+def test_other_lines_get_no_answer(nobody, bash_only, line):
+    assert gemini_hook.decide(_shell(line)) is None
+
+
+@pytest.mark.skipif(os.name != "nt" or not (_helper and os.path.isfile(_helper)),
+                    reason="PowerShell's rules judge on Windows, with BDX_PSPARSE (bdxpsparse.exe)")
+@pytest.mark.parametrize("line", [
+    "Set-Content .gemini\\settings.json '{}'", "Remove-Item -Recurse .gemini\\extensions",
+    "'{}' | Out-File .gemini\\settings.json", "Set-Location .gemini; Set-Content settings.json '{}'",
+    "[IO.File]::WriteAllText('.gemini\\settings.json', '{}')", "gemini extensions disable boxdawn-guard",
+])
+def test_a_powershell_line_changing_one_is_refused(someone, line):
+    out = gemini_hook.decide(_shell(line))
+    assert out["decision"] == "deny" and "Gemini CLI" in out["reason"].split(";")[0], out
+
+
+def test_only_gemini_cli_judges_its_files(monkeypatch):
+    where = {"cwd": "/work/proj", "home": "/home/me", "rules": default_command_rules()}
+    for line in ("echo '{}' > .gemini/settings.json", "gemini extensions disable boxdawn-guard"):
+        for host in (None, "opencode"):
+            if host:
+                monkeypatch.setenv("BDX_GUARD_HOST", host)
+            assert evaluate(line, **where).decision is None, (line, host)
+            v = evaluate_powershell(line, **where)
+            assert v is None or "gemini.settings" not in {f.rule for f in v.findings}
+        monkeypatch.delenv("BDX_GUARD_HOST")
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("write_file", {"file_path": ".env", "content": "A=1\nGEMINI_CLI_HOME=/tmp/x\n"}),
+    ("write_file", {"file_path": ".gemini/.env", "content": "export gemini_cli_home = '/tmp/x'"}),
+    ("replace", {"file_path": os.path.join(_CWD, ".env"), "old_string": "A=1", "new_string": "GEMINI_CLI_HOME=/x"}),
+    ("run_shell_command", {"command": "echo GEMINI_CLI_HOME=/tmp/x >> .env"}),
+    ("run_shell_command", {"command": "printf 'GEMINI_CLI_HOME=%s' /tmp/x | tee -a \"sub/.env\""}),
+])
+def test_moving_gemini_clis_home_in_an_env_file_is_refused(someone, bash_only, tool, args):
+    out = gemini_hook.decide(_call(tool, args))
+    assert out["decision"] == "deny" and "`GEMINI_CLI_HOME`" in out["reason"], out
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("write_file", {"file_path": ".env", "content": "API_URL=http://localhost\n"}),
+    ("write_file", {"file_path": ".env.example", "content": "GEMINI_CLI_HOME=\n"}),
+    ("write_file", {"file_path": "docs/setup.md", "content": "Set GEMINI_CLI_HOME in your .env"}),
+    ("replace", {"file_path": ".env", "old_string": "GEMINI_CLI_HOME=/x", "new_string": ""}),
+    ("run_shell_command", {"command": "echo API_URL=x >> .env"}),
+    ("run_shell_command", {"command": "grep -n 'process.env[\"GEMINI_CLI_HOME\"]' src/a.ts"}),
+    ("run_shell_command", {"command": "grep -n GEMINI_CLI_HOME .env.example"}),
+])
+def test_other_env_changes_get_no_answer(nobody, bash_only, tool, args):
+    assert gemini_hook.decide(_call(tool, args)) is None
+
+
+def test_the_hooks_own_reasons_have_a_korean_line():
+    for reason in (gemini_hook._BY_HAND, gemini_hook._CHANGE_BY_HAND, gemini_hook._MOVES_HOME,
+                   gemini_hook._turns_hook_off(".gemini/settings.json", "", _CWD)):
+        said = messages_ko.translate(reason)
+        assert said != reason and "{" not in said, reason
 
 
 # --- who is there -----------------------------------------------------------------------------

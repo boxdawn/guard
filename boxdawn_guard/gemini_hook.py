@@ -27,7 +27,13 @@ Measured with Gemini CLI 0.73.0 on Windows (PowerShell 5.1) and Linux, a stand-i
   .gitignore does not leave out.
 - A hook that prints nothing, exits without a deny, cannot be started or runs past its timeout lets
   the call run: the launchers in the extension's `scripts/` print a deny when this program does not
-  answer.
+  answer, and this program gives one when its time is up (`hook_time`).
+- A settings file, or the file that says which extensions are on, can turn this hook off in the next
+  session without a word. So a change to one, by a file tool or a shell line, or `gemini extensions
+  disable`, is refused (`settings_paths.changes_gemini_off`, `command_guard`, for Gemini CLI only:
+  `BDX_GUARD_HOST`). So is `GEMINI_CLI_HOME` put in a `.env`: from the `.env` of a trusted project, a
+  folder above it or the home folder, Gemini CLI takes its home folder, and with it its extensions.
+  Other changes to a `.env` are not looked at.
 
 Nothing in Gemini CLI lists or puts back snapshots, nor shows the judgment record, so neither is
 kept here (as for Copilot, Codex, Grok Build desktop, Antigravity and OpenCode).
@@ -36,13 +42,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import sys
 
-from boxdawn_guard import ancestors
+from boxdawn_guard import ancestors, hook_time
 
 _SHELL_TOOL = "run_shell_command"
 _FILE_TOOLS = {"read_file": "Read", "write_file": "Write", "replace": "Edit"}
+_NEW_TEXT = {"write_file": "content", "replace": "new_string"}  # the argument holding what is written
 _MANY_FILES = "read_many_files"
 # Claude Code's mode in which nobody approves anything: an ask is judged again in it for the reason.
 _UNATTENDED = "bypassPermissions"
@@ -52,9 +60,15 @@ _READER_FAILED = frozenset({"guard.crashed", "parse.too_deep"})
 # for one (`utils/headless.isHeadlessMode`).
 _PROMPT_FLAGS = frozenset({"-p", "--prompt"})
 _CI_ENV = (("CI", "true"), ("GITHUB_ACTIONS", "true"))
-# TODO (after b1's judge-time-limit PR): its Korean in `messages_ko`, as for OpenCode's and Droid's.
 _BY_HAND = ("Gemini CLI's own prompt would set aside the deny rules of your Gemini CLI policy, so the guard "
             "cannot ask you: type it yourself after `!` (Gemini CLI's shell mode) if you mean it")
+_CHANGE_BY_HAND = ("Gemini CLI's own prompt would set aside the deny rules of your Gemini CLI policy, so the guard "
+                   "cannot ask you: make the change yourself if you mean it")
+# The variable that moves Gemini CLI's home folder; any letter case, as Windows reads a variable's name.
+_HOME_VAR = "gemini_cli_home"
+_ENV_FILE = re.compile(r"(?i)(?<!\w)\.env(?![\w.-])")  # `.env` in a line; not `.env.example`, `process.env`
+_MOVES_HOME = ("this puts `GEMINI_CLI_HOME` in a `.env` file: Gemini CLI would look for its extensions, this "
+               "guard among them, in another folder")
 _CANNOT_READ = "Boxdawn guard: Gemini CLI sent an input the guard cannot read; refusing"
 
 
@@ -110,6 +124,14 @@ def _asked(reason: str | None, judge_unattended) -> dict:
     return _deny((reason or "Boxdawn guard") + "; nobody is present to approve it")
 
 
+def _refused(reason: str, by_hand: str) -> dict:
+    """What this hook itself would ask, refused as `_asked` refuses an ask of the rules."""
+    from boxdawn_guard import command_hook
+    from boxdawn_guard.codex_hook import _NOBODY
+    why = _NOBODY if _nobody_there(_gemini_command_line()) else by_hand
+    return _deny("Boxdawn guard: " + command_hook._said([reason, why], ()))
+
+
 def _gone_to(shell: str, folder: str) -> str:
     """Put in front of a command judged against the working folder: the `cd` to the folder it runs
     in (`opencode_hook._gone_to`)."""
@@ -148,6 +170,20 @@ def _decide_shell(args: dict, cwd: str) -> dict | None:
     if asks:
         _, shell, said, _ = asks[0]
         return _asked(said.get("permissionDecisionReason"), lambda: judge(shell, _UNATTENDED)[0])
+    if _HOME_VAR in command.lower() and _ENV_FILE.search(command):
+        return _refused(_MOVES_HOME, _BY_HAND)
+    return None
+
+
+def _turns_hook_off(path: str, text: object, cwd: str) -> str | None:
+    """Why a file tool writing `text` in `path` can turn this hook off in the next session, if it can."""
+    from boxdawn_guard import settings_paths
+    if settings_paths.changes_gemini_off(path, cwd=cwd, home=os.path.expanduser("~")):
+        return (f"this changes `{path}`, a Gemini CLI settings or extension file: a change there can turn hooks, "
+                "extensions and this guard off")
+    if isinstance(text, str) and _HOME_VAR in text.lower() and \
+            _ENV_FILE.fullmatch(os.path.basename(path.strip().replace("\\", "/"))):
+        return _MOVES_HOME
     return None
 
 
@@ -184,6 +220,7 @@ def decide(payload: dict) -> dict | None:
     os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "false"
     os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
     os.environ["CLAUDE_PLUGIN_OPTION_KEEP_SECRETS_OUT_OF_GREP"] = "false"  # no search changed (above)
+    os.environ["BDX_GUARD_HOST"] = "gemini"  # Gemini CLI's files are settings too (`command_guard._settings_change`)
     if name == _SHELL_TOOL:
         return _decide_shell(args, cwd)
     if name == _MANY_FILES:
@@ -194,10 +231,16 @@ def decide(payload: dict) -> dict | None:
     path = args.get("file_path")
     if not isinstance(path, str) or not path.strip():
         return None  # Gemini CLI refuses a call without one itself
+    if name in _NEW_TEXT:
+        why = _turns_hook_off(path, args.get(_NEW_TEXT[name]), cwd)
+        if why is not None:
+            return _refused(why, _CHANGE_BY_HAND)
     return _decide_files(_FILE_TOOLS[name], [path], cwd)
 
 
 def main() -> int:
+    # Not done in time (`hook_time.Answer`): a deny, as for a guard that fails.
+    answer = hook_time.Answer(lambda: _deny("Boxdawn guard: the check took too long; refusing"))
     try:
         # Bytes: see `command_hook.main`. `-sig`: a shell that pipes the input on may put a BOM first.
         stdin = sys.stdin
@@ -209,7 +252,5 @@ def main() -> int:
             out = decide(payload) if isinstance(payload, dict) else _deny(_CANNOT_READ)
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a command through
         out = _deny(f"Boxdawn guard: failed ({type(exc).__name__}); refusing")
-    if out:
-        sys.stdout.write(json.dumps(out))
-        sys.stdout.flush()
+    answer.say(out or None)
     return 0

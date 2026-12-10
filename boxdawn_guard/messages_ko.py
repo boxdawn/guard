@@ -169,6 +169,24 @@ _TABLE = (
      "OpenCode 설정·플러그인 파일을 바꿉니다: `{0}`. 바꾸면 플러그인과 이 차단기가 꺼질 수 있습니다"),
     ("OpenCode 1.x cannot ask you first: make the change yourself if you mean it",
      "OpenCode 1.x 는 먼저 물을 수 없습니다. 바꾸려면 직접 고치세요"),
+    ("`{}` is a Gemini CLI settings or extension file: a change there can turn hooks, extensions and this guard off",
+     "`{0}`: Gemini CLI 설정·확장 파일입니다. 바꾸면 훅·확장과 이 차단기가 꺼질 수 있습니다"),
+    ("this changes `{}`, a Gemini CLI settings or extension file: a change there can turn hooks, extensions and this "
+     "guard off",
+     "Gemini CLI 설정·확장 파일을 바꿉니다: `{0}`. 바꾸면 훅·확장과 이 차단기가 꺼질 수 있습니다"),
+    ("this puts `GEMINI_CLI_HOME` in a `.env` file: Gemini CLI would look for its extensions, this guard among them, "
+     "in another folder",
+     "`.env` 파일에 `GEMINI_CLI_HOME` 을 넣습니다. 그러면 Gemini CLI 가 이 차단기를 비롯한 확장을 다른 폴더에서 찾습니다"),
+    ("`gemini extensions {}` turns a Gemini CLI extension off in the sessions after this one; this guard is one",
+     "`gemini extensions {0}`: 다음 세션부터 Gemini CLI 확장을 끕니다 (이 차단기도 확장입니다)"),
+    ("Gemini CLI's own prompt would set aside the deny rules of your Gemini CLI policy, so the guard cannot ask you: "
+     "type it yourself after `!` (Gemini CLI's shell mode) if you mean it",
+     "Gemini CLI 의 확인 창은 직접 정한 Gemini CLI 정책의 거절 규칙까지 넘어가므로, 이 차단기가 대신 물을 수 없습니다. "
+     "하려면 `!` 뒤에 직접 치세요 (Gemini CLI 셸 모드)"),
+    ("Gemini CLI's own prompt would set aside the deny rules of your Gemini CLI policy, so the guard cannot ask you: "
+     "make the change yourself if you mean it",
+     "Gemini CLI 의 확인 창은 직접 정한 Gemini CLI 정책의 거절 규칙까지 넘어가므로, 이 차단기가 대신 물을 수 없습니다. "
+     "바꾸려면 직접 고치세요"),
     ("at autonomy `{}`, Droid decides by itself whether to ask, so the guard cannot ask you: "
      "run it yourself if you mean it",
      "자율 수준 `{0}` 에서는 Droid 가 물을지 스스로 정해서, 이 차단기가 대신 물을 수 없습니다. 하려면 직접 실행하세요"),

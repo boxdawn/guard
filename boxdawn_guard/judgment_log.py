@@ -95,6 +95,7 @@ RULES = {
     "claude.settings": "a Claude Code settings file changed",
     "droid.settings": "a Factory Droid settings or plugin file changed",
     "opencode.settings": "an OpenCode config or plugin file changed",
+    "gemini.settings": "a Gemini CLI settings or extension file changed, or an extension turned off",
     "code.encoded": "code written in Base64 (PowerShell -EncodedCommand)",
     "disk.erase": "a disk or volume erased (diskutil, newfs, zfs, btrfs, lvremove)",
     "backup.delete": "backups or snapshots deleted, or backups turned off (tmutil, vssadmin, wbadmin)",
