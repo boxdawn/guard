@@ -71,6 +71,29 @@ def test_other_ways_to_run_one(proj, line):
     assert refused(line, proj)
 
 
+@pytest.mark.parametrize("line", [
+    "D='src conf'; grep -rn KEY $D", "export D='src conf'; grep -rn KEY $D", "D='src co*'; grep -rn KEY $D",
+    "D='src conf'; for d in $D; do grep -rn KEY $d; done", "I='--include=*.py --include=.env'; grep -rn KEY . $I",
+])
+def test_a_value_of_several_words(proj, line):
+    assert refused(line, proj)
+
+
+@pytest.mark.parametrize("line", ["D='src clean'; grep -rn KEY $D", "D='src nowhere'; grep -rn KEY $D",
+                                  "I='--exclude=x --include=*.py'; grep -rn KEY src $I"])
+def test_a_value_of_several_words_that_reach_none(proj, line):
+    assert judged(line, proj).decision is None
+
+
+def test_a_folder_with_a_blank_in_its_name(proj):
+    (proj / "my src").mkdir()
+    (proj / "my src" / "x.py").write_text("x", encoding="utf-8")
+    (proj / "my").mkdir()
+    (proj / "my" / ".env").write_text("x", encoding="utf-8")
+    for line in ("grep -rn KEY 'my src'", "grep -rn KEY 'my src'/*"):
+        assert judged(line, proj).decision is None
+
+
 def test_a_folder_with_brackets_in_its_name(proj):
     (proj / "app" / "[slug]").mkdir(parents=True)
     assert judged("grep -rn KEY 'app/[slug]'", proj).decision is None
@@ -110,6 +133,57 @@ def test_a_folder_it_may_still_be_in_counts(proj, line):
     assert refused(line, proj)
 
 
+@pytest.mark.parametrize("line", [
+    "mkdir -p build && cd build && grep -rn KEY ..", "mkdir -p b/x && cd b/x && grep -rn KEY ../../conf", "grep -rn KEY build/..",
+    "pushd src; pushd; grep -rn KEY conf", "pushd -n src; grep -rn KEY .", "cd src && eval 'cd ..' && grep -rn KEY .",
+    "X=$(false) && cd src; grep -rn KEY .",
+])
+def test_the_folder_it_is_in_is_settled_on_disk(proj, line):
+    assert refused(line, proj)
+
+
+def test_many_folders_it_may_be_in(proj):
+    line = "; ".join(f"(cd d{n})" for n in range(40)) + "; grep -rn KEY "
+    assert refused(line + ".", proj)
+    assert judged(line + "src", proj).decision is None
+
+
+LOGINS = (".claude/.credentials.json", ".claude/projects/x", ".config/gh/hosts.yml", ".docker/config.json", ".kube/config")
+
+
+@pytest.fixture
+def home(proj):
+    for name in LOGINS:
+        (proj.parent / name).parent.mkdir(parents=True, exist_ok=True)
+        (proj.parent / name).write_text("KEY=x\n", encoding="utf-8")
+    return proj.parent
+
+
+@pytest.mark.parametrize("line", [
+    "cd ~/.claude && grep -rn KEY .", "cd ~/.claude && grep -rn KEY", "cd ~/.claude && grep -rn KEY ./ --include='*.json'",
+    "cd ~/.claude/projects && grep -rn KEY ..", "cd ~/.config/gh && grep -rn KEY ./*",
+    "cd ~/.config && grep -rn KEY ./gh", "grep -rn KEY ~/.claude", "grep -rn KEY ~/.claude/projects/../.",
+])
+def test_a_file_secret_by_its_folder(proj, home, line):
+    assert refused(line, proj)
+    assert judged("cd ~/.claude && grep -rn KEY projects", proj).decision is None
+
+
+@pytest.mark.parametrize("folder", [".claude", ".config/gh"])
+def test_the_session_is_in_such_a_folder(home, folder):
+    assert refused("grep -rn KEY .", home / folder) and refused("grep -rn KEY", home / folder)
+
+
+def test_a_home_folder_with_more_than_is_looked_through(proj, home, monkeypatch):
+    monkeypatch.setattr(grep_walk, "MOST", 1)
+    for line in ("grep -rn KEY ~ --include='*.yml'", "grep -rn KEY .. --include='*.json'", "cd && grep -rn KEY . --include=config"):
+        (said,) = judged(line, proj).reasons
+        assert said.startswith("this search would show the secret file `"), line
+    for line in ("grep -rn KEY ~ --include='*.py'", "grep -rn KEY ~ --include='*.yml' --exclude-dir=gh",
+                 "grep -rn KEY src --include='*.yml'", "grep -rn KEY ~ --include='*.yml' --exclude-dir='.c*'"):
+        assert judged(line, proj).decision is None, line
+
+
 # --- its own filters, against the real grep -----------------------------------------------------
 
 FILTERS = (
@@ -118,6 +192,7 @@ FILTERS = (
     "--exclude=.env --exclude-dir=conf", "--exclude-dir=conf", "--exclude=x --include=*.py", "--include=*.py --exclude=x",
     "--include=.env --exclude=.env", "--exclude=.env --include=.env", "--exclude=.* --include=.npmrc", "--include=*.json",
     "--exclude=.*", "--exclude=*", "-e --include=zzz -e KEY", "--exclude-dir=con* --exclude=.env", "--include=.npmrc --exclude-dir=conf",
+    "--include=*conf*",
 )
 
 
@@ -144,6 +219,16 @@ def test_filters(proj, filters, asked):
     assert refused(f"grep -rn KEY . {filters}", proj) is asked
 
 
+def test_an_include_that_fits_the_path_on_macos(proj, monkeypatch):
+    # Apple's grep/util.c, `file_matching`: each glob is tried on the path as well as on the name.
+    monkeypatch.setattr(grep_walk.sys, "platform", "linux")
+    assert judged("grep -rn KEY . --include='*conf*'", proj).decision is None
+    monkeypatch.setattr(grep_walk.sys, "platform", "darwin")
+    filters = [("include", "*conf*")]
+    assert grep_walk._read("/w/conf/.npmrc", filters) and not grep_walk._read("/w/src/.npmrc", filters)
+    assert grep_walk._read("/w/conf/.npmrc", [("include", "conf*")]) and not grep_walk._read("/w/conf/.env", [("include", "*.py")])
+
+
 # --- more than it looks through -----------------------------------------------------------------
 
 @pytest.mark.parametrize("limit", ["MOST", "SECONDS"])
@@ -151,8 +236,10 @@ def test_past_the_limit_it_is_asked_about(proj, monkeypatch, limit):
     monkeypatch.setattr(grep_walk, limit, -1)
     (said,) = judged("grep -rn KEY src", proj).reasons
     assert said.startswith("the guard cannot look through all that this search covers")
-    for quiet in ("--include='*.py'", "--include='*.json' --include='*.md'"):
+    for quiet in ("--include='*.py'", "--include='*.json' --include='*.md'", "--include=.env.example"):
         assert judged(f"grep -rn KEY src {quiet}", proj).decision is None
+    for named in (".env.production", "'.env.prod*'", "id_rsa.bak"):
+        assert refused(f"grep -rn KEY src --include={named}", proj)
 
 
 def test_the_limit_is_for_all_the_line_searches(proj, monkeypatch):
@@ -186,6 +273,8 @@ def test_the_time_is_for_all_the_line_searches(proj, monkeypatch):
 
 @pytest.mark.parametrize("line", [
     'grep -rn KEY "$UNKNOWN"', "grep -rn KEY $(ls)", "find . -name x | xargs grep -rn KEY", 'cd "$UNKNOWN" && grep -rn KEY .',
+    "ls | xargs -I{} sh -c 'grep -rn KEY {}'", "ls | xargs -I{} sh -c 'cd src && grep -rn KEY ../{}/x'", "grep -rn KEY [^s]*",
+    "grep -rn KEY [[:lower:]]*",
 ])
 def test_a_place_known_only_at_run_time_is_asked_about(proj, line):
     assert refused(line, proj)
@@ -194,7 +283,9 @@ def test_a_place_known_only_at_run_time_is_asked_about(proj, line):
 @pytest.mark.skipif(os.name != "nt", reason="`//host` is another machine on Windows")
 def test_another_machine_is_not_looked_at(proj, monkeypatch):
     monkeypatch.setattr(grep_walk.os, "scandir", lambda path: pytest.fail(path))
-    assert refused("grep -rn KEY //host/share/x", proj)
+    real = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p, **k: pytest.fail(p) if str(p)[2:6] == "host" else real(p, **k))
+    assert refused("grep -rn KEY //host/share/x", proj) and refused("D='src //host/share/x'; grep -rn KEY $D", proj)
 
 
 def test_a_folder_it_cannot_read_holds_nothing_up(proj, monkeypatch):
@@ -220,6 +311,20 @@ def test_links(proj):
     (proj / "conf" / "in").mkdir()
     os.symlink(proj / "conf" / "in", proj / "src" / "up")
     assert refused("grep -rn KEY src/up/..", proj)  # `conf`, not `src`
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege on Windows")
+def test_a_file_secret_by_its_folder_through_a_link(proj, home):
+    os.symlink(home / ".config" / "gh", proj / "src" / "login")
+    assert refused("grep -rn KEY src/login", proj) and refused("grep -rn KEY src/l*", proj)
+    (home / "keys").mkdir()
+    (home / "keys" / "work").write_text("x", encoding="utf-8")
+    assert judged("grep -rn KEY ~/keys", proj).decision is None
+    os.symlink(home / "keys", home / ".ssh")  # secret by the link's name
+    assert judged("grep -rn KEY ~/.ssh", proj).decision == "ask"
+    os.symlink(home / ".claude" / ".credentials.json", proj / "src" / "a" / "c.txt")
+    assert refused("grep -rn KEY src/a/c.txt", proj)
+    assert judged("grep -rn KEY src/a", proj).decision is None  # `grep -r` does not follow it
 
 
 # --- the hosts ----------------------------------------------------------------------------------

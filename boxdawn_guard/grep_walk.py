@@ -4,6 +4,7 @@ For a host whose hook cannot leave such files out of the search (`command_hook._
 does where it can). Only names are looked at, and only under what this search is given: the project
 around it may hold a `.env` the search does not reach. What the line's own `--include`, `--exclude`
 and `--exclude-dir` leave out does not count. Links under a searched folder are not followed.
+A place that is not there shows nothing, so one the line itself makes first (`cp -r a b`) is not seen.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import fnmatch
 import glob
 import os
 import re
+import sys
 import time
 from collections import deque
 from contextlib import contextmanager
@@ -28,7 +30,9 @@ _IN_TURN = frozenset({"program", "subshell", "compound_statement", "do_group"}) 
 # Secret in any folder: what may be among the files not looked at.
 _ANYWHERE = tuple(n for n in secret_files._GLOB_TRIES if secret_files.is_secret(n))
 _GLOB = re.compile(r"[*?\[]")
-_DOUBTFUL = re.compile(r"[\\/]|\[[\^\[]")  # a glob `grep` may read otherwise than `fnmatch`
+_DOUBTFUL = re.compile(r"[\\/\s]|\[[\^\[]")  # a glob `grep` may read otherwise than `fnmatch`, or two of them
+_NOT_A_PATH = re.compile(r"~[^/]|.*(\{\}|\[[\^\[])", re.S)  # `~user`, `~-`; `xargs -I{} sh -c '… {}'`; `[^a]*`
+_FOLDERS_MOST = 64  # a line may be in: more, and every folder it names counts
 
 
 class _Line:
@@ -66,21 +70,57 @@ def look(judge, node, name: str, args: list, depth: int) -> Optional[str]:
         if path == "-":
             continue
         for base in [judge.cwd] if path and path.startswith(("/", "~")) else _starts(judge, node, depth):
-            if path is None or base is None or re.match(r"~[^/]", path):  # `~user`, `~-`
+            if path is None or base is None or _NOT_A_PATH.match(path):
                 known = False
                 continue
-            # Not normalized: `link/..` is the parent of where the link points.
-            targets.append((judge._native(judge._joined(path, base)), False))
-            if _GLOB.search(path):  # beside the name as written: `app/[slug]` is a folder too
-                targets.append((judge._native(judge._joined(path, glob.escape(base))), True))
+            places = _places(judge, path, base)
+            if places == []:  # `D='src lib'; grep -r x $D`
+                each = [_places(judge, word, base) for word in path.split()]
+                places = None if None in each else [place for some in each for place in some]
+            known = known and places is not None
+            targets += places or []
     line = _LINE.get() or _Line()
     key = (tuple(dict.fromkeys(targets)), tuple(filters))
     if key not in line.found:
-        line.found[key] = _walk(*key, line)
+        line.found[key] = _at_home(judge, *key) or _walk(*key, line)
     found = line.found[key]
     if found is None and not known:
         found = NOT_KNOWN
-    return None if found == NOT_KNOWN and not any(_read(n, filters) for n in _ANYWHERE) else found
+    # `.env.prod*` among what it reads: a secret file by any name that fits.
+    named = [re.sub(r"[*?]", "x", pattern) for kind, pattern in filters if kind == "include" and pattern]
+    maybe = (*_ANYWHERE, *(n for n in named if secret_files.is_secret(n)))
+    return None if found == NOT_KNOWN and not any(_read(n, filters) for n in maybe) else found
+
+
+def _places(judge, path: str, base: str) -> Optional[list]:
+    """Where `path` is: (on disk, as written), or (a glob, None). Empty: not there. None: not to be looked at.
+    On disk first: `.claude/.` is `.claude`, and `link/..` is the parent of where the link points."""
+    written = judge._joined(path, base)
+    if os.name == "nt" and written.startswith("//"):
+        return None  # another machine: not asked from here
+    real = judge._native(judge._real(written))
+    places: list = [(real, os.path.normpath(judge._native(written)))] if os.path.exists(real) else []
+    if _GLOB.search(path):  # beside the name as written: `app/[slug]` is a folder too
+        pattern = judge._native(judge._joined(path, glob.escape(base)))
+        places += [(pattern, None)] if next(glob.iglob(pattern), None) else []
+    return places
+
+
+def _at_home(judge, targets: tuple, filters: tuple) -> Optional[str]:
+    """A login kept at a fixed place in the home folder (`.config/gh/hosts.yml`), when the search covers it:
+    a home folder may well hold more than is looked through."""
+    home = os.path.normpath(judge._native(judge._real(judge.home)))
+    for target, written in targets:
+        top = os.path.normpath(target)
+        if written is None or not os.path.normcase(home + os.sep).startswith(os.path.normcase(top.rstrip(os.sep) + os.sep)):
+            continue
+        for end in secret_files._ENDINGS:
+            for path in (os.path.join(home, *end.split("/")), os.path.join(home, ".config", *end.split("/"))):
+                folders = path[len(top):].strip(os.sep).split(os.sep)[:-1]
+                if os.path.isfile(path) and _read(path, filters) and not any(
+                        _fits(f, p) for f in folders for kind, p in filters if kind == "exclude-dir"):
+                    return path
+    return None
 
 
 def _walk(targets: tuple, filters: tuple, line: _Line) -> Optional[str]:
@@ -92,30 +132,31 @@ def _walk(targets: tuple, filters: tuple, line: _Line) -> Optional[str]:
 
 
 def _first_secret(targets: tuple, filters: tuple, line: _Line, end: float) -> Optional[str]:
-    folders: deque = deque()
-    for target, globbed in targets:
-        if os.name == "nt" and target.replace("\\", "/").startswith("//"):
-            return NOT_KNOWN  # another machine: not asked from here
-        for path in glob.iglob(target) if globbed else (target,):
+    folders: deque = deque()  # (on disk, as written): a file may be secret by the name of a link to its folder
+    for target, written in targets:
+        for path in (target,) if written else glob.iglob(target):
             line.most -= 1
             if line.most < 0 or time.monotonic() > end:
                 return NOT_KNOWN
+            names = (path, written) if written else (os.path.realpath(path), os.path.normpath(path))
             if os.path.isdir(path):
-                folders.append(path)
-            elif os.path.isfile(path) and secret_files.is_secret(path) and _read(os.path.basename(path), filters):
-                return path
+                folders.append(names)
+            elif os.path.isfile(path) and any(map(secret_files.is_secret, names)) and _read(names[1], filters):
+                return names[0]
     left_out = [pattern for kind, pattern in filters if kind == "exclude-dir"]
     while folders:
+        folder, written = folders.popleft()
         try:
-            with os.scandir(folders.popleft()) as entries:
+            with os.scandir(folder) as entries:
                 for entry in entries:
                     line.most -= 1
                     if line.most < 0 or time.monotonic() > end:
                         return NOT_KNOWN
+                    names = (entry.path, os.path.join(written, entry.name))
                     if entry.is_dir(follow_symlinks=False):
                         if entry.name not in _NOT_WALKED and not any(_fits(entry.name, p) for p in left_out):
-                            folders.append(entry.path)
-                    elif secret_files.is_secret(entry.path) and _read(entry.name, filters):
+                            folders.append(names)
+                    elif any(map(secret_files.is_secret, names)) and _read(names[1], filters):
                         return entry.path
         except OSError:
             continue  # `grep` cannot read it either
@@ -129,12 +170,15 @@ def _fits(name: str, pattern: Optional[str]) -> Optional[bool]:
     return fnmatch.fnmatchcase(name, pattern)
 
 
-def _read(name: str, filters) -> bool:
+def _read(path: str, filters) -> bool:
     """GNU `grep`: the last `--include` or `--exclude` that fits decides; with none, the file is read
-    unless the first of them is an `--include`. What macOS `grep` reads is read here too."""
+    unless the first of them is an `--include`. What macOS `grep` reads is read here too: there an
+    `--include` may fit the path and not the name (`*conf*`, `conf/.env`)."""
     kinds = [(kind, pattern) for kind, pattern in filters if kind != "exclude-dir"]
     for kind, pattern in reversed(kinds):
-        fits = _fits(name, pattern)
+        fits = _fits(os.path.basename(path), pattern)
+        if fits is False and kind == "include" and sys.platform == "darwin":
+            fits = any(_fits(path[at.end():], pattern) for at in re.finditer("/", path))
         if fits or (fits is None and kind == "include"):
             return kind == "include"
     return not kinds or kinds[0][0] != "include"
@@ -163,7 +207,7 @@ def _starts(judge, node, depth: int) -> list[Optional[str]]:
         if cd.start_byte >= node.start_byte and not in_loop:
             break
         name, args = judge._final(*judge._name_args(cd))
-        if name in ("popd", "alias"):
+        if name in ("popd", "alias", "eval") or name == "pushd" and (not args or (args[0] or "-").startswith("-")):
             return every
         if name not in ("cd", "pushd") or cd.start_byte <= node.start_byte and node.end_byte <= cd.end_byte:
             continue  # the second: `cd "$(grep …)"`, not gone yet
@@ -171,8 +215,10 @@ def _starts(judge, node, depth: int) -> list[Optional[str]]:
             return every
         operands = [a for a in args if not a.startswith("-")]
         there = [judge._absolute(operands[-1] if operands else judge.home, base) for base in at]
-        at = there if _went(cd, node, [judge._native(t) for t in there]) else at + there
-    return list(dict.fromkeys(at))
+        at = there if _went(cd, node, [judge._native(t) for t in there]) else list(dict.fromkeys(at + there))
+        if len(at) > _FOLDERS_MOST:
+            return every
+    return at
 
 
 def _in_order(root):
@@ -197,7 +243,8 @@ def _went(cd, node, there: list[str]) -> bool:
         if parent.start_byte <= node.start_byte and node.end_byte <= parent.end_byte:
             return chain or (parent.type in _IN_TURN and first and all(os.path.isdir(t) for t in there))
         if chain:
-            first = first and (parent.children[0] == part or parent.children[0].type == "variable_assignment")
+            before = parent.children[0]
+            first = first and (before == part or before.type == "variable_assignment" and not re.search(rb"[$<>]\(|`", before.text))
         elif parent.type != "redirected_statement":
             return False
         part = parent
