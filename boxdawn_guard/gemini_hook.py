@@ -34,7 +34,8 @@ Measured with Gemini CLI 0.73.0 on Windows (PowerShell 5.1) and Linux, a stand-i
   disable`, is refused (`settings_paths.changes_gemini_off`, `command_guard`, for Gemini CLI only:
   `BDX_GUARD_HOST`). So is `GEMINI_CLI_HOME` put in a `.env`: from the `.env` of a trusted project, a
   folder above it or the home folder, Gemini CLI takes its home folder, and with it its extensions.
-  Other changes to a `.env` are not looked at.
+  Other changes to a `.env` are not looked at. `NODE_OPTIONS`, `BASH_ENV` and `SHELLOPTS` from a `.env`
+  reach a hook too, and each could end it before it answered (measured): `hooks.json` empties them.
 
 Nothing in Gemini CLI lists or puts back snapshots, nor shows the judgment record, so neither is
 kept here (as for Copilot, Codex, Grok Build desktop, Antigravity and OpenCode).

@@ -9,7 +9,10 @@
             "type": "command",
             "command": "set \\' ; node \"$BDX_GEMINI_EXT/scripts/gemini-hook.js\" || echo \"{\\\"decision\\\": \\\"deny\\\", \\\"reason\\\": \\\"Boxdawn guard: the guard program did not answer; refusing\\\"}\" ; exit $? ; \\' ; . \"$env:BDX_GEMINI_EXT\\scripts\\gemini-hook.cmd\"",
             "env": {
-              "BDX_GEMINI_EXT": "${extensionPath}"
+              "BDX_GEMINI_EXT": "${extensionPath}",
+              "NODE_OPTIONS": "",
+              "BASH_ENV": "",
+              "SHELLOPTS": ""
             },
             "timeout": 30000
           }
