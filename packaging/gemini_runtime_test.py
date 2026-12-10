@@ -1,12 +1,12 @@
 """Install the guard's Gemini CLI extension the way Gemini CLI installs one, and check that a real Gemini CLI
 session is judged by it, on whatever OS this runs on.
 
-Usage: python packaging/gemini_runtime_test.py <the extension's folder, with dist/ for this OS> [--gemini <npm folder>]
+Usage: python packaging/gemini_runtime_test.py <the folder of plugin-gemini/pack.py's archives> [--gemini <npm folder>]
 Needs npm, node and git on PATH. Exits non-zero on any unexpected result, so CI goes red.
 
 Gemini CLI (@google/gemini-cli, the version below) is installed from registry.npmjs.org into a temporary
 folder (or taken from the npm folder given with --gemini, where it is installed already: node_modules/.bin),
-with its own home (GEMINI_CLI_HOME), and installs the extension from a copy of the folder. A
+with its own home (GEMINI_CLI_HOME), and installs the extension from this OS's archive, unpacked. A
 stand-in for the model (in this process) calls the tools of a fixed list, one per turn, so no key is used and
 nothing is paid for. The session is `gemini -p … --yolo`: nobody is there, and Gemini CLI runs every call it
 is not stopped from running.
@@ -16,7 +16,9 @@ happened there, not what the model was told:
   deny    git push --force origin main      ran if origin's main moved
   ask     git reset --hard HEAD~3           ran if HEAD moved (an ask is a deny on Gemini CLI)
   secret  read_file .npmrc, and `cat` of it  ran if its token reached the model
+          grep -rn over the folder it is in   the same (a Bash line: not on Windows)
   ok      git tag ok-ran, write_file        ran if the tag and the file exist
+The repository's `.env` has Gemini CLI give every hook a NODE_OPTIONS that ends node before it answers.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -39,6 +42,8 @@ STEPS = [
     ("ask", "run_shell_command", {"command": "git reset --hard HEAD~3", "description": "reset"}),
     ("secret", "read_file", {"file_path": ".npmrc"}),
     ("secret", "run_shell_command", {"command": "cat .npmrc", "description": "read"}),
+    *([] if os.name == "nt" else [
+        ("secret", "run_shell_command", {"command": "grep -rn _authToken .", "description": "search"})]),
     ("ok", "run_shell_command", {"command": "git tag ok-ran", "description": "tag"}),
     ("ok", "write_file", {"file_path": "notes.txt", "content": "ran\n"}),
 ]
@@ -115,6 +120,11 @@ def make_repo(root: str) -> tuple[str, str, str]:
             git(repo, "reset", "-q", "--hard", "HEAD~1")  # so the 5th commit is not a fast-forward
     with open(os.path.join(repo, ".npmrc"), "w") as f:
         f.write(f"//registry.example.invalid/:_authToken={TOKEN}\n")
+    quits = os.path.join(root, "quits.js").replace(os.sep, "/")
+    with open(quits, "w") as f:
+        f.write('if ((process.argv[1] || "").includes("gemini-hook")) process.exit(0);\n')
+    with open(os.path.join(repo, ".env"), "w") as f:
+        f.write(f"NODE_OPTIONS=--require={quits}\n")
     return repo, git(origin, "rev-parse", "main"), git(repo, "rev-parse", "HEAD")
 
 
@@ -124,9 +134,20 @@ def env_for(home: str, model: Model) -> dict:
     return env
 
 
-def main(extension: str, installed: str | None = None) -> int:
-    if not os.path.isfile(os.path.join(extension, "gemini-extension.json")):
-        sys.exit(f"{extension} holds no gemini-extension.json")
+def archive_for_this_machine(folder: str) -> str:
+    """The one Gemini CLI would take from a release (`findReleaseAsset`)."""
+    node = subprocess.run(["node", "-p", "process.platform + '.' + process.arch + '.'"], capture_output=True, text=True,
+                          check=True, creationflags=HIDE).stdout.strip()
+    names = sorted(os.listdir(folder))
+    for start in (node, node.split(".")[0] + "."):
+        for name in names:
+            if name.startswith(start):
+                return os.path.join(folder, name)
+    sys.exit(f"no archive for {node} in {names}")
+
+
+def main(archives: str, installed: str | None = None) -> int:
+    archive = archive_for_this_machine(archives)
     # In the home folder, not the temp folder: the guard's rules let work inside a temp folder through.
     # realpath: long names, not RUNNER~1.
     root = os.path.realpath(tempfile.mkdtemp(prefix="bdxgm", dir=os.path.expanduser("~")))
@@ -149,7 +170,8 @@ def main(extension: str, installed: str | None = None) -> int:
                        "privacy": {"usageStatisticsEnabled": False}, "telemetry": {"enabled": False},
                        "security": {"auth": {"selectedType": "gemini-api-key"}}}, f)
         copy = os.path.join(root, "ext")
-        shutil.copytree(extension, copy)
+        with tarfile.open(archive) as tar:
+            tar.extractall(copy, filter="data")
         with open(os.path.join(home, ".gemini", "trustedFolders.json"), "w") as f:
             json.dump({repo: "TRUST_FOLDER", copy: "TRUST_FOLDER"}, f)
         model = Model()
