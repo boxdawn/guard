@@ -434,8 +434,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           pre=""; case "$GITHUB_REF_NAME" in *-rc.*) pre="--prerelease" ;; esac
+          # Not marked latest here: what installs from the release marked latest gets it when the
+          # release PR is merged (npm-latest.yml marks it), as Claude Code users do.
           gh release create "$GITHUB_REF_NAME" boxdawn-guard-plugin.zip boxdawn-guard-plugin.zip.sha256 \
-            $pre --title "boxdawn-guard $GITHUB_REF_NAME" \
+            $pre --latest=false --title "boxdawn-guard $GITHUB_REF_NAME" \
             --notes "Built from $GITHUB_SHA. sha256: $(cut -d' ' -f1 boxdawn-guard-plugin.zip.sha256)"
       - name: marketplace branch
         env:
