@@ -1415,6 +1415,7 @@ class _Judge:
     made_links: list[str] = field(default_factory=list)  # by this same command: not on disk yet
     reals: dict = field(default_factory=dict)
     real_dirs: dict = field(default_factory=dict)  # where folders lead, for the settings checks (`_turns_off`)
+    real_paths: dict = field(default_factory=dict)  # where paths lead, for the OpenCode check (`_opencode_change`)
     secret_answers: dict = field(default_factory=dict)  # `_is_secret`'s, by its question
     grep_ends: list[int] = field(default_factory=list)
     fetched: list = field(default_factory=list)  # [(keys of a file this line downloaded, the name shown)]
@@ -2418,7 +2419,8 @@ class _Judge:
         def changes(path: str, base: str, matched: bool = False) -> bool:
             # As this system writes the path (`C:/x`, not Git Bash's `/c/x`): it is looked up on disk too.
             path, base = self._native(self._joined(path, base)), self._native(base)
-            return any(writes_opencode_off(p, cwd=base, home=home, opencode_dirs=dirs, windows=self._windows)
+            return any(writes_opencode_off(p, cwd=base, home=home, opencode_dirs=dirs, windows=self._windows,
+                                           real_paths=self.real_paths)
                        for p in (path, path.rstrip("/\\") + "/-")) \
                 or _opencode_settings(_path_text(path, base, home, windows=self._windows))
 

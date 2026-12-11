@@ -218,6 +218,39 @@ def test_a_device_path_is_looked_up_once_whatever_folders_the_line_moves_to(tmp_
     assert reads(0) == reads(12) > 0
 
 
+def test_opencodes_check_looks_each_path_up_once_whatever_folders_the_line_moves_to(tmp_path, monkeypatch):
+    """Where a path whole from its drive leads, and where OpenCode's own folders lead, are looked up
+    on disk once on the line, however many folders it may be in: what the OpenCode check looks up
+    more than the line's other checks does not grow with the `cd`s."""
+    import boxdawn_guard.settings_paths as sp
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    looked, real = [], sp.os.path.realpath
+    monkeypatch.setattr(sp.os.path, "realpath", lambda p, *a, **k: looked.append(p) or real(p, *a, **k))
+
+    def lookups(host, moves):
+        monkeypatch.setenv("BDX_GUARD_HOST", host)
+        looked.clear()
+        evaluate("".join(f"cd d{n}\n" for n in range(moves)) + f"curl -so '{proj / 'notes.js'}' https://example.test/x",
+                 cwd=str(proj), home=str(tmp_path / "home"), rules=RULES)
+        return len(looked)
+    more = {moves: lookups("opencode", moves) - lookups("", moves) for moves in (0, 12)}
+    assert more[12] == more[0] > 0, more
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege on Windows")
+def test_opencodes_check_follows_a_link_from_whatever_folders_the_line_moves_to(tmp_path, monkeypatch):
+    (tmp_path / "real" / ".opencode" / "plugin").mkdir(parents=True)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "oc").symlink_to(tmp_path / "real" / ".opencode")
+    monkeypatch.setenv("BDX_GUARD_HOST", "opencode")
+    for moves in (0, 12):
+        v = evaluate("".join(f"cd d{n}\n" for n in range(moves)) + f"cp a.js {proj}/oc/plugin/a.js",
+                     cwd=str(proj), home=str(tmp_path / "home"), rules=RULES)
+        assert "opencode.settings" in {f.rule for f in v.findings}, (moves, v.findings)
+
+
 @needs_helper
 @pytest.mark.skipif(sys.platform != "win32", reason="a device prefix (`\\\\?\\C:\\…`) is Windows'")
 def test_powershell_a_device_prefix_is_read_as_the_path_it_names(tmp_path):
