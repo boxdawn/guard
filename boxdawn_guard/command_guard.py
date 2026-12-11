@@ -1445,6 +1445,7 @@ class _Judge:
     # The same three for a file on PowerShell's stdin (`pwsh -c - < x.ps1`, read since 0.4.34): a budget
     # of its own, so reading it never leaves unread a script versions up to 0.4.33 read.
     ps_stdin_scripts: tuple = (0, frozenset(), 0.0)
+    task_scripts: tuple = (0, frozenset(), 0.0)  # and for what `make` and package runners run (`_read_task`)
     loops_ok: bool = False  # this line's loops over listed values may be judged per value (`run`)
     # Set on a PowerShell line: its parser, which also reads a `.ps1` script that line runs.
     ps_parse: Optional[Callable] = None
@@ -1556,11 +1557,13 @@ class _Judge:
         it saw is still one), and so does the time the scripts must be read by: a window given
         anew after each second reading could make a line many times slower."""
         read, seen, _ = self.ps_stdin_scripts
-        return self.scripts_read, set(self.scripts_seen), read, seen, self.rereads, self.fetch_looks
+        tasks = self.task_scripts[:2]
+        return self.scripts_read, set(self.scripts_seen), read, seen, tasks, self.rereads, self.fetch_looks
 
     def _put_back(self, limits: tuple) -> None:
-        self.scripts_read, self.scripts_seen, read, seen, self.rereads, self.fetch_looks = limits
+        self.scripts_read, self.scripts_seen, read, seen, tasks, self.rereads, self.fetch_looks = limits
         self.ps_stdin_scripts = (read, seen, self.ps_stdin_scripts[2])
+        self.task_scripts = (*tasks, self.task_scripts[2])
 
     def _drop_repeats(self, start: int, said: int, by_line: bool = False) -> None:
         """Drop from what was said after `said` what the reading from `start` said already. With
@@ -3126,8 +3129,11 @@ class _Judge:
                 self._read_script(word, name, args)
             except Exception:  # noqa: BLE001 - reading a script only ever adds an ask
                 pass
-        elif self.tasks_seen is not None and _task_name(name) and len(self.tasks_seen) < _TASKS_SEEN_MOST:
-            self.tasks_seen.append((name, list(args), list(dict.fromkeys(self.workdirs or [self.cwd]))))
+        elif (self.tasks_seen is not None and len(self.tasks_seen) < _TASKS_SEEN_MOST
+              and (_task_name(name) or name in _BASH_LIKE or name in ("pwsh", "powershell")
+                   or re.search(r"[/\\]", word))):
+            # a call `_read_script` may read (`sh scripts/step.sh`, `./x.sh`, `$(MAKE) -C sub`)
+            self.tasks_seen.append((word, name, list(args), list(dict.fromkeys(self.workdirs or [self.cwd]))))
         if self.fetched:
             if (re.search(r"[/\\]", word) or word.startswith("~")) and not _DOCUMENT.search(word):
                 self._runs_fetched(word)  # `./x.sh`; a bare name is looked up on PATH, not here
@@ -3241,7 +3247,8 @@ class _Judge:
                 break  # what the texts read in full refused still counts
             inner = _Judge(cwd=self._native(base), home=self.home, rules=self.rules,
                            known_env=self.known_env, deadline=self.script_deadline,
-                           line_changed=self._known_changed(), tasks_seen=[] if source is not None else None)
+                           line_changed=self._known_changed(),
+                           tasks_seen=[] if source is not None or self.task_depth else None)
             try:
                 if run is None:
                     inner.run(text, 0)
@@ -3266,12 +3273,18 @@ class _Judge:
             self.flag("ask", "script.refused", f"`{path}` runs a command that would be refused")
             for finding, reason in list(dict.fromkeys(refused))[:_SCRIPT_REASONS_MOST]:
                 self._record("ask", finding.rule, reason, finding.target)
-        if nested and self.task_depth < _TASK_DEPTH_MOST:  # `$(MAKE) -C sub`, `"ci": "npm test"`
+        if nested and self.task_depth < _TASK_DEPTH_MOST:  # `$(MAKE) -C sub`, `"ci": "npm test"`, `sh x.sh`
             self.task_depth += 1
+            outer = self.workdirs
             try:
-                for name, args, folders in nested:
-                    self._read_task(name, args, folders)
+                for word, name, args, folders in nested:
+                    self.workdirs = folders  # where the call runs, for the paths it names
+                    try:
+                        self._read_script(word, name, args)
+                    except Exception:  # noqa: BLE001 - reading a script only ever adds an ask
+                        pass
             finally:
+                self.workdirs = outer
                 self.task_depth -= 1
 
     def _script_texts(self, path: str, shebang: bool) -> list[tuple[str, str]]:
@@ -3305,17 +3318,20 @@ class _Judge:
         return [(base, text) for _, base, text in found]
 
     # what `make x` and `npm run x` run ─────────────────────────────────────
-    def _read_task(self, name: str, args: list[Value], folders: Optional[list] = None) -> None:
+    def _read_task(self, name: str, args: list[Value]) -> None:
         """`make x`, `npm run x`, `npm install`, `yarn x`, `pnpm x`, `bun run x`: the recipes or
         package scripts they run are read from disk and judged as their shell would get them,
-        as a script is. `folders`: where the call may run, for one found in a recipe or a
-        package script (the line's own folders otherwise)."""
+        as a script is, and so are the calls in them that `_read_script` reads (`sh x.sh`,
+        `$(MAKE) -C sub`), `_TASK_DEPTH_MOST` deep. With a budget of their own (files, time),
+        so reading them never leaves unread a script the line runs that 0.4.39 read."""
         task = _task_name(name)
         if task is None:
             return
-        outer = self.workdirs
-        if folders is not None:
-            self.workdirs = folders
+        outer = None
+        if not self.task_depth:
+            outer = (self.scripts_read, self.scripts_seen, self.script_deadline)
+            read, seen, deadline = self.task_scripts
+            self.scripts_read, self.scripts_seen, self.script_deadline = read, set(seen), deadline
         try:
             if task == "make":
                 call = _make_call(args)
@@ -3341,7 +3357,9 @@ class _Judge:
                         pass
             self._read_script_at(label, False, run=both, source=lambda: self._package_texts(folder, wanted))
         finally:
-            self.workdirs = outer
+            if outer is not None:
+                self.task_scripts = (self.scripts_read, frozenset(self.scripts_seen), self.script_deadline)
+                self.scripts_read, self.scripts_seen, self.script_deadline = outer
 
     def _task_file(self, folder: str, names: list[str], up: int = 0) -> Optional[tuple[str, str, str]]:
         """The first of `names` in `folder` (or up to `up` folders above it): its folder, its

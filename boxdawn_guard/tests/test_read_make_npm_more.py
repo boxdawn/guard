@@ -66,7 +66,39 @@ def test_a_makefile_too_long_to_work_out_asks(project):
     assert v.decision == "ask" and "script.too_slow" in rules_of(v), v.reasons
 
 
+def test_reading_make_leaves_the_line_scripts_their_own_looks(project):
+    # many makefiles read on one line do not use up the looks a script after them is read with
+    for n in range(10):
+        write(project, f"m{n}/Makefile", "all:\n\techo hi\n")
+    write(project, "z.sh", "#!/bin/sh\n" + WIPE + "\n")
+    calls = " && ".join(f"make -C m{n}" for n in range(10))
+    asks(project, calls + " && bash z.sh")
+
+
 # ── calls inside calls ──────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("recipe", ["@sh scripts/step.sh", "bash scripts/step.sh", "./scripts/step.sh",
+                                    "cd scripts && sh step.sh", "sh scripts/mid.sh"])
+def test_a_script_a_recipe_runs_is_read(project, recipe):
+    write(project, "Makefile", "go:\n\t" + recipe + "\n")
+    write(project, "scripts/step.sh", "#!/bin/sh\necho step\n" + WIPE + "\n")
+    write(project, "scripts/mid.sh", "#!/bin/sh\nsh scripts/inner.sh\n")
+    write(project, "scripts/inner.sh", "#!/bin/sh\n" + WIPE + "\n")
+    asks(project, "make go")
+
+
+@pytest.mark.parametrize("script", ["sh scripts/step.sh", "node build.js && bash scripts/step.sh",
+                                    "./scripts/step.sh"])
+def test_a_script_a_package_script_runs_is_read(project, script):
+    write(project, "package.json", pkg(build=script))
+    write(project, "scripts/step.sh", "#!/bin/sh\n" + WIPE + "\n")
+    asks(project, "npm run build")
+
+
+def test_ordinary_scripts_a_recipe_runs_get_no_decision(project):
+    write(project, "Makefile", "go:\n\tsh scripts/step.sh\n")
+    write(project, "scripts/step.sh", "#!/bin/sh\nrm -rf build dist\nmkdir -p build\n")
+    assert judge(project, "make go").decision is None
 
 @pytest.mark.parametrize("scripts,command", [
     ({"ci": "npm test", "test": WIPE}, "npm run ci"),
