@@ -315,7 +315,7 @@ RULE_IDS = frozenset({
     "db.reset", "git.discard_changes", "git.stash_drop", "git.stash", "git.alias", "git.config_command", "rm.history", "iac.auto_approve",
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused",
     "claude.plugin_off", "claude.settings", "droid.settings", "opencode.settings", "code.encoded", "disk.erase",
-    "backup.delete",
+    "backup.delete", "cron.change",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -2784,6 +2784,12 @@ class _Judge:
                 self._judge(rest[0], rest[1:], depth, stdin_fed=stdin_fed, stdin_text=stdin_text)
             return
 
+        if name == "command" and _looks_up(args):  # `command -v crontab`: where it is; nothing runs
+            # Other programs named there are judged as if run: `$(command -v shred) x` runs it.
+            found = _unwrap(name, args)[:1]
+            if found and found[0] is not None and self._program(found[0]) == "crontab":
+                return
+
         if name in r.wrappers or name in _MORE_WRAPPERS:
             if name == "parallel":
                 self.stdin_now = (None, None)  # what it runs reads /dev/null
@@ -4175,6 +4181,37 @@ class _Judge:
             elif where == "outside":
                 self.flag("ask", "rm.outside", f"`security delete-keychain` removes the keychain `{k}`", "outside")
 
+    def _crontab(self, name: str, args: list[Value], depth: int) -> None:
+        """`crontab` keeps one list of jobs a user, outside the project, with no copy of the old one:
+        `-r` removes it, a file or `-` takes its place, `-e` hands it to $EDITOR. These ask. Showing it
+        (`-l`) and checking a file (Debian's `-n`, cronie's `-T`) do not. With no file, cronie reads
+        stdin when that is no terminal (`echo … | crontab`), so a bare `crontab` asks too."""
+        flags, files, i = set(), 0, 0
+        while i < len(args):
+            a = args[i]
+            i += 1
+            if a == "--":
+                files += len(args) - i
+                break
+            if a is None or a == "-" or not a.startswith("-"):
+                files += 1
+                continue
+            if a.startswith("--"):
+                return  # no crontab has a long option: it shows its usage
+            for j, letter in enumerate(a[1:], 2):
+                flags.add(letter)
+                if letter == "u":  # the user, glued on or the next word
+                    i += j == len(a)
+                    break
+                if letter == "c" and j < len(a):  # busybox: the folder of the lists, glued on
+                    break
+        if "r" in flags:
+            self.flag("ask", "cron.change", "`crontab -r` removes all of a user's scheduled jobs")
+        elif "e" in flags:
+            self.flag("ask", "cron.change", "`crontab -e` changes a user's scheduled jobs")
+        elif not flags & set("lnThV") and not ("c" in flags and not files):  # cronie's `-c` alone: a query
+            self.flag("ask", "cron.change", "`crontab` replaces all of a user's scheduled jobs")
+
     def _backups(self, name: str, args: list[Value], depth: int) -> None:
         """What deletes backups or snapshots, or turns backups off, asks: Time Machine (`tmutil`),
         Windows' shadow copies and backups (`vssadmin`, `wbadmin`, `wmic shadowcopy`). So does
@@ -4298,7 +4335,7 @@ _HANDLERS = {
     "podman": _Judge._infra, "podman-compose": _Judge._infra,
     "robocopy": _Judge._mirror, "lftp": _Judge._mirror, "gh": _Judge._gh, "firebase": _Judge._firebase,
     "ssh": _Judge._ssh, "sshpass": _Judge._sshpass, "claude": _Judge._claude, "diskutil": _Judge._diskutil,
-    "security": _Judge._security,
+    "security": _Judge._security, "crontab": _Judge._crontab,
     "tmutil": _Judge._backups, "vssadmin": _Judge._backups, "wbadmin": _Judge._backups, "wmic": _Judge._backups,
     "zfs": _Judge._backups, "zpool": _Judge._backups, "btrfs": _Judge._backups,
     "lvremove": _Judge._backups, "vgremove": _Judge._backups,
@@ -5323,6 +5360,16 @@ def _parallel_runs(args: list[Value]) -> list[tuple[bool, list[Value]]]:
                 filled.append(w)
         runs.append((quoted, filled if holes else filled + [v]))
     return runs
+
+
+def _looks_up(args: list[Value]) -> bool:
+    """`command -v x`, `command -V x`, `command -pv x`: the shell says what x is and runs nothing."""
+    for a in args:
+        if a is None or not re.fullmatch(r"-[pvV]+", a):
+            return False
+        if a.strip("-p"):
+            return True
+    return False
 
 
 def _unwrap(name: str, args: list[Value]) -> list[Value]:

@@ -89,6 +89,34 @@ CASES = [
     ("btrfs subvolume delete /mnt/@snapshots/1", "ask", "disk.erase"),
     ("btrfs su de /mnt/x", "ask", "disk.erase"),
     ("lvremove -f vg0/data", "ask", "disk.erase"),
+    # a user's scheduled jobs, kept outside the project with no copy (12-10)
+    ("crontab -r", "ask", "cron.change"),
+    ("crontab -ri", "ask", "cron.change"),
+    ("sudo crontab -u www-data -r", "ask", "cron.change"),
+    ("crontab -uroot -r", "ask", "cron.change"),
+    ("/usr/bin/crontab jobs.txt", "ask", "cron.change"),
+    ("crontab -u root jobs.txt", "ask", "cron.change"),
+    ("echo '0 * * * * ./x.sh' | crontab -", "ask", "cron.change"),
+    ("echo '0 * * * * ./x.sh' | crontab", "ask", "cron.change"),
+    ("(crontab -l 2>/dev/null; echo '0 * * * * ./x.sh') | crontab -", "ask", "cron.change"),
+    ("crontab - <<'EOF'\n0 * * * * ./x.sh\nEOF", "ask", "cron.change"),
+    ("crontab < /dev/null", "ask", "cron.change"),
+    ("crontab -- -l", "ask", "cron.change"),  # a file named `-l`
+    ("crontab $FILE", "ask", "cron.change"),
+    ("EDITOR='sed -i d' crontab -e", "ask", "cron.change"),
+    ("crontab -c /etc/crontabs jobs.txt", "ask", "cron.change"),  # busybox: the folder, then the file
+    ("crontab -l > old.txt; crontab -r", "ask", "cron.change"),
+    ("command -v crontab && crontab -r", "ask", "cron.change"),
+    # `command` without -v runs what follows
+    ("command shred x", "deny", "destroy.by_design"),
+    ("command -p shred x", "deny", "destroy.by_design"),
+    ("command $X shred x", "ask", "name.runtime"),
+    # what the lookup finds is run
+    ("$(command -v shred) x", "deny", "destroy.by_design"),
+    ("command -v shred | xargs -I{} {} x", "deny", "destroy.by_design"),
+    ("$(command -v $X) x", "ask", "name.runtime"),
+    ("$(command -v crontab) -r", "ask", "name.runtime"),
+    ("command -v $(rm -rf ~)", "deny", "rm.outside"),
 ]
 
 
@@ -106,6 +134,12 @@ NONE = [
     "tmutil listbackups", "tmutil status", "tmutil localsnapshot", "vssadmin list shadows",
     "wbadmin get versions", "wmic shadowcopy list brief", "zfs list -t snapshot", "zfs snapshot tank/home@x",
     "zpool status", "btrfs subvolume list /", "btrfs subvolume snapshot / /snap", "lvs",
+    "crontab -l", "crontab -l 2>/dev/null || echo none", "crontab -u root -l", "crontab -l -u root", "crontab -uroot -l",
+    'for u in a b; do crontab -u "$u" -l; done', "crontab -n jobs.txt", "crontab -T jobs.txt", "crontab -c",
+    "command -v crontab", "command -v crontab >/dev/null && crontab -l", '[ -x "$(command -v crontab)" ] && echo yes',
+    "command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | head", "command -v /usr/bin/crontab | head -1",
+    "command -v crontab >/dev/null && crontab -l > backup.txt", "command -V crontab", "command -pv crontab",
+    "crontab -V", "crontab -h", "crontab --help", "crontab -c/etc/crontabs -l", "which crontab", "grep -rn crontab docs",
 ]
 
 
