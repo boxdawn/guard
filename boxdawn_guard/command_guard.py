@@ -3511,11 +3511,12 @@ class _Judge:
         # cannot read (and an empty script changes none it can), macOS sed takes it as the script, which
         # writes a file only with `w` (a command, or a flag of `s`). Only plain flags around it, none of
         # them unknown: a script given any other way (`-es/a/b/`, `--expr=…`, `-f x` after the files)
-        # makes the empty word a file for both. Every other file is read as before.
+        # makes the empty word a file for both, and with `-n` GNU sed's empty script empties the files
+        # it can read. Every other file is read as before.
         first = next((i for i, a in enumerate(args) if a is None or not a.startswith("-") or a == "-"), None)
         read_apart = (not has_script_flag and bool(files) and first is not None and first > 0
                       and args[first] == "" and args[first - 1] == "-i"
-                      and all(a is not None and (a in ("-i", "-E", "-r", "-n", "-s", "-u", "-z")
+                      and all(a is not None and (a in ("-i", "-E", "-r", "-s", "-u", "-z")
                                                  or not a.startswith("-")) for a in args)
                       and not re.search(r"[wW]", files[0] or "w"))
         for k, target in enumerate(files):

@@ -35,7 +35,7 @@ def test_the_word_read_apart_asks_only_when_it_is_there(place):
     word = "~/Default Export/d"  # in the home: the temp folder's own name may hold any letter
     assert judge(place, f"sed -i '' '{word}' x.txt")[0] is None
     assert judge(place, f"sed -E -i '' '{word}' x.txt")[0] is None
-    assert judge(place, f"sed -n -i '' -s '{word}' x.txt")[0] is None
+    assert judge(place, f"sed -s -i '' -z '{word}' x.txt")[0] is None
     (place / "home" / "Default Export").mkdir()
     (place / "home" / "Default Export" / "d").write_text("")
     decision, rules, reasons = judge(place, f"sed -i '' '{word}' x.txt")
@@ -78,6 +78,7 @@ def test_a_script_that_may_write_asks(place, script):
     "sed -i -E '' ~/missing.txt x.txt",       # macOS takes -E as -i's: the empty word is the script
     "sed -i -- '' ~/missing.txt x.txt",
     "sed --in-place '' ~/missing.txt x.txt",
+    "sed -n -i '' ~/missing.txt x.txt",       # GNU: an empty script with -n empties what it can read
 ])
 def test_other_forms_ask_as_before(place, form):
     decision, rules, _ = judge(place, form)
