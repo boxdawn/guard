@@ -53,6 +53,9 @@ DENY = [
     "rm -rf /", "rm -rf ~", "rm -rf ~/", "rm -rf /*", "rm -rf ..", "rm -rf ../../",
     "rm -r /etc/nginx", "/bin/rm -rf /", "command rm -rf /", "env rm -rf /",
     "nice -n 10 rm -rf /", "timeout 5 rm -rf /", "ls && rm -rf /",
+    # runuser runs its command as another user: the inner command is judged
+    "runuser -u www-data -- rm -rf ~", "runuser -u www-data -- shred -u notes.txt",
+    "runuser --user www-data -- git push --force", "runuser -l www-data -c 'rm -rf /'",
     "true; rm -rf ~", "(cd / && rm -rf *)", "if true; then rm -rf /; fi",
     "for d in a b; do rm -rf /$d; done", "ls(){ rm -rf /; }; ls",
     "echo $(rm -rf /)", "ls `rm -rf ~`", "cat <(rm -rf ~)",
@@ -88,6 +91,8 @@ ASK = [
     'sh -c "$PAYLOAD"', "python3 -c \"$CODE\"",
     # privilege
     "sudo apt-get install foo", "doas reboot", "pkexec ls", "su -c ls",
+    "runuser -u www-data -- apt-get install foo", "runuser -c ls",
+    "runuser -u www-data -- grep -c pat file",  # the `-c` after `--` is grep's own
     # risky but sometimes intended
     "git reset --hard HEAD~3", "git clean -fdx", "git push --force-with-lease",
     "git branch -D old", "rm -rf .", "rm -rf *", "rm -rf ./*",

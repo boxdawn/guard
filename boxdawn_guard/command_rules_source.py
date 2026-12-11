@@ -66,7 +66,7 @@ def default_command_rules() -> CommandRules:
             "setsid", "unbuffer", "strace", "ltrace", "systemd-run", "chroot", "flock",
             "screen", "watch", "script", "tmux",
         }),
-        privilege=frozenset({"sudo", "doas", "pkexec", "su", "runas", "gsudo"}),
+        privilege=frozenset({"sudo", "doas", "pkexec", "su", "runuser", "runas", "gsudo"}),
         source=frozenset({"source", "."}),
         always_deny=frozenset({"shred", "wipefs", "srm", "blkdiscard", "sgdisk", "fdisk", "parted"}),
         always_deny_prefixes=("mkfs", "mke2fs", "mkswap"),
