@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from boxdawn_guard.command_guard import _bsd_sed_words, _sed_effects, _sed_words, evaluate
+from boxdawn_guard.command_guard import _bsd_sed_words, _sed_effects, _sed_text, _sed_words, evaluate
 from boxdawn_guard.command_rules_source import default_command_rules
 
 CWD = "/work/proj"
@@ -113,6 +113,8 @@ def test_a_script_file_is_read(tmp_path):
     ("1e echo a\\\nw not a command", [("e", "echo a\nw not a command")]),  # GNU reads `e` as `a`
     ("b end w out\n:end", [("w", "out")]),             # a label ends at a blank (GNU sed 4.3 on)
     (":a w out", [("w", "out")]),
+    ("v\f$!1e;w out", [("w", "out")]),                  # ... not at `\f`: `\f$!1e` is the label
+    ("{b a}\nw out", [("w", "out")]),
     ("!# w not a command\nw out", [("w", "out")]),
 ])
 def test_what_a_script_does(script, effects):
@@ -125,19 +127,59 @@ def test_what_sed_would_not_take_runs_nothing(script):
 
 
 def test_the_words_as_gnu_sed_reads_them():
-    assert _sed_words(["-nes/a/b/", "-i", "f"]) == (["s/a/b/"], [], ["f"], True)
-    assert _sed_words(["--fi", "x.sed", "--expression=p", "f"]) == (["p"], ["x.sed"], ["f"], False)
-    assert _sed_words(["-i.bak", "s/a/b/", "--", "-f"]) == ([], [], ["s/a/b/", "-f"], True)
-    assert _sed_words(["-l", "5", "p", "f"]) == ([], [], ["p", "f"], False)
+    assert _sed_words(["-nes/a/b/", "-i", "f"]) == ([("e", "s/a/b/")], ["f"], True)
+    assert _sed_words(["--fi", "x.sed", "--expression=p", "f"]) == ([("f", "x.sed"), ("e", "p")], ["f"], False)
+    assert _sed_words(["-i.bak", "s/a/b/", "--", "-f"]) == ([], ["s/a/b/", "-f"], True)
+    assert _sed_words(["-l", "5", "p", "f"]) == ([], ["p", "f"], False)
+    assert _sed_words(["p", "-e", "q", "f"], posix=True) == ([], ["p", "-e", "q", "f"], False)
 
 
 def test_the_words_as_macos_sed_reads_them():
-    assert _bsd_sed_words(["-i", "", "s/a/b/", "f"]) == (["s/a/b/"], [], ["f"], True)
-    assert _bsd_sed_words(["-ni", ".bak", "p", "f"]) == (["p"], [], ["f"], True)
-    assert _bsd_sed_words(["-i", "s/a/b/", "f"]) == (["f"], [], [], True)      # `s/a/b/` is the suffix
-    assert _bsd_sed_words(["-n", "p", "-e", "q", "f"]) == (["p"], [], ["-e", "q", "f"], False)
-    assert _bsd_sed_words(["-Ef", "x.sed", "f"]) == ([], ["x.sed"], ["f"], False)
+    assert _bsd_sed_words(["-i", "", "s/a/b/", "f"]) == ([], ["s/a/b/", "f"], True)
+    assert _bsd_sed_words(["-ni", ".bak", "p", "f"]) == ([], ["p", "f"], True)
+    assert _bsd_sed_words(["-i", "s/a/b/", "f"]) == ([], ["f"], True)           # `s/a/b/` is the suffix
+    assert _bsd_sed_words(["-n", "p", "-e", "q", "f"]) == ([], ["p", "-e", "q", "f"], False)
+    assert _bsd_sed_words(["-Ef", "x.sed", "f"]) == ([("f", "x.sed")], ["f"], False)
     assert _bsd_sed_words(["--expression=p", "f"]) is None                       # no long options
+
+
+@pytest.mark.parametrize("command, expected", [
+    ("sed -n '\fw /home/me/out.txt' f", ("ask", ["redirect.outside"])),           # C's spaces
+    ("sed -n '\vw /home/me/out.txt' f", ("ask", ["redirect.outside"])),
+    ("sed -n 'p;\rw /home/me/out.txt' f", ("ask", ["redirect.outside"])),
+    ("sed '\f1e rm -rf ~' f", ("deny", ["rm.outside"])),
+    ("sed -n ':x \nw /home/me/out.txt' f", ("ask", ["redirect.outside"])),   # not a space to sed
+    ("sed -n 's/a/b/\r\nw /home/me/out.txt' f", ("ask", ["redirect.outside"])),
+    ("sed -n 'w /home/me/out.txt\nX' f", ("ask", ["redirect.outside"])),          # opened before the error
+    ("sed 's/a/b/w /home/me/out.txt\n1,' f", ("ask", ["redirect.outside"])),
+    ("sed '1e \\x72m -rf ~' f", ("deny", ["rm.outside"])),                         # GNU reads the escapes
+    ("sed '1e true\\x3brm -rf ~' f", ("deny", ["rm.outside"])),
+    ("sed '1e rm\\x20-rf\\x20~' f", ("deny", ["rm.outside"])),
+    ("sed '1e echo hi\\nrm -rf ~' f", ("deny", ["rm.outside"])),
+    ("sed -e '1e echo #\\' -e 'rm -rf ~' f", ("deny", ["rm.outside"])),            # one program
+    ("sed -n -e '1a\\' -e 'hello\nw /home/me/out.txt' f", ("ask", ["redirect.outside"])),
+    ("sed -i -e '/^fi$/a\\' -e 'echo done >> ~/setup.log' f.txt", (None, [])),     # text, not a command
+    ("sed -n -e '1a hello\\' -e 'w /home/me/out.txt' f", (None, [])),              # Git Bash's sed too, from bash
+    ("POSIXLY_CORRECT=1 sed '1e rm -rf ~' -e p f", ("deny", ["rm.outside"])),      # options end early
+    ("gsed -n 'w /home/me/out.txt' f", ("ask", ["redirect.outside"])),             # GNU sed on macOS
+    ("gsed -i 's/a/b/' /etc/hosts", ("ask", ["sed.outside"])),
+])
+def test_sed_as_gnu_sed_reads_it(command, expected):
+    assert judged(command) == expected
+
+
+@pytest.mark.parametrize("raw, text", [
+    ("echo A\\x42C", "echo ABC"), ("a\\nb", "a\nb"), ("a\\x3bb", "a;b"), ("a\\o102b", "aBb"), ("a\\d66b", "aBb"),
+    ("a\\cAb", "a\x01b"), ("a\\qb", "aqb"), ("a\\\\b", "a\\b"), ("a\\x4g", "a\x04g"), ("\\x5c\\x6e", "\\n"),
+    ("a\\\nb", "a\nb"),
+])
+def test_text_as_gnu_sed_reads_it(raw, text):  # as `sed --debug` printed it (GNU sed 4.9)
+    assert _sed_text(raw) == text
+
+
+def test_a_failed_script_still_opens_its_files():
+    assert _sed_effects("w out\ns/a/b") == [("w", "out")]
+    assert _sed_effects("1e rm x\nk") is None                                     # nothing runs
 
 
 @pytest.mark.parametrize("command", [
@@ -151,7 +193,7 @@ def test_what_macos_sed_writes_is_read_too(command):
 
 
 def test_git_bash_has_gnu_sed_only():
-    command = "sed -n '1w C:/Users/me/x.txt' -e p f.txt"
+    command = "sed -i 's/a/b/' 'wC:/Users/me/x.txt'"  # macOS: `s/a/b/` is the suffix, the file name the script
     assert judged(command, cwd="C:/work/proj") == (None, [])
     assert judged(command.replace("C:/Users/me", "/home/me")) == ("ask", ["redirect.outside"])
 
@@ -183,6 +225,14 @@ FORMS = [  # (words, whether every sed writes `../out` with them)
     (["sed", "-n", "1w ../out", "-e", "p", "f"], False),  # macOS sed: the first operand is the script
     (["sed", "-i", "", "1w ../out", "f"], False),
     (["sed", "-ni", "", "1w ../out", "f"], False),
+    (["sed", "-n", "\fw ../out", "f"], False),
+    (["sed", "-n", "p;\vw ../out", "f"], False),
+    (["sed", "-n", "s/a/b/\r\nw ../out", "f"], False),
+    (["sed", "-n", "w ../out\nX", "f"], False),       # the file is opened before sed finds the error
+    (["sed", "-n", "-e", "1a\\", "-e", "x\nw ../out", "f"], False),
+    (["sed", "-n", "1e echo hi \\x3e ../out", "f"], False),  # GNU sed: `e` runs `echo hi > ../out`
+    # one program; from Windows (not from bash) Git Bash's sed gets a word ending in a backslash changed
+    (["sed", "-n", "-e", "1e true;\\", "-e", "echo hi > ../out", "f"], False),
 ]
 
 
