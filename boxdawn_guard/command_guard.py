@@ -2779,6 +2779,23 @@ class _Judge:
                     else:
                         self.run(code, depth + 1)
                 return
+            if name == "runuser":
+                # `runuser -u USER [opts] -- CMD args` runs CMD directly (like `sudo -u`);
+                # `runuser [-l] [USER] -c 'CMD'` hands CMD to a shell (like `su -c`). With a
+                # `--`, the command is what follows it, so a `-c` after `--` is the command's own.
+                if "--" in args:
+                    rest = args[args.index("--") + 1:]
+                    if rest:
+                        self._judge(rest[0], rest[1:], depth, stdin_fed=stdin_fed, stdin_text=stdin_text)
+                    return
+                if "-c" in args or "--command" in args:
+                    i = args.index("-c") if "-c" in args else args.index("--command")
+                    code = args[i + 1] if i + 1 < len(args) else None
+                    if code is None:
+                        self.flag("ask", "privilege.su_runtime", "`runuser -c` runs text known only at run time")
+                    else:
+                        self.run(code, depth + 1)
+                return
             rest = _strip_options(args, takes_value={"-u", "-g", "-U", "-C", "-h", "-p"})
             if rest:
                 self._judge(rest[0], rest[1:], depth, stdin_fed=stdin_fed, stdin_text=stdin_text)
@@ -5379,6 +5396,13 @@ def _unwrap(name: str, args: list[Value]) -> list[Value]:
         return []  # an interactive shell: what it runs is typed later
     if name == "tmux":
         return _tmux_command(args)
+    if name == "runuser":
+        if "--" in args:
+            return args[args.index("--") + 1:]  # `-u USER -- CMD args`
+        if "-c" in args or "--command" in args:
+            i = args.index("-c") if "-c" in args else args.index("--command")
+            return ["sh", "-c", args[i + 1] if i + 1 < len(args) else None]
+        return []  # a bare `runuser [USER]`: an interactive shell, no command
     return _strip_options(args, set())
 
 
