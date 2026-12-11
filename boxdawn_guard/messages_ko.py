@@ -82,6 +82,7 @@ _TABLE = (
     ("`{}` writes over `{}` outside the project", "`{0}`: 프로젝트 폴더 밖의 파일을 덮어씁니다: `{1}`"),
     ("`{}` takes away a path known only at run time", "`{0}`: 실행해야만 알 수 있는 경로를 옮겨 버립니다"),
     ("`{}` takes away `{}` outside the project", "`{0}`: 프로젝트 밖 파일을 옮겨 버립니다: `{1}`"),
+    ("`sed -i` edits a path known only at run time", "`sed -i`: 실행해야만 알 수 있는 경로의 파일을 고칩니다"),
     ("`sed -i` edits `{}` outside the project", "`sed -i`: 프로젝트 밖 파일을 고칩니다: `{0}`"),
     ("`truncate` empties a file outside the project: `{}`", "`truncate`: 프로젝트 밖 파일을 비웁니다: `{0}`"),
     ("`truncate` empties a file", "`truncate`: 파일을 비웁니다"),

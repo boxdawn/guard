@@ -485,6 +485,15 @@ def test_a_denial_says_why():
     assert verdict.reasons and all(isinstance(r, str) and r for r in verdict.reasons)
 
 
+@pytest.mark.parametrize("command, said", [
+    ('for f in *.ts; do sed -i "s/a/b/" "$f"; done', "`sed -i` edits a path known only at run time"),
+    ("sed -i 's/a/b/' /etc/hosts", "`sed -i` edits `/etc/hosts` outside the project"),
+])
+def test_a_sed_edit_says_which_file(command, said):
+    verdict = evaluate(command, cwd=CWD, home=HOME, rules=RULES)
+    assert verdict.decision == "ask" and said in verdict.reasons
+
+
 @pytest.mark.parametrize("cwd, command, expected", [
     ("C:\\Users\\me\\proj", "rm -rf build", None),
     ("C:\\Users\\me\\proj", "rm -rf /c/Users/me", "deny"),

@@ -3503,7 +3503,8 @@ class _Judge:
         files = operands if has_script_flag else operands[1:]
         for target in files:
             if (where := self._where(target)) in ("outside", "unknown"):
-                self.flag("ask", "sed.outside", f"`sed -i` edits `{target}` outside the project", where)
+                said = "a path known only at run time" if target is None else f"`{target}` outside the project"
+                self.flag("ask", "sed.outside", f"`sed -i` edits {said}", where)
 
     def _cp_mv(self, name: str, args: list[Value], depth: int) -> None:
         """A copy or move onto a path outside the project replaces the file
