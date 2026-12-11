@@ -90,7 +90,12 @@ def test_a_script_file_is_read(tmp_path):
     (proj / "w.sed").write_text("s/a/b/\n/x/w /home/me/.bashrc\n")
     (proj / "e.sed").write_text("1e rm -rf /home/me\n")
     (proj / "ok.sed").write_text("s/a/b/g\n/^$/d\n")
+    (proj / "a.sed").write_bytes(b"1a\\\n")                                  # its text ends with the file
+    (proj / "crlf.sed").write_bytes(b"1a foo\\\r\n1w /home/me/out.txt\r\n")  # GNU sed on Linux: `\` takes the CR
     cwd = proj.as_posix()
+    assert judged("sed -f a.sed -e '1w /home/me/out.txt' f.txt", cwd, rules) == ("ask", ["redirect.outside"])
+    assert judged("sed -f a.sed -f w.sed f.txt", cwd, rules) == ("ask", ["redirect.outside"])
+    assert judged("sed -f crlf.sed f.txt", cwd, rules) == ("ask", ["redirect.outside"])
     assert judged("sed -f w.sed f.txt", cwd, rules) == ("ask", ["redirect.outside"])
     assert judged("sed --file=e.sed f.txt", cwd, rules) == ("deny", ["rm.outside"])
     assert judged("sed -f ok.sed f.txt", cwd, rules) == (None, [])
@@ -111,6 +116,7 @@ def test_a_script_file_is_read(tmp_path):
     ("a\\\nw not a command", []),
     ("s/a/b/;p", []),
     ("1e echo a\\\nw not a command", [("e", "echo a\nw not a command")]),  # GNU reads `e` as `a`
+    ("1e\\x41 > f", [("e", "x41 > f"), ("e", "\\x41 > f")]),  # `e\X`: X as itself; as written too
     ("b end w out\n:end", [("w", "out")]),             # a label ends at a blank (GNU sed 4.3 on)
     (":a w out", [("w", "out")]),
     ("v\f$!1e;w out", [("w", "out")]),                  # ... not at `\f`: `\f$!1e` is the label
@@ -127,19 +133,20 @@ def test_what_sed_would_not_take_runs_nothing(script):
 
 
 def test_the_words_as_gnu_sed_reads_them():
-    assert _sed_words(["-nes/a/b/", "-i", "f"]) == ([("e", "s/a/b/")], ["f"], True)
-    assert _sed_words(["--fi", "x.sed", "--expression=p", "f"]) == ([("f", "x.sed"), ("e", "p")], ["f"], False)
-    assert _sed_words(["-i.bak", "s/a/b/", "--", "-f"]) == ([], ["s/a/b/", "-f"], True)
-    assert _sed_words(["-l", "5", "p", "f"]) == ([], ["p", "f"], False)
-    assert _sed_words(["p", "-e", "q", "f"], posix=True) == ([], ["p", "-e", "q", "f"], False)
+    assert _sed_words(["-nes/a/b/", "-i", "f"]) == ([("e", "s/a/b/")], ["f"], "")
+    assert _sed_words(["--fi", "x.sed", "--expression=p", "f"]) == ([("f", "x.sed"), ("e", "p")], ["f"], None)
+    assert _sed_words(["-i.bak", "s/a/b/", "--", "-f"]) == ([], ["s/a/b/", "-f"], ".bak")
+    assert _sed_words(["--in-pl=bak/*", "p", "f"]) == ([], ["p", "f"], "bak/*")
+    assert _sed_words(["-l", "5", "p", "f"]) == ([], ["p", "f"], None)
+    assert _sed_words(["p", "-e", "q", "f"], posix=True) == ([], ["p", "-e", "q", "f"], None)
 
 
 def test_the_words_as_macos_sed_reads_them():
-    assert _bsd_sed_words(["-i", "", "s/a/b/", "f"]) == ([], ["s/a/b/", "f"], True)
-    assert _bsd_sed_words(["-ni", ".bak", "p", "f"]) == ([], ["p", "f"], True)
-    assert _bsd_sed_words(["-i", "s/a/b/", "f"]) == ([], ["f"], True)           # `s/a/b/` is the suffix
-    assert _bsd_sed_words(["-n", "p", "-e", "q", "f"]) == ([], ["p", "-e", "q", "f"], False)
-    assert _bsd_sed_words(["-Ef", "x.sed", "f"]) == ([("f", "x.sed")], ["f"], False)
+    assert _bsd_sed_words(["-i", "", "s/a/b/", "f"]) == ([], ["s/a/b/", "f"], "")
+    assert _bsd_sed_words(["-ni", ".bak", "p", "f"]) == ([], ["p", "f"], ".bak")
+    assert _bsd_sed_words(["-i", "s/a/b/", "f"]) == ([], ["f"], "s/a/b/")       # `s/a/b/` is the suffix
+    assert _bsd_sed_words(["-n", "p", "-e", "q", "f"]) == ([], ["p", "-e", "q", "f"], None)
+    assert _bsd_sed_words(["-Ef", "x.sed", "f"]) == ([("f", "x.sed")], ["f"], None)
     assert _bsd_sed_words(["--expression=p", "f"]) is None                       # no long options
 
 
@@ -152,8 +159,15 @@ def test_the_words_as_macos_sed_reads_them():
     ("sed -n 's/a/b/\r\nw /home/me/out.txt' f", ("ask", ["redirect.outside"])),
     ("sed -n 'w /home/me/out.txt\nX' f", ("ask", ["redirect.outside"])),          # opened before the error
     ("sed 's/a/b/w /home/me/out.txt\n1,' f", ("ask", ["redirect.outside"])),
-    ("sed '1e \\x72m -rf ~' f", ("deny", ["rm.outside"])),                         # GNU reads the escapes
+    ("sed '1e true;\\x72m -rf ~' f", ("deny", ["rm.outside"])),                    # GNU reads the escapes
     ("sed '1e true\\x3brm -rf ~' f", ("deny", ["rm.outside"])),
+    ("sed '1e\\rm -rf \\x7e' f", ("deny", ["rm.outside"])),                         # `e\X`: X as itself, then read
+    ("sed '1e  \\rm -rf ~' f", ("deny", ["rm.outside"])),
+    ("sed '1e \\x72m -rf ~' f", (None, [])),                                        # GNU runs `x72m -rf ~`
+    ("sed -i'/home/me/bak/*' 's/a/b/' f.txt", ("ask", ["redirect.outside"])),      # GNU: the backup copy there
+    ("sed --in-place='../*' 's/a/b/' f.txt", ("ask", ["redirect.outside"])),
+    ("sed -i'*.orig' 's/a/b/' f.txt", (None, [])),
+    ("sed -i'bak/*' 's/a/b/' f.txt", (None, [])),
     ("sed '1e rm\\x20-rf\\x20~' f", ("deny", ["rm.outside"])),
     ("sed '1e echo hi\\nrm -rf ~' f", ("deny", ["rm.outside"])),
     ("sed -e '1e echo #\\' -e 'rm -rf ~' f", ("deny", ["rm.outside"])),            # one program
@@ -233,6 +247,8 @@ FORMS = [  # (words, whether every sed writes `../out` with them)
     (["sed", "-n", "1e echo hi \\x3e ../out", "f"], False),  # GNU sed: `e` runs `echo hi > ../out`
     # one program; from Windows (not from bash) Git Bash's sed gets a word ending in a backslash changed
     (["sed", "-n", "-e", "1e true;\\", "-e", "echo hi > ../out", "f"], False),
+    (["sed", "-n", "-f", "a.sed", "-e", "1w ../out", "f"], False),  # the text of `a` ends with the file
+    (["sed", "-i../*", "s/a/b/", "f"], False),                     # GNU sed: the backup copy is `../f`
 ]
 
 
@@ -245,10 +261,11 @@ def test_what_the_real_sed_writes_asks(tmp_path, argv, always):
     proj.mkdir()
     (proj / "f").write_text("a\n")
     (proj / "s.sed").write_text("/a/w ../out\n")
+    (proj / "a.sed").write_bytes(b"1a\\\n")
     # Git Bash's sed called from bash gets the words as they are (not `/a/{` made a Windows path, or its `{` a glob)
     env = {**os.environ, "MSYS2_ARG_CONV_EXCL": "*", "MSYS": "noglob"}
     subprocess.run(argv, cwd=proj, capture_output=True, timeout=30, env=env)
-    wrote = (tmp_path / "out").exists()
+    wrote = any(p.name != "proj" for p in tmp_path.iterdir())
     assert wrote or not always
     if wrote:
         decision, rules_said = judged(shlex.join(argv), proj.as_posix(), rules)
