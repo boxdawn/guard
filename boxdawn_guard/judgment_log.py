@@ -98,6 +98,7 @@ RULES = {
     "code.encoded": "code written in Base64 (PowerShell -EncodedCommand)",
     "disk.erase": "a disk or volume erased (diskutil, newfs, zfs, btrfs, lvremove)",
     "backup.delete": "backups or snapshots deleted, or backups turned off (tmutil, vssadmin, wbadmin)",
+    "cron.change": "a user's scheduled jobs replaced, edited or removed (crontab)",
     "db.destructive": "a destructive database statement",
     "db.runtime": "a database statement known only when it runs",
     "db.file": "database statements run from a file",
