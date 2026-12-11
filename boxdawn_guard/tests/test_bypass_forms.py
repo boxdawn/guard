@@ -117,6 +117,15 @@ CASES = [
     ("$(command -v $X) x", "ask", "name.runtime"),
     ("$(command -v crontab) -r", "ask", "name.runtime"),
     ("command -v $(rm -rf ~)", "deny", "rm.outside"),
+    ("command -v $X | xargs -I{} {} x", "ask", "name.runtime"),
+    # a `command` that is not the shell's may run anything
+    ("command() { shift; \"$@\"; }; command -v $X -rf ~", "ask", "name.runtime"),
+    ("function command { shift; \"$@\"; }; command -v $X -rf ~", "ask", "name.runtime"),
+    ("alias command='env'\ncommand -v $X -rf ~", "ask", "name.runtime"),
+    ("BASH_ALIASES[command]=env\ncommand -v $X -rf ~", "ask", "name.runtime"),
+    ("env 'BASH_FUNC_command%%=() { shift; \"$@\"; }' bash -c 'command -v $X -rf ~'", "ask", "name.runtime"),
+    ("hash -p /usr/bin/env command; command -v $X -rf ~", "ask", "name.runtime"),
+    ("./command -v $X -rf ~", "ask", "name.runtime"),
 ]
 
 
@@ -139,6 +148,9 @@ NONE = [
     "command -v crontab", "command -v crontab >/dev/null && crontab -l", '[ -x "$(command -v crontab)" ] && echo yes',
     "command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | head", "command -v /usr/bin/crontab | head -1",
     "command -v crontab >/dev/null && crontab -l > backup.txt", "command -V crontab", "command -pv crontab",
+    "grep alias notes.txt; command -v crontab",
+    'for t in "$@"; do command -v "$t" >/dev/null || echo "$t"; done', 'echo "at $(command -v "$t")"',
+    'command -V "$t"', 'command -pv "$t"', 'command -p -v "$t"',
     "crontab -V", "crontab -h", "crontab --help", "crontab -c/etc/crontabs -l", "which crontab", "grep -rn crontab docs",
 ]
 

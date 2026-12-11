@@ -1408,6 +1408,7 @@ class _Judge:
     known_changed: frozenset = frozenset()
     line_changed: frozenset = frozenset()  # those code that is no bash line set (see `_known_changed`)
     line_text: str = ""  # the bash code being judged now, at this depth
+    runs_looked_up: bool = False  # the line may run what `command -v` finds (`_RUNS_LOOKED_UP`)
     rereads: int = 0
     background_rereads: int = 0  # code read once more for its assignments run in the background (`run`)
     split_rereads: int = 0  # code read once more with values split into words (`_read`)
@@ -1578,6 +1579,8 @@ class _Judge:
             self.flag("ask", "parse.too_deep", "commands nested too deep to read")
             return
         start = len(self.reasons)
+        if _RUNS_LOOKED_UP.search(re.sub(r"[\"'\\]", "", text)):
+            self.runs_looked_up = True
         tree = _parse(text)
         root = tree.root_node
         if root.has_error or (_HEREDOC.search(text) and _LONE_EQ.search(text)) or _folds(root):
@@ -2784,10 +2787,11 @@ class _Judge:
                 self._judge(rest[0], rest[1:], depth, stdin_fed=stdin_fed, stdin_text=stdin_text)
             return
 
-        if name == "command" and _looks_up(args):  # `command -v crontab`: where it is; nothing runs
+        if name == "command" and _looks_up(args):  # `command -v "$t"`: where it is; nothing runs
             # Other programs named there are judged as if run: `$(command -v shred) x` runs it.
             found = _unwrap(name, args)[:1]
-            if found and found[0] is not None and self._program(found[0]) == "crontab":
+            if found == [None] and not self.runs_looked_up or found and found[0] is not None \
+                    and self._program(found[0]) == "crontab":
                 return
 
         if name in r.wrappers or name in _MORE_WRAPPERS:
@@ -5360,6 +5364,11 @@ def _parallel_runs(args: list[Value]) -> list[tuple[bool, list[Value]]]:
                 filled.append(w)
         runs.append((quoted, filled if holes else filled + [v]))
     return runs
+
+
+# What may run the program a `command -v` finds, with no name of its own to judge: `xargs`, `parallel`,
+# or a `command` that is not the shell's (a function, an alias, a file: the word without ` -` after it).
+_RUNS_LOOKED_UP = re.compile(r"command(?!\s+-)|/command\b|\balias|\bxargs\b|\bparallel\b", re.I)
 
 
 def _looks_up(args: list[Value]) -> bool:
