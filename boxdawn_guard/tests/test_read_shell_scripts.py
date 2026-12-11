@@ -160,8 +160,43 @@ def test_a_script_too_slow_to_read_is_left_unread(project):
 
 
 @pytest.mark.parametrize("unattended", [False, True])
+def test_a_script_too_slow_to_read_in_its_time_asks(project, unattended):
+    # Under the size read; many `cd`s make each later path count against every folder: past the
+    # time for scripts long before its end, though it deletes only in the project.
+    write(project, "x.sh", "#!/bin/bash\n" + "".join(f"cd d{i}\n" for i in range(1500))
+          + "".join(f"rm -rf x{i}\n" for i in range(1400)))
+    assert (project / "x.sh").stat().st_size < command_guard._SCRIPT_BYTES_MOST
+    started = time.monotonic()
+    v = judge(project, "bash x.sh", unattended)
+    assert time.monotonic() - started < 4
+    assert v.decision == ("deny" if unattended else "ask"), v.reasons
+    assert {f.rule for f in v.findings} == {"script.too_slow"}, v.reasons
+    assert "`x.sh` takes too long to read" in v.reasons
+    assert "`x.sh`: 읽는 데 너무 오래 걸려 다 읽지 못했습니다" in [messages_ko.translate(r) for r in v.reasons]
+
+
+@pytest.mark.parametrize("unattended", [False, True])
+def test_a_script_whose_second_reading_runs_out_of_time_asks(project, monkeypatch, unattended):
+    # Its value split into words is read once more after the first reading (`_read_split`): that
+    # reading runs out of the time for scripts, and drops what it added.
+    monkeypatch.setattr(command_guard, "_SCRIPT_SECONDS", 0.2)
+    read_split = command_guard._Judge._read_split
+
+    def slow(self, *args):
+        if self.deadline:  # in a script's judge
+            time.sleep(0.3)
+        return read_split(self, *args)
+    monkeypatch.setattr(command_guard._Judge, "_read_split", slow)
+    write(project, "x.sh", '#!/bin/bash\nF="-rf ~/"\nrm $F\n')
+    v = judge(project, "bash x.sh", unattended)
+    assert v.decision == ("deny" if unattended else "ask"), v.reasons
+    assert "script.too_slow" in {f.rule for f in v.findings}, v.reasons
+
+
+@pytest.mark.parametrize("unattended", [False, True])
 def test_what_a_script_refused_before_its_time_ran_out_counts(project, monkeypatch, unattended):
-    # The time for scripts runs out right after the refused command: the rest is left unread, not it.
+    # The time for scripts runs out right after the refused command: what it refused counts, with
+    # an ask for the rest.
     record = command_guard._Judge._record
 
     def then_out_of_time(self, level, *args):
@@ -172,7 +207,7 @@ def test_what_a_script_refused_before_its_time_ran_out_counts(project, monkeypat
     write(project, "x.sh", HOME_WIPE + "echo one\necho two\n")
     v = judge(project, "bash x.sh", unattended)
     assert v.decision == ("deny" if unattended else "ask"), v.reasons
-    assert {"script.refused", "rm.outside"} <= {f.rule for f in v.findings}, v.reasons
+    assert {"script.refused", "rm.outside", "script.too_slow"} <= {f.rule for f in v.findings}, v.reasons
 
 
 def test_a_script_it_runs_is_not_followed(project):

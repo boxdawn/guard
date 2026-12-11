@@ -313,7 +313,7 @@ RULE_IDS = frozenset({
     "tar.outside", "unzip.outside", "rsync.outside", "rsync.delete", "dotnet.outside",
     "device.app_data", "device.wipe", "device.flash", "wsl.unregister",
     "db.reset", "git.discard_changes", "git.stash_drop", "git.stash", "git.alias", "git.config_command", "rm.history", "iac.auto_approve",
-    "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused",
+    "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused", "script.too_slow",
     "claude.plugin_off", "claude.settings", "droid.settings", "opencode.settings", "code.encoded", "disk.erase",
     "backup.delete",
 })
@@ -3185,20 +3185,21 @@ class _Judge:
         self._read_script_at(_value(source, self.env), False)
 
     def _read_script_at(self, path: Value, direct: bool, run=None) -> None:
-        """`run(inner, text)`: how the script's text is judged (default: as bash)."""
-        if path is None or self.scripts_read >= _SCRIPTS_MOST or (
-                self.script_deadline and time.monotonic() > self.script_deadline):
+        """`run(inner, text)`: how the script's text is judged (default: as bash). A script that is
+        there to read when the time for the line's scripts runs out, before it is read or while
+        (a second reading of it included), asks (`script.too_slow`; refused with nobody present),
+        with what its text refused by then."""
+        if path is None or self.scripts_read >= _SCRIPTS_MOST:
             return
         if not self.script_deadline:
             self.script_deadline = time.monotonic() + _SCRIPT_SECONDS
-        refused = []
-        for base, text in self._script_texts(path, shebang=direct):
+        texts, refused, ran_out = self._script_texts(path, shebang=direct), [], False
+        for base, text in texts:
             if time.monotonic() > self.script_deadline:
                 break  # what the texts read in full refused still counts
             inner = _Judge(cwd=self._native(base), home=self.home, rules=self.rules,
                            known_env=self.known_env, deadline=self.script_deadline,
                            line_changed=self._known_changed())
-            ran_out = False
             try:
                 if run is None:
                     inner.run(text, 0)
@@ -3214,6 +3215,10 @@ class _Judge:
                         if f.level == "deny" and f.rule != "rm.runtime"]
             if ran_out:
                 break
+        if ran_out or texts and time.monotonic() > self.script_deadline:
+            # Not a rule about reading the line's syntax (`parse.*`): where Bash's and PowerShell's
+            # readings of one line are weighed (`codex_hook.counted_asks`), it is an ask that counts.
+            self.flag("ask", "script.too_slow", f"`{path}` takes too long to read")
         if not refused:
             return
         self.flag("ask", "script.refused", f"`{path}` runs a command that would be refused")
@@ -4881,7 +4886,7 @@ _FOLDERS_MOST = 32   # folders a relative name is tried in
 _LOOKS_MOST = 200    # redirects and `tee`s of one line that are looked through for a download
 _SCRIPTS_MOST = 8    # looks on disk for the shell scripts of one line
 _SCRIPT_FOLDERS_MOST = 4  # folders a script's name is looked for in
-_SCRIPT_SECONDS = 1.0  # for reading all the scripts of one line; past it the rest is left unread
+_SCRIPT_SECONDS = 1.0  # for reading all the scripts of one line; past it a script left to read asks
 def _run_powershell(inner: "_Judge", text: str, parse: Optional[Callable]) -> None:
     """A `.ps1` script's text, judged as a PowerShell line typed in its folder."""
     from boxdawn_guard import powershell_guard  # it imports this module
