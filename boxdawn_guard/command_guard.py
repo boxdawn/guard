@@ -3499,14 +3499,21 @@ class _Judge:
                 self.flag("deny", "chmod.recursive_outside", f"`{name} -R` changes everything under `{target}`", where)
 
     def _sed(self, name: str, args: list[Value], depth: int) -> None:
-        scripts, script_files, operands, in_place, suffix_next = _sed_words(args)
+        scripts, script_files, operands, in_place = _sed_words(args)
         has_script_flag = bool(scripts or script_files)
-        for script in scripts if has_script_flag else operands[:1]:
+        read = scripts if has_script_flag else operands[:1]
+        for script in read:
             self._sed_script(script, depth, gnu=True)
         for path in script_files:
-            self._sed_script_file(path, depth)
-        if suffix_next and not has_script_flag and len(operands) >= 2:
-            self._sed_script(operands[1], depth, gnu=False)  # macOS sed: the word after `-i` is its suffix
+            self._sed_script_file(path, depth, gnu=True)
+        # macOS sed reads its words another way (`_bsd_sed_words`); Git Bash has GNU sed only
+        bsd = None if self._windows else _bsd_sed_words(args)
+        bsd_scripts, bsd_files, bsd_operands, bsd_in_place = bsd or ([], [], [], False)
+        for script in bsd_scripts:
+            if script not in read:
+                self._sed_script(script, depth, gnu=False)
+        for path in bsd_files:
+            self._sed_script_file(path, depth, gnu=False)
         if not in_place:
             return
         files = operands if has_script_flag else operands[1:]
@@ -3524,36 +3531,41 @@ class _Judge:
                       and all(a is not None and (a in ("-i", "-E", "-r", "-s", "-u", "-z")
                                                  or not a.startswith("-")) for a in args)
                       and not re.search(r"[wW]", files[0] or "w"))
-        for k, target in enumerate(files):
+        # A file only macOS sed edits (`sed -i -e s/a/b/ -e p f`: `-e` is its suffix, `p` a file) is edited
+        # only when it is there, as the word read apart above.
+        targets = [(target, k == 0 and read_apart) for k, target in enumerate(files)]
+        targets += [(target, True) for target in bsd_operands if bsd_in_place and target not in files]
+        for target, apart in targets:
             if (where := self._where(target)) in ("outside", "unknown"):
-                if k == 0 and read_apart and not self._may_be_on_disk(target):
+                if apart and not self._may_be_on_disk(target):
                     continue
                 said = "a path known only at run time" if target is None else f"`{target}` outside the project"
                 self.flag("ask", "sed.outside", f"`sed -i` edits {said}", where)
 
     def _sed_script(self, script: Value, depth: int, gnu: bool) -> None:
-        """What a sed script does besides the files sed edits: `w`, `W` and the `w` flag of `s` write a
-        file, as `>` does (sed expands no `~`); GNU sed's `e command` runs the command through a shell, and
-        `e` alone or the `e` flag of `s` runs a line of the input (macOS sed has no `e`). A script sed
-        would not take runs none of it; one known only at run time is not read, as before."""
+        """What a sed script does besides the files sed edits (`_sed_script_effects`): a file it writes is
+        judged as one `>` writes (sed expands no `~`), a command GNU sed's `e` runs as shell code, and a
+        line of the input run as a command asks. A script known only at run time is not read, as before;
+        `gnu`: GNU sed may read the script too (not only macOS sed)."""
         if script is None:
             return
-        for kind, arg in _sed_effects(script) or ():
+        for kind, arg in _sed_script_effects(script, gnu):
+            _on_time()
             if kind == "w" and arg:
                 self._output("./" + arg if arg.startswith("~") else arg)
-            elif kind == "e" and gnu:
+            elif kind == "e":
                 if arg:
                     self.run(arg, depth + 1)
                 else:
                     self.flag("ask", "code.runtime", "`sed` runs a line of its input as a command")
 
-    def _sed_script_file(self, path: Value, depth: int) -> None:
+    def _sed_script_file(self, path: Value, depth: int, gnu: bool) -> None:
         """`sed -f x.sed`: the script read from disk, as one typed on the line is. Not read (as a shell
         script is not): stdin (`-f -`), a name known only at run time, not there, too long."""
         if path is None or path == "-" or self.scripts_read >= _SCRIPTS_MOST:
             return
         for _, text in self._script_texts(path, shebang=False):
-            self._sed_script(text.replace("\r\n", "\n"), depth, gnu=True)  # Git Bash's sed may read CRLF lines
+            self._sed_script(text.replace("\r\n", "\n"), depth, gnu)  # Git Bash's sed may read CRLF lines
 
     def _may_be_on_disk(self, target: Value) -> bool:
         """Whether something of that name may be there, from any folder the command may be in: a link counts,
@@ -4904,16 +4916,15 @@ def _operands(args: list[Value], takes_value: frozenset[str] | set[str] = frozen
     return out
 
 
-def _sed_words(args: list[Value]) -> tuple[list[Value], list[Value], list[Value], bool, bool]:
+def _sed_words(args: list[Value]) -> tuple[list[Value], list[Value], list[Value], bool]:
     """GNU sed's reading of its words, options after the operands too: the scripts given with `-e` or
     `--expression` and the script files given with `-f` or `--file` (attached or the next word, a long name
-    cut short), the operands, whether a file is edited in place (`-i`, `-ni`, `-i.bak`, `--in-place`, macOS
-    sed's `-I`), and whether macOS sed may take the next word as an `-i` or `-I` given alone (its backup
-    suffix), so that its script is the word after that."""
+    cut short), the operands, and whether a file is edited in place (`-i`, `-ni`, `-i.bak`, `--in-place`,
+    macOS sed's `-I`)."""
     scripts: list[Value] = []
     files: list[Value] = []
     operands: list[Value] = []
-    in_place = suffix_next = False
+    in_place = False
     i = 0
     while i < len(args):
         a = args[i]
@@ -4948,15 +4959,57 @@ def _sed_words(args: list[Value]) -> tuple[list[Value], list[Value], list[Value]
                     break
                 if c in "iI":  # GNU: the rest of the word is the backup suffix
                     in_place = True
-                    suffix_next = suffix_next or not a[j + 1:]
                     break
-    return scripts, files, operands, in_place, suffix_next
+    return scripts, files, operands, in_place
 
 
-def _sed_effects(script: str) -> Optional[list[tuple[str, str]]]:
+def _bsd_sed_words(args: list[Value]) -> Optional[tuple[list[Value], list[Value], list[Value], bool]]:
+    """macOS sed's reading of its words (getopt `EI:ae:f:i:lnru`, which stops at the first operand): the
+    scripts given with `-e`, the script files given with `-f`, the files, and whether they are edited in place.
+    `-e`, `-f`, `-i` and `-I` take the rest of the word or else the next word (`-i ''`, `-ni .bak`: `-i` alone
+    takes the script as its suffix). The script is the first operand when no `-e` or `-f` came before it.
+    None: a long option, which macOS sed does not take."""
+    scripts: list[Value] = []
+    files: list[Value] = []
+    in_place, i = False, 0
+    while i < len(args):
+        a = args[i]
+        if a is None or a == "-" or not a.startswith("-"):
+            break
+        i += 1
+        if a == "--":
+            break
+        if a.startswith("--"):
+            return None
+        for j, c in enumerate(a[1:], 1):
+            if c in "efiI":
+                value = a[j + 1:]
+                if not value:
+                    value, i = (args[i] if i < len(args) else None), i + 1
+                if c in "ef":
+                    (scripts if c == "e" else files).append(value)
+                in_place = in_place or c in "iI"
+                break
+    operands = list(args[i:])
+    if not (scripts or files):
+        scripts, operands = operands[:1], operands[1:]
+    return scripts, files, operands, in_place
+
+
+def _sed_script_effects(script: str, gnu: bool) -> list[tuple[str, str]]:
+    """What sed may write or run with the script (`_sed_effects`), read both ways a bracket expression in a
+    regex may be taken (`[/]`: one whole in macOS sed and GNU sed 4.9, not in older GNU sed). macOS sed has no
+    `e`; `gnu`: GNU sed may read the script."""
+    effects = (_sed_effects(script, brackets=True) or []) + (_sed_effects(script) or [])
+    return [e for e in dict.fromkeys(effects) if gnu or e[0] != "e"]
+
+
+def _sed_effects(script: str, brackets: bool = False) -> Optional[list[tuple[str, str]]]:
     """What a sed script writes, reads or runs, read GNU sed's way: `("w", file)` for `w`, `W` and the `w`
     flag of `s`, `("r", file)` for `r` and `R`, `("e", command)` for `e` (empty: a line of the input is
-    run), `("e", "")` for the `e` flag of `s`. None: a script sed would not take, so runs none of."""
+    run), `("e", "")` for the `e` flag of `s`. None: a script sed would not take, so runs none of.
+    `brackets`: a bracket expression in a regex (an address, or what `s` looks for) is read whole, the
+    delimiter inside it taken as itself, as macOS sed and GNU sed 4.9 do."""
     out: list[tuple[str, str]] = []
     n, i = len(script), 0
 
@@ -4964,12 +5017,35 @@ def _sed_effects(script: str) -> Optional[list[tuple[str, str]]]:
         e = script.find("\n", k)
         return n if e < 0 else e
 
-    def past(k: int, d: str) -> Optional[int]:
+    def bracket(k: int) -> Optional[int]:
+        """Past the bracket expression begun at k (`[^]a]`, `[[:alpha:]/]`); a backslash in it is itself."""
+        k += 1
+        if k < n and script[k] == "^":
+            k += 1
+        if k < n and script[k] == "]":
+            k += 1
+        while k < n and script[k] != "]":
+            if script[k] == "\n":
+                return None
+            if script[k] == "[" and k + 1 < n and script[k + 1] in ".:=":
+                end = script.find(script[k + 1] + "]", k + 2)
+                if end < 0 or "\n" in script[k:end]:
+                    return None
+                k = end + 2
+            else:
+                k += 1
+        return k + 1 if k < n else None
+
+    def past(k: int, d: str, regex: bool = False) -> Optional[int]:
         """Past the delimiter `d` closing a regex or replacement begun at k (a backslash takes the next
         character with it; a line break before the delimiter is not taken)."""
         while k < n:
             if script[k] == "\\":
                 k += 2
+            elif regex and brackets and script[k] == "[" and d != "[":
+                k = bracket(k)
+                if k is None:
+                    return None
             elif script[k] == d:
                 return k + 1
             elif script[k] == "\n":
@@ -4993,7 +5069,7 @@ def _sed_effects(script: str) -> Optional[list[tuple[str, str]]]:
                 d, k = script[k + 1], k + 2
             else:
                 d, k = "/", k + 1
-            k = past(k, d)
+            k = past(k, d, regex=True)
             while k is not None and k < n and script[k] in "IM":
                 k += 1
             return k
@@ -5034,35 +5110,40 @@ def _sed_effects(script: str) -> Optional[list[tuple[str, str]]]:
         if i >= n:
             return None
         cmd, i = script[i], i + 1
+        if cmd == "#":  # GNU sed takes `!#…` as a comment too
+            i = line_end(i)
+            continue
         if cmd in "lLqQ":
             while i < n and script[i] in " \t":
                 i += 1
             while i < n and script[i].isdigit():
                 i += 1
-        elif cmd in ":btTv":
-            while i < n and script[i] not in ";\n":
+        elif cmd in ":btTv":  # a label ends at a blank or `;` (GNU sed 4.3 on), and a command may follow it
+            while i < n and script[i] in " \t":
                 i += 1
-        elif cmd in "aic":  # its text to the end of the line; a backslash takes a line break with it
+            while i < n and not script[i].isspace() and script[i] != ";":
+                i += 1
+            continue
+        elif cmd in "aice":  # its text to the end of the line; a backslash takes a line break with it
+            start = i
             while i < n and script[i] != "\n":
                 i += 2 if script[i] == "\\" else 1
+            if cmd == "e":  # GNU sed runs the text of `e` as it reads that of `a`
+                out.append(("e", script[start:i].replace("\\\n", "\n").strip()))
         elif cmd in "rRwW":
             e = line_end(i)
             out.append(("w" if cmd in "wW" else "r", script[i:e].lstrip(" \t")))
-            i = e
-        elif cmd == "e":
-            e = line_end(i)
-            out.append(("e", script[i:e].strip()))
             i = e
         elif cmd in "sy":
             if i >= n or script[i] in "\n\\":
                 return None
             d = script[i]
-            i = past(i + 1, d)
+            i = past(i + 1, d, regex=cmd == "s")
             i = None if i is None else past(i, d)
             if i is None:
                 return None
             while cmd == "s" and i < n:
-                if script[i] in "gpiImM0123456789":
+                if script[i] in "gpiImM0123456789 \t":  # GNU sed takes blanks between the flags
                     i += 1
                 elif script[i] == "e":
                     out.append(("e", ""))

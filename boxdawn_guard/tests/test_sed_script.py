@@ -4,10 +4,14 @@ in a group of flags, and macOS sed has `-I`. Read with or without `-i`."""
 from __future__ import annotations
 
 import dataclasses
+import os
+import shlex
+import shutil
+import subprocess
 
 import pytest
 
-from boxdawn_guard.command_guard import _sed_effects, _sed_words, evaluate
+from boxdawn_guard.command_guard import _bsd_sed_words, _sed_effects, _sed_words, evaluate
 from boxdawn_guard.command_rules_source import default_command_rules
 
 CWD = "/work/proj"
@@ -97,6 +101,8 @@ def test_a_script_file_is_read(tmp_path):
 @pytest.mark.parametrize("script, effects", [
     ("s/a/b/w out", [("w", "out")]),
     ("s/a/b/gpw out", [("w", "out")]),
+    ("s/a/b/ w out", [("w", "out")]),                 # GNU sed takes blanks between the flags
+    ("s/a/b/g p w out", [("w", "out")]),
     ("/x/w a;b", [("w", "a;b")]),                     # a file name runs to the end of the line
     ("1r in\n2R in2", [("r", "in"), ("r", "in2")]),
     ("s/a/b/e", [("e", "")]),
@@ -104,6 +110,10 @@ def test_a_script_file_is_read(tmp_path):
     ("\\#x#d;s|a|b|w f", [("w", "f")]),
     ("a\\\nw not a command", []),
     ("s/a/b/;p", []),
+    ("1e echo a\\\nw not a command", [("e", "echo a\nw not a command")]),  # GNU reads `e` as `a`
+    ("b end w out\n:end", [("w", "out")]),             # a label ends at a blank (GNU sed 4.3 on)
+    (":a w out", [("w", "out")]),
+    ("!# w not a command\nw out", [("w", "out")]),
 ])
 def test_what_a_script_does(script, effects):
     assert _sed_effects(script) == effects
@@ -115,7 +125,81 @@ def test_what_sed_would_not_take_runs_nothing(script):
 
 
 def test_the_words_as_gnu_sed_reads_them():
-    assert _sed_words(["-nes/a/b/", "-i", "f"]) == (["s/a/b/"], [], ["f"], True, True)
-    assert _sed_words(["--fi", "x.sed", "--expression=p", "f"]) == (["p"], ["x.sed"], ["f"], False, False)
-    assert _sed_words(["-i.bak", "s/a/b/", "--", "-f"]) == ([], [], ["s/a/b/", "-f"], True, False)
-    assert _sed_words(["-l", "5", "p", "f"]) == ([], [], ["p", "f"], False, False)
+    assert _sed_words(["-nes/a/b/", "-i", "f"]) == (["s/a/b/"], [], ["f"], True)
+    assert _sed_words(["--fi", "x.sed", "--expression=p", "f"]) == (["p"], ["x.sed"], ["f"], False)
+    assert _sed_words(["-i.bak", "s/a/b/", "--", "-f"]) == ([], [], ["s/a/b/", "-f"], True)
+    assert _sed_words(["-l", "5", "p", "f"]) == ([], [], ["p", "f"], False)
+
+
+def test_the_words_as_macos_sed_reads_them():
+    assert _bsd_sed_words(["-i", "", "s/a/b/", "f"]) == (["s/a/b/"], [], ["f"], True)
+    assert _bsd_sed_words(["-ni", ".bak", "p", "f"]) == (["p"], [], ["f"], True)
+    assert _bsd_sed_words(["-i", "s/a/b/", "f"]) == (["f"], [], [], True)      # `s/a/b/` is the suffix
+    assert _bsd_sed_words(["-n", "p", "-e", "q", "f"]) == (["p"], [], ["-e", "q", "f"], False)
+    assert _bsd_sed_words(["-Ef", "x.sed", "f"]) == ([], ["x.sed"], ["f"], False)
+    assert _bsd_sed_words(["--expression=p", "f"]) is None                       # no long options
+
+
+@pytest.mark.parametrize("command", [
+    "sed -n 's/[/]/x/w /home/me/.zshrc' f.txt",       # macOS: `[/]` is one bracket expression
+    "sed -n '/[/]/w /home/me/.zshrc' f.txt",
+    "sed -n '/[[:alpha:]/]/w /home/me/.zshrc' f.txt",
+    "sed -n '1w /home/me/.zshrc' -e p f.txt",         # macOS: options end at the first operand
+])
+def test_what_macos_sed_writes_is_read_too(command):
+    assert judged(command) == ("ask", ["redirect.outside"])
+
+
+def test_git_bash_has_gnu_sed_only():
+    command = "sed -n '1w C:/Users/me/x.txt' -e p f.txt"
+    assert judged(command, cwd="C:/work/proj") == (None, [])
+    assert judged(command.replace("C:/Users/me", "/home/me")) == ("ask", ["redirect.outside"])
+
+
+@pytest.mark.parametrize("script, apart, whole", [
+    ("s/[/]/x/w f", None, [("w", "f")]),
+    ("/[^]/]/w f", None, [("w", "f")]),
+    ("\\%[%]%w f", None, [("w", "f")]),
+    ("s/[[.a.]/]/x/w f", None, [("w", "f")]),
+    ("s/[\\]/]/x/w f", None, None),                   # a backslash in brackets is itself
+    ("s/a/[/w f", [("w", "f")], [("w", "f")]),        # no bracket expression in what `s` puts
+    ("y/[/]/;w f", [("w", "f")], [("w", "f")]),       # nor in `y`
+])
+def test_a_bracket_expression_read_whole_or_not(script, apart, whole):
+    assert _sed_effects(script) == apart
+    assert _sed_effects(script, brackets=True) == whole
+
+
+FORMS = [  # (words, whether every sed writes `../out` with them)
+    (["sed", "-n", "s/a/b/w ../out", "f"], True),
+    (["sed", "-i.bak", "-n", "s/a/b/w ../out", "f"], True),
+    (["sed", "-n", "-e", "/a/{", "-e", "w ../out", "-e", "}", "f"], True),
+    (["sed", "-n", "-f", "s.sed", "f"], True),
+    (["sed", "-n", "s/[/]/x/w ../out", "f"], False),  # macOS sed, GNU sed 4.9
+    (["sed", "-n", "/[/]/w ../out", "f"], False),
+    (["sed", "-E", "-n", "/(a|[/])/w ../out", "f"], False),
+    (["sed", "-n", "s/a/b/ w ../out", "f"], False),
+    (["sed", "-n", "s/a/b/g p w ../out", "f"], False),
+    (["sed", "-n", "1w ../out", "-e", "p", "f"], False),  # macOS sed: the first operand is the script
+    (["sed", "-i", "", "1w ../out", "f"], False),
+    (["sed", "-ni", "", "1w ../out", "f"], False),
+]
+
+
+@pytest.mark.skipif(shutil.which("sed") is None, reason="no sed here")
+@pytest.mark.parametrize("argv, always", FORMS)
+def test_what_the_real_sed_writes_asks(tmp_path, argv, always):
+    """Whatever sed this computer has (GNU, macOS, Git Bash's): a file it writes outside the project asks."""
+    rules = dataclasses.replace(RULES, scratch_dirs=())
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "f").write_text("a\n")
+    (proj / "s.sed").write_text("/a/w ../out\n")
+    # Git Bash's sed called from bash gets the words as they are (not `/a/{` made a Windows path, or its `{` a glob)
+    env = {**os.environ, "MSYS2_ARG_CONV_EXCL": "*", "MSYS": "noglob"}
+    subprocess.run(argv, cwd=proj, capture_output=True, timeout=30, env=env)
+    wrote = (tmp_path / "out").exists()
+    assert wrote or not always
+    if wrote:
+        decision, rules_said = judged(shlex.join(argv), proj.as_posix(), rules)
+        assert decision == "ask" and "redirect.outside" in rules_said
