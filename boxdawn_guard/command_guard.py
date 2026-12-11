@@ -3501,22 +3501,23 @@ class _Judge:
     def _sed(self, name: str, args: list[Value], depth: int) -> None:
         chunks, operands, in_place = _sed_words(args)
         has_script_flag = bool(chunks)
-        # The words read other ways: GNU sed with POSIXLY_CORRECT set (options end at the first operand), and
-        # macOS sed (`_bsd_sed_words`; not under Git Bash, which has GNU sed only). A file only another
-        # reading edits is edited only when it is there (`sed -i -e s/a/b/ -e p f`: on macOS `-e` is the
-        # suffix and `p` a file), as the word read apart below.
-        readings = [(_sed_words(args, posix=True), True)]
+        # The words read other ways: GNU sed with POSIXLY_CORRECT set (options end at the first operand; the
+        # files it edits so only when the line sets it, as the words after are mostly scripts: `sed -i ''
+        # -e 's|../a|../b|' f`), and macOS sed (`_bsd_sed_words`; not under Git Bash, which has GNU sed only).
+        # A file only another reading edits is edited only when it is there (`sed -i -e s/a/b/ -e p f`: on
+        # macOS `-e` is the suffix and `p` a file), as the word read apart below.
+        readings = [(_sed_words(args, posix=True), True, "POSIXLY_CORRECT" in (self.line_text or ""))]
         if not self._windows and (bsd := _bsd_sed_words(args)) is not None:
-            readings.append((bsd, False))
+            readings.append((bsd, False, True))
         program = chunks or [("e", w) for w in operands[:1]]
         texts: dict[Value, list[str]] = {}
         self._sed_program(program, depth, True, texts)
         other_files: list[Value] = []
-        for (other, other_operands, other_in_place), gnu in readings:
+        for (other, other_operands, other_in_place), gnu, edits in readings:
             other_program = other or [("e", w) for w in other_operands[:1]]
             if other_program != program:
                 self._sed_program(other_program, depth, gnu, texts)
-            if other_in_place is not None:
+            if edits and other_in_place is not None:
                 other_files += other_operands if other else other_operands[1:]
         if in_place is None:
             return

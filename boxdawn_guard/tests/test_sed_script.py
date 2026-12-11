@@ -175,6 +175,10 @@ def test_the_words_as_macos_sed_reads_them():
     ("sed -i -e '/^fi$/a\\' -e 'echo done >> ~/setup.log' f.txt", (None, [])),     # text, not a command
     ("sed -n -e '1a hello\\' -e 'w /home/me/out.txt' f", (None, [])),              # Git Bash's sed too, from bash
     ("POSIXLY_CORRECT=1 sed '1e rm -rf ~' -e p f", ("deny", ["rm.outside"])),      # options end early
+    ("sed '1e rm -rf ~' -e p f", ("deny", ["rm.outside"])),                        # ... if set elsewhere
+    ("POSIXLY_CORRECT=1 sed --debug -i s/a/b/ f -e ../x.txt", ("ask", ["sed.outside"])),  # a file then
+    ("sed --debug -i s/a/b/ f -e ../x.txt", (None, [])),                            # its files: set on the line
+    ("sed -i '' -e 's|\"../a\"|\"../../a\"|g' f.txt", (None, [])),
     ("gsed -n 'w /home/me/out.txt' f", ("ask", ["redirect.outside"])),             # GNU sed on macOS
     ("gsed -i 's/a/b/' /etc/hosts", ("ask", ["sed.outside"])),
 ])
