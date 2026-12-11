@@ -75,6 +75,51 @@ def test_reading_make_leaves_the_line_scripts_their_own_looks(project):
     asks(project, calls + " && bash z.sh")
 
 
+@pytest.mark.parametrize("name,command", [("npm", "./npm install"), ("yarn", "./yarn build")])
+def test_a_package_json_too_deep_to_read_leaves_the_script_read(project, name, command):
+    write(project, "package.json", "[" * 30000)
+    write(project, name, "#!/bin/sh\n" + WIPE + "\n")
+    asks(project, command)
+
+
+def test_a_long_line_of_spaces_in_a_makefile_is_read_quickly(project):
+    write(project, "Makefile", "x" + " " * 32000 + "y\ninclude s1.mk\nall:\n\techo hi\n")
+    write(project, "s1.mk", "x" + " " * 32000 + "y\n")
+    assert judge(project, "make").decision is None
+    assert judge(project, "make; " + WIPE).decision == "deny"
+
+
+def test_a_script_pattern_of_many_stars_is_read_quickly(project):
+    write(project, "package.json", pkg(build="run-s 'a*a*a*a*a*a*a*a*a*a*a*a*a*a*c'", **{"a" * 44: "echo hi"}))
+    assert judge(project, "npm run build").decision is None
+    assert judge(project, "npm run build; " + WIPE).decision == "deny"
+
+
+@pytest.mark.parametrize("pattern,name,matches", [
+    ("lint:*", "lint:js", True), ("lint:*", "lint:js:fix", False), ("lint:**", "lint:js:fix", True),
+    ("*:fix", "lint:fix", True), ("wi*", "wipe", True), ("wi*", "swipe", False), ("a*b*c", "aXbYc", True),
+    ("a*b*c", "aXbY", False), ("*", "", True), ("**", "a:b", True),
+])
+def test_script_patterns_match_as_npm_run_all_does(pattern, name, matches):
+    from boxdawn_guard.command_guard import _script_glob
+    assert _script_glob(pattern, name) is matches
+
+
+@pytest.mark.parametrize("makefile", [
+    "DIST_DIR =\nDIST_DIR = dist\nclean:\n\trm -rf $(DIST_DIR)/*\n",
+    "DIST =\nifeq ($(OS),Windows_NT)\nDIST = win\nelse\nDIST = dist\nendif\nclean:\n\trm -rf $(DIST)/*\n",
+    "OUT = /\nOUT = build\nclean:\n\trm -rf $(OUT)\n",
+])
+def test_a_variable_set_again_outside_a_conditional_has_only_its_new_value(project, makefile):
+    write(project, "Makefile", makefile)
+    assert judge(project, "make clean").decision is None
+
+
+def test_a_conditional_without_else_keeps_the_value_before_it_too(project):
+    write(project, "Makefile", "T = ~/\nifeq ($(X),1)\nT = build\nendif\nclean:\n\trm -rf $(T)\n")
+    asks(project, "make clean")
+
+
 # ── calls inside calls ──────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("recipe", ["@sh scripts/step.sh", "bash scripts/step.sh", "./scripts/step.sh",

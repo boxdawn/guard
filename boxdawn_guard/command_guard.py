@@ -3167,7 +3167,10 @@ class _Judge:
         """`bash x.sh`, `./x.sh`: what the script holds is read from disk, as
         typed here. Only what would be refused asks; a delete of a path known
         only at run time (`rm -rf "$TMP"`, how scripts clean up) does not."""
-        self._read_task(name, args)  # and read as a script too, below: `./make` may be the project's own
+        try:
+            self._read_task(name, args)  # and read as a script too, below: `./make` may be the project's own
+        except Exception:  # noqa: BLE001 - reading what it runs only ever adds an ask; the script is read still
+            pass
         path, direct = None, False
         ps1 = None
         if name in ("pwsh", "powershell"):
@@ -3432,11 +3435,11 @@ class _Judge:
             where, native, text = got
             try:
                 scripts = json.loads(text).get("scripts")
-            except (ValueError, AttributeError):
+            except (ValueError, AttributeError, RecursionError):  # `[[[…`: too deep for the reader
                 continue
             if not isinstance(scripts, dict):
                 continue
-            for script in _package_scripts(scripts, wanted):
+            for script in _package_scripts(scripts, wanted, self.script_deadline):
                 key = native + "\0" + script
                 if key in self.scripts_seen:
                     continue
@@ -5185,7 +5188,13 @@ class _MakeBudget:
 
     def spend(self, size: int) -> None:
         self.left -= size + 1
-        if self.left < 0 or (self.deadline and time.monotonic() > self.deadline):
+        if self.left < 0:
+            raise _OutOfTime
+        self.check()
+
+    def check(self) -> None:
+        """`_OutOfTime` past the time for the line's scripts (`_TooLong` past the line's)."""
+        if self.deadline and time.monotonic() > self.deadline:
             raise _OutOfTime
         _on_time()
 
@@ -5255,15 +5264,19 @@ def _make_recipe_lines(text: str, targets: list[str], assigns: dict[str, str], w
                        budget: _MakeBudget, include: Callable[[str], Optional[str]]) -> list[str]:
     """The recipes `make` runs for `targets` (none: `.DEFAULT_GOAL`, or the first target) and
     what they need first, each as the shell gets it: one text for each recipe line (a canned
-    recipe's lines each on their own), or for each recipe under `.ONESHELL`. Both branches of
-    a conditional are read, and a variable set more than once is put in with its first value
-    and with its last, each line judged with each. A value known only as `make` runs (a
-    function) is left for the shell as one it does not know, and a variable not set in the
-    file as the environment's (`$(HOME)` is `${HOME}`) or `make`'s own (`$(RM)`)."""
+    recipe's lines each on their own), or for each recipe under `.ONESHELL`. The rules in both
+    branches of a conditional are read, and the variables are put in twice, each line judged
+    with each: as the first branch of each conditional sets them, and as its other branches do
+    (or none, with no `else`). A value known only as `make` runs (a function) is left for the
+    shell as one it does not know, and a variable not set in the file as the environment's
+    (`$(HOME)` is `${HOME}`) or `make`'s own (`$(RM)`)."""
     rules: dict[str, tuple[list[str], list[str]]] = {}  # target: what it needs, its recipe lines
     patterns: list[str] = []  # targets with a `%`
     target_vars: dict[str, dict[str, str]] = {}  # `x: VAR = value`
-    views: tuple[dict, dict] = ({}, {})  # each variable's first value and its last (None: known as make runs)
+    # each variable's value with each conditional's first branch taken, and with its others (None:
+    # known only as make runs)
+    views: tuple[dict, dict] = ({}, {})
+    branches: list[int] = []  # for each conditional the line is in, which branch (0: the first)
     first = goal = None
     prefix, oneshell, includes = "\t", False, 0
     define: Optional[tuple[str, str, list[str]]] = None
@@ -5271,14 +5284,16 @@ def _make_recipe_lines(text: str, targets: list[str], assigns: dict[str, str], w
     lines = text.replace("\r\n", "\n").split("\n")
     i = 0
     while i < len(lines):
+        budget.check()
         line = lines[i]
         i += 1
+        taken = (True, True) if not branches else (branches[-1] == 0, branches[-1] > 0)
         while line.endswith("\\") and i < len(lines):  # `\` at the end joins the next line
             line += "\n" + (lines[i][len(prefix):] if lines[i].startswith(prefix) else lines[i])
             i += 1
         if define is not None:
             if re.match(r"\s*endef\b", line):
-                _make_set(views, define[0], define[1], "\n".join(define[2]), budget)
+                _make_set(views, define[0], define[1], "\n".join(define[2]), budget, taken)
                 define = None
             else:
                 define[2].append(line)
@@ -5295,7 +5310,14 @@ def _make_recipe_lines(text: str, targets: list[str], assigns: dict[str, str], w
         if named:
             define, current = (named.group(1), named.group(2) or "=", []), None
             continue
-        if re.match(r"(?:ifeq|ifneq|ifdef|ifndef|else|endif)\b", logical):
+        directive = re.match(r"(ifeq|ifneq|ifdef|ifndef|else|endif)\b", logical)
+        if directive:
+            if directive.group(1) == "endif":
+                branches[-1:] = []
+            elif directive.group(1) == "else":  # `else ifeq …` too: the next branch of the same one
+                branches[-1:] = [b + 1 for b in branches[-1:]]
+            else:
+                branches.append(0)
             continue
         current = None
         read = re.match(r"(?:-include|sinclude|include)\s+(.*)", logical)
@@ -5320,13 +5342,13 @@ def _make_recipe_lines(text: str, targets: list[str], assigns: dict[str, str], w
         assign = re.fullmatch(r"(?:export\s+|override\s+)*([A-Za-z_][\w.-]*)\s*(::?=|:::=|\?=|\+=|!=|=)\s*(.*)",
                               logical, re.S)
         if assign:
-            _make_set(views, *assign.groups(), budget)
+            _make_set(views, *assign.groups(), budget, taken)
             continue
-        rule = re.match(r"([^:=]+?)\s*::?(?!=)\s*(.*)", logical)
+        rule = _make_rule(logical)
         if not rule:
             continue  # `vpath`, `export X`: no recipe follows
-        names = _make_expand(rule.group(1), views[1], {}, 0, budget).split()  # made known as it is read
-        rest = rule.group(2)
+        names = _make_expand(rule[0], views[1], {}, 0, budget).split()  # made known as it is read
+        rest = rule[1]
         recipe = None
         if ";" in rest:
             rest, recipe = rest.split(";", 1)
@@ -5413,26 +5435,35 @@ def _make_bare(line: str) -> str:
     return line
 
 
-def _make_set(views: tuple[dict, dict], var: str, op: str, value: str, budget: _MakeBudget) -> None:
-    """`var op value` in both views: the first keeps the variable's first value, the last is replaced."""
-    first, last = views
-    if op == "?=":
-        if var in last:
-            return
-        op = "="
-    if op == "+=":
-        for view in views:
+def _make_set(views: tuple[dict, dict], var: str, op: str, value: str, budget: _MakeBudget,
+              taken: tuple[bool, bool]) -> None:
+    """`var op value` in each view whose branch of the conditional it is in is `taken`."""
+    for view, on in zip(views, taken):
+        if not on or op == "?=" and var in view:
+            continue
+        if op == "+=":
             old = view.get(var, "")
             view[var] = None if old is None else f"{old} {value}".strip()
-        return
-    if op == "!=":  # what a shell command prints
-        values: tuple = (None, None)
-    elif op in (":=", "::=", ":::="):  # worked out once, when set; a `$` in what it came to stays as it is
-        values = tuple(_make_expand(value, view, {}, 0, budget).replace("$", "$$") for view in views)
-    else:
-        values = (value, value)
-    first.setdefault(var, values[0])
-    last[var] = values[1]
+        elif op == "!=":  # what a shell command prints
+            view[var] = None
+        elif op in (":=", "::=", ":::="):  # worked out once, when set; a `$` in what it came to stays as it is
+            view[var] = _make_expand(value, view, {}, 0, budget).replace("$", "$$")
+        else:
+            view[var] = value
+
+
+def _make_rule(logical: str) -> Optional[tuple[str, str]]:
+    """A rule's targets and what follows its `:` (`a b: c`), or None. What `([^:=]+?)\\s*::?(?!=)\\s*(.*)`
+    matches, without the time that pattern takes on a long line of spaces."""
+    colon = re.search(r"[:=]", logical)
+    if colon is None or colon.group() != ":" or not logical[:colon.start()].strip():
+        return None
+    rest = logical[colon.end():]
+    if rest.startswith("="):
+        return None  # `x := y`
+    if rest.startswith(":") and rest[1:2] != "=":
+        rest = rest[1:]  # `x:: y`, a double-colon rule
+    return logical[:colon.start()].rstrip(), rest.lstrip()
 
 
 def _make_expand(text: str, variables: dict[str, Optional[str]], auto: dict[str, str], depth: int,
@@ -5571,8 +5602,8 @@ _RUNS_SCRIPT_GROUPS = re.compile(r"\b(?:npm-run-all2?|run-s|run-p)\b([^&|;\n]*)"
 _RUNS_SCRIPT_PREFIXED = re.compile(r"""(?:^|[\s"'])(?:npm|yarn|pnpm|bun):([\w:.@/*-]+)""")
 
 
-def _scripts_named(text: str, scripts: dict) -> list[str]:
-    """The package's scripts that `text` runs by name."""
+def _scripts_named(text: str, scripts: dict, deadline: float) -> list[str]:
+    """The package's scripts that `text` runs by name. `_OutOfTime` past `deadline`."""
     named = [m for m in _RUNS_PACKAGE_SCRIPT.findall(text) if m in scripts]
     words = [w.strip("'\"") for group in _RUNS_SCRIPT_GROUPS.findall(text) for w in group.split()]
     words += _RUNS_SCRIPT_PREFIXED.findall(text)
@@ -5582,14 +5613,41 @@ def _scripts_named(text: str, scripts: dict) -> list[str]:
         if "*" not in word:
             named += [word] if word in scripts else []
             continue
-        pattern = re.compile(re.escape(word).replace(r"\*\*", ".*").replace(r"\*", "[^:]*"))
-        named += [s for s in scripts if pattern.fullmatch(s)]
+        for script in scripts:
+            if deadline and time.monotonic() > deadline:
+                raise _OutOfTime
+            if _script_glob(word, script):
+                named.append(script)
     return named
 
 
-def _package_scripts(scripts: dict, wanted: list[tuple[str, bool]]) -> list[str]:
+def _script_glob(pattern: str, name: str) -> bool:
+    """Whether `npm-run-all`'s pattern names the script: `*` is any run of characters but `:`,
+    `**` any run. Worked out a character at a time, so a pattern of many `*` takes no longer
+    than its length times the name's (a regular expression's backtracking can take years)."""
+    parts = re.findall(r"\*\*|\*|[^*]", pattern)
+
+    def through_stars(at: set) -> set:  # a `*` may stand for nothing
+        out, todo = set(at), list(at)
+        while todo:
+            i = todo.pop()
+            if i < len(parts) and parts[i] in ("*", "**") and i + 1 not in out:
+                out.add(i + 1)
+                todo.append(i + 1)
+        return out
+
+    at = through_stars({0})
+    for ch in name:
+        at = through_stars({i if parts[i] in ("*", "**") else i + 1 for i in at if i < len(parts)
+                            and (parts[i] == "**" or parts[i] == "*" and ch != ":" or parts[i] == ch)})
+        if not at:
+            return False
+    return len(parts) in at
+
+
+def _package_scripts(scripts: dict, wanted: list[tuple[str, bool]], deadline: float = 0.0) -> list[str]:
     """The scripts that run, in order: each asked-for one with its `pre` and `post` ones, and the
-    scripts those run by name (`"build": "npm run clean && tsc"`)."""
+    scripts those run by name (`"build": "npm run clean && tsc"`). `_OutOfTime` past `deadline`."""
     order: list[str] = []
     queue = [(name, hooks) for name, hooks in wanted]
     while queue and len(order) < _PACKAGE_SCRIPTS_MOST:
@@ -5598,7 +5656,7 @@ def _package_scripts(scripts: dict, wanted: list[tuple[str, bool]]) -> list[str]
             if script in order or not isinstance(scripts.get(script), str):
                 continue
             order.append(script)
-            for named in _scripts_named(scripts[script], scripts):
+            for named in _scripts_named(scripts[script], scripts, deadline):
                 if named not in order:
                     queue.append((named, True))
             if len(order) >= _PACKAGE_SCRIPTS_MOST:
