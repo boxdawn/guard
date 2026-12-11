@@ -89,8 +89,10 @@ def test_only_the_events_droid_runs():
     ((hook,),) = [e["hooks"] for e in hooks["SessionStart"]]
     # Droid runs a hook command with sh on macOS and Linux, and on Windows with cmd (measured) or Git
     # Bash (its docs, when Git for Windows is installed), filling in ${CLAUDE_PLUGIN_ROOT} itself:
-    # Claude Code's one sh-and-PowerShell line breaks in cmd.
-    assert hook["command"] == ('sh "${CLAUDE_PLUGIN_ROOT}/scripts/droid-place" || '
+    # Claude Code's one sh-and-PowerShell line breaks in cmd. sh is named by its full path (/bin/sh):
+    # cmd resolves a bare name from the current folder first, so the full path pins it; /bin/sh is
+    # absent on Windows, so cmd still falls through to the .cmd as meant.
+    assert hook["command"] == ('/bin/sh "${CLAUDE_PLUGIN_ROOT}/scripts/droid-place" || '
                                '"${CLAUDE_PLUGIN_ROOT}/scripts/droid-place.cmd"')
 
 
@@ -101,7 +103,10 @@ def test_the_launchers_hand_over_to_the_place_scripts_the_release_copies_in():
         cmd = f.read().decode("utf-8")
     assert 'exec sh "$d/place.sh" droid' in sh
     assert 'exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$d/place.ps1" droid' in sh
-    assert 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0place.ps1" droid' in cmd
+    # The .cmd (run by cmd, which searches the current folder first) names PowerShell by its full path.
+    assert ('"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile '
+            '-ExecutionPolicy Bypass -File "%~dp0place.ps1" droid') in cmd
+    assert "\npowershell.exe" not in cmd and cmd.count("powershell.exe") == 1  # no bare-name call left
     for name in ("place.sh", "place.ps1"):
         assert os.path.isfile(os.path.join(_PLUGIN, "scripts", name))
         assert not os.path.exists(os.path.join(_DROID, "scripts", name))  # the release copies plugin's
