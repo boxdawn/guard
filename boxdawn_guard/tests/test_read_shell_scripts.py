@@ -159,6 +159,22 @@ def test_a_script_too_slow_to_read_is_left_unread(project):
     assert "script.refused" not in {f.rule for f in v.findings}
 
 
+@pytest.mark.parametrize("unattended", [False, True])
+def test_what_a_script_refused_before_its_time_ran_out_counts(project, monkeypatch, unattended):
+    # The time for scripts runs out right after the refused command: the rest is left unread, not it.
+    record = command_guard._Judge._record
+
+    def then_out_of_time(self, level, *args):
+        record(self, level, *args)
+        if self.deadline and level == "deny":
+            self.deadline = time.monotonic() - 1
+    monkeypatch.setattr(command_guard._Judge, "_record", then_out_of_time)
+    write(project, "x.sh", HOME_WIPE + "echo one\necho two\n")
+    v = judge(project, "bash x.sh", unattended)
+    assert v.decision == ("deny" if unattended else "ask"), v.reasons
+    assert {"script.refused", "rm.outside"} <= {f.rule for f in v.findings}, v.reasons
+
+
 def test_a_script_it_runs_is_not_followed(project):
     write(project, "scripts/x.sh", "#!/bin/bash\nbash scripts/y.sh\n")
     write(project, "scripts/y.sh", HOME_WIPE)

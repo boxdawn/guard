@@ -3198,15 +3198,22 @@ class _Judge:
             inner = _Judge(cwd=self._native(base), home=self.home, rules=self.rules,
                            known_env=self.known_env, deadline=self.script_deadline,
                            line_changed=self._known_changed())
+            ran_out = False
             try:
                 if run is None:
                     inner.run(text, 0)
                 else:
                     run(inner, text)
             except _OutOfTime:
-                break  # too much to read in time: this text is left out, as if unread
+                # Too much to read in time: the rest of this text is left unread, and what its
+                # readings found up to here counts. A second reading that drops what it added when
+                # it runs out (of values set in the background, of values split) leaves the first
+                # reading's.
+                ran_out = True
             refused += [(f, r) for f, r in zip(inner.findings, inner.reasons)
                         if f.level == "deny" and f.rule != "rm.runtime"]
+            if ran_out:
+                break
         if not refused:
             return
         self.flag("ask", "script.refused", f"`{path}` runs a command that would be refused")
@@ -4874,7 +4881,7 @@ _FOLDERS_MOST = 32   # folders a relative name is tried in
 _LOOKS_MOST = 200    # redirects and `tee`s of one line that are looked through for a download
 _SCRIPTS_MOST = 8    # looks on disk for the shell scripts of one line
 _SCRIPT_FOLDERS_MOST = 4  # folders a script's name is looked for in
-_SCRIPT_SECONDS = 1.0  # for reading all the scripts of one line; past it they are left unread
+_SCRIPT_SECONDS = 1.0  # for reading all the scripts of one line; past it the rest is left unread
 def _run_powershell(inner: "_Judge", text: str, parse: Optional[Callable]) -> None:
     """A `.ps1` script's text, judged as a PowerShell line typed in its folder."""
     from boxdawn_guard import powershell_guard  # it imports this module
