@@ -29,7 +29,8 @@ from typing import Callable, Optional
 from boxdawn_guard import secret_files
 from boxdawn_guard.command_guard import (
     CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _REREADS_MOST, _STDIN_FILES, _Judge, _OutOfTime,
-    _cmd_code, _code_or_file, _judged_twice, _powershell_option, _strength, _strength_most, _stronger_of,
+    _TooLong, _cmd_code, _code_or_file, _in_time, _judged_twice, _noted_in_time, _on_time, _powershell_option,
+    _strength, _strength_most, _stronger_of, _time_left,
 )
 
 Parse = Callable[[str], dict]
@@ -52,8 +53,13 @@ def parse(command: str) -> dict:
     exe = _helper()
     if exe is None or not exe.is_file():
         raise HelperMissing(str(exe))
-    p = subprocess.run([str(exe)], input=command.encode("utf-8"), capture_output=True,
-                       timeout=20, check=True)
+    _on_time()
+    try:
+        p = subprocess.run([str(exe)], input=command.encode("utf-8"), capture_output=True,
+                           timeout=_time_left(20), check=True)
+    except subprocess.TimeoutExpired:
+        _on_time()  # past the line's time: that is what it says
+        raise
     return json.loads(p.stdout.decode("utf-8"))
 
 
@@ -175,14 +181,22 @@ _HERE = re.compile(r"(?i)^\$(?:pwd|\(pwd\)|\(get-location\))[\\/]")
 
 def evaluate_powershell(command: str, *, cwd: str, home: str, rules: CommandRules,
                         unattended: bool = False, known_env: dict[str, str] | None = None,
-                        parse: Parse = parse) -> Optional[Verdict]:
+                        parse: Parse = parse, started: Optional[float] = None) -> Optional[Verdict]:
     """None when there is no PowerShell parser on this machine and it is not
     Windows (the PowerShell tool is opt-in elsewhere).
 
     Where the parser reports a value the line spells out from literal text (`('-f')`,
     `('.e'+'nv')`, `(Resolve-Path .env)`: "fv" and "fa" beside "v" and "a"), the line is
     read a second time with those values, and that reading is used only where it decides
-    more than the first (`command_guard._stronger_of`). Each text is parsed once."""
+    more than the first (`command_guard._stronger_of`). Each text is parsed once.
+
+    `started`: as for `command_guard.evaluate`, the line is decided within its time."""
+    return _in_time(lambda: _evaluate_powershell(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                                 known_env=known_env, parse=parse), started, unattended)
+
+
+def _evaluate_powershell(command: str, *, cwd: str, home: str, rules: CommandRules,
+                         unattended: bool, known_env: dict[str, str] | None, parse: Parse) -> Optional[Verdict]:
     readings = _Readings(parse)
     first = _evaluate_powershell_once(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                       known_env=known_env, parse=readings.once)
@@ -365,8 +379,11 @@ def _judged_powershell_once(command: str, *, cwd: str, home: str, rules: Command
     judge = _Judge(cwd=cwd, home=home, rules=rules, known_env=dict(known_env or {}), reads_scripts=True,
                    ps_parse=parse)
     ps = _PowerShell(judge, parse, {k.lower(): v for k, v in (known_env or {}).items()}, home)
+    cut = False
     try:
         ps.run(command, 0)
+    except _TooLong:
+        cut = True
     except HelperMissing:
         if os.name != "nt":
             return None
@@ -378,7 +395,11 @@ def _judged_powershell_once(command: str, *, cwd: str, home: str, rules: Command
     if escalated:
         decision = "deny"
         judge.reasons.append("nobody is present to approve it")
-    return Verdict(decision, tuple(judge.reasons), tuple(judge.findings), escalated)
+    verdict = Verdict(decision, tuple(judge.reasons), tuple(judge.findings), escalated)
+    _noted_in_time(verdict)
+    if cut:
+        raise _TooLong
+    return verdict
 
 
 class _PowerShell:
@@ -442,6 +463,7 @@ class _PowerShell:
             fetcher_at = None  # where the last command that downloads starts
             fed_a_secret = listed_a_secret = False
             for c in commands:
+                _on_time()
                 if j.deadline and time.monotonic() > j.deadline:
                     raise _OutOfTime  # a script's judge: past its time, the line is judged as it was
                 try:

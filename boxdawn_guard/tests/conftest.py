@@ -1,9 +1,11 @@
 """Every test reads the guard's settings from an empty place, not from the machine it runs on."""
 from __future__ import annotations
 
+import sys
+
 import pytest
 
-from boxdawn_guard import command_hook, undo
+from boxdawn_guard import command_guard, command_hook, hook_time, undo
 
 
 def pytest_configure(config):
@@ -33,3 +35,13 @@ def _snapshots_do_not_race_a_slow_machine(request, monkeypatch):
     keeps the shipped one with `shipped_hook_budget`."""
     if request.node.get_closest_marker("shipped_hook_budget") is None:
         monkeypatch.setattr(undo, "HOOK_BUDGET", 30.0)
+
+
+@pytest.fixture(autouse=True)
+def _judging_does_not_race_the_macos_automounter(monkeypatch):
+    """The tests' home is under `/home`. On macOS that is the automounter's, and each path looked
+    up there took about 70 ms on the runners (a home in `/Users` is an ordinary folder): a line
+    with many paths ran out of time. A test about the time sets its own."""
+    if sys.platform == "darwin":
+        monkeypatch.setattr(hook_time, "LINE_SECONDS", 60.0)
+        monkeypatch.setattr(command_guard, "_INLINE_SECONDS", 30.0)

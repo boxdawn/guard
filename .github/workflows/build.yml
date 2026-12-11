@@ -242,9 +242,18 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: boxdawn-guard-plugin
+      # The Windows runner image of 2026-12-07 has no unzip in its bash. Python's
+      # zipfile sets no file modes, which Windows does not need; elsewhere unzip
+      # keeps the binaries executable.
       - name: unpack plugin
         shell: bash
-        run: mkdir assembled && cd assembled && unzip -q ../boxdawn-guard-plugin.zip
+        run: |
+          mkdir assembled && cd assembled
+          if command -v unzip > /dev/null; then
+            unzip -q ../boxdawn-guard-plugin.zip
+          else
+            python -m zipfile -e ../boxdawn-guard-plugin.zip .
+          fi
       - run: npm install -g @anthropic-ai/claude-code
       # A failure to start Claude Code at all shows up here with its own
       # output instead of as 14 empty failures.
@@ -425,8 +434,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           pre=""; case "$GITHUB_REF_NAME" in *-rc.*) pre="--prerelease" ;; esac
+          # Not marked latest here: what installs from the release marked latest gets it when the
+          # release PR is merged (npm-latest.yml marks it), as Claude Code users do.
           gh release create "$GITHUB_REF_NAME" boxdawn-guard-plugin.zip boxdawn-guard-plugin.zip.sha256 \
-            $pre --title "boxdawn-guard $GITHUB_REF_NAME" \
+            $pre --latest=false --title "boxdawn-guard $GITHUB_REF_NAME" \
             --notes "Built from $GITHUB_SHA. sha256: $(cut -d' ' -f1 boxdawn-guard-plugin.zip.sha256)"
       - name: marketplace branch
         env:

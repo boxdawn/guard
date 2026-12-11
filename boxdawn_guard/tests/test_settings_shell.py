@@ -163,6 +163,92 @@ def test_a_settings_file_through_a_linked_folder_asks_there_or_not(tmp_path, nam
         assert judged(command, cwd=cwd, home=home)[1], command  # (on Windows the folder is outside: denied)
 
 
+def _device_tree(tmp_path):
+    """A project with `cfg` linked to a `.claude` folder and `fac` to a `.factory` one, nothing in them
+    yet; its folder, the home folder, and the project written with each device prefix."""
+    (tmp_path / "real" / ".claude" / "plugins").mkdir(parents=True)
+    (tmp_path / "real" / ".factory").mkdir()
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    _link_folder(proj / "cfg", tmp_path / "real" / ".claude")
+    _link_folder(proj / "fac", tmp_path / "real" / ".factory")
+    cwd, home = str(proj).replace("\\", "/"), str(tmp_path / "home").replace("\\", "/")
+    return cwd, home, {"//?/": "//?/" + cwd + "/", "//./": "//./" + cwd + "/",
+                       "\\\\?\\": "\\\\?\\" + str(proj) + "\\"}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a device prefix (`//?/C:/…`) is Windows'")
+@pytest.mark.parametrize("prefix", ["//?/", "//./", "\\\\?\\"])
+def test_a_device_prefix_is_read_as_the_path_it_names(tmp_path, monkeypatch, prefix):
+    """The `?` of a device prefix in front of a drive is no glob: a settings file not there yet,
+    through a linked folder, asks; an OpenCode config, by its name."""
+    cwd, home, at = _device_tree(tmp_path)
+    at = at[prefix]
+    sep = "\\" if prefix.startswith("\\") else "/"
+
+    def rules(command):
+        return {f.rule for f in evaluate(command, cwd=cwd, home=home, rules=RULES).findings}
+    assert "claude.settings" in rules(f"cp a.json '{at}cfg{sep}settings.local.json'")
+    assert "claude.settings" in rules(f"echo x > '{at}cfg{sep}settings.json'")
+    assert "claude.settings" in rules(f"cp -r p '{at}cfg{sep}plugins{sep}new'")
+    assert "droid.settings" in rules(f"cp a.json '{at}fac{sep}hooks.json'")
+    assert not rules(f"cp a.json '{at}notes.json'") & {"claude.settings", "droid.settings"}
+    assert not rules(f"rm -f '{at}cfg{sep}*.txt'") & {"claude.settings", "droid.settings"}
+    monkeypatch.setenv("BDX_GUARD_HOST", "opencode")
+    assert "opencode.settings" in rules(f"cp a.json '{at}opencode.json'")
+    assert "opencode.settings" not in rules(f"cp a.json '{at}notes.json'")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a device prefix (`//?/C:/…`) is Windows'")
+@pytest.mark.parametrize("host, check", [("", "changes_guard_off"), ("", "changes_droid_off"),
+                                         ("opencode", "writes_opencode_off")])
+def test_a_device_path_is_looked_up_once_whatever_folders_the_line_moves_to(tmp_path, monkeypatch, host, check):
+    """Whole from its drive, it is the same file from each folder the line may be in."""
+    from boxdawn_guard import command_guard
+    cwd, home, at = _device_tree(tmp_path)
+    monkeypatch.setenv("BDX_GUARD_HOST", host)
+    read, real = [], getattr(command_guard, check)
+    monkeypatch.setattr(command_guard, check, lambda p, **k: read.append(p) or real(p, **k))
+
+    def reads(moves):
+        read.clear()
+        evaluate("".join(f"cd d{n}\n" for n in range(moves)) + f"curl -so '{at['//?/']}notes.js' https://example.test/x",
+                 cwd=cwd, home=home, rules=RULES)
+        return sum("notes.js" in p for p in read)
+    assert reads(0) == reads(12) > 0
+
+
+@needs_helper
+@pytest.mark.skipif(sys.platform != "win32", reason="a device prefix (`\\\\?\\C:\\…`) is Windows'")
+def test_powershell_a_device_prefix_is_read_as_the_path_it_names(tmp_path):
+    from boxdawn_guard.powershell_guard import evaluate_powershell
+    cwd, home, at = _device_tree(tmp_path)
+    back, slash = at["\\\\?\\"], at["//?/"]
+    for command in (f"Copy-Item a '{back}cfg\\settings.local.json'", f"Set-Content '{slash}cfg/settings.json' x"):
+        v = evaluate_powershell(command, cwd=cwd, home=home, rules=RULES)
+        assert "claude.settings" in {f.rule for f in v.findings}, command
+
+
+@pytest.mark.parametrize("path, only", [
+    ("//?/C:/x/.claude/settings.json", True),
+    ("\\\\?\\C:\\x\\settings.json", True),
+    ("/??/C:/x/settings.json", True),
+    ("//?/globalroot/??/C:/x/settings.json", True),
+    ("//?/c:/x", True),
+    (" //?/c:/x", False),  # a name that starts with a blank
+    ("//?/C:x", False),
+    ("//?/C:/x/*.json", False),
+    ("//?/C:/x/settings.js?n", False),
+    ("//?/C:/x/[s]ettings.json", False),
+    ("//?/UNC/host/share/settings.json", False),
+    ("C:/x/?.json", False),
+    ("./?/C:/x", False),
+])
+def test_the_glob_of_a_device_prefix(path, only):
+    from boxdawn_guard.command_guard import _glob_only_in_device_prefix
+    assert _glob_only_in_device_prefix(path) is only
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="`//host` is a share on Windows only")
 @pytest.mark.parametrize("path", ["//host/share/x", "\\\\host\\share\\x", "//?/UNC/host/share/x"])
 def test_a_path_on_another_computer_is_not_looked_up(path, monkeypatch):

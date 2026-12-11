@@ -19,6 +19,8 @@ _NAMES = frozenset({".netrc", "_netrc", ".pypirc", ".npmrc", ".git-credentials",
 _DIRS = frozenset({".ssh", ".aws"})
 _ENDINGS = (".aws/credentials", ".docker/config.json", ".kube/config", "gh/hosts.yml",
             ".claude/.credentials.json", ".config/containers/auth.json")
+# Where the AWS CLI keeps the tokens of a login (`aws sso login`) and of a role it took on.
+_AWS_CACHES = (".aws/sso/cache", ".aws/cli/cache")
 # Podman, Buildah and Skopeo log in here on Linux (`$XDG_RUNTIME_DIR/containers/auth.json`).
 _RUNTIME_AUTH = re.compile(r"(.*/)?run/user/\d+/containers/auth\.json")
 _ENV_EXAMPLES = (".example", ".sample", ".template", ".dist")
@@ -36,7 +38,7 @@ def _any_case(glob: str) -> str:
 # `is_secret`: ripgrep has no way to take `.env.example` back out of `.env.*`.
 SEARCH_EXCLUDES = tuple("!" + _any_case(g) for g in (
     ".env", ".env.*", *sorted(_NAMES), *(k + e for k in ("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa") for e in ("", ".*")),
-    *("*" + e for e in _KEY_STORES), ".ssh", *(f"**/{e}" for e in _ENDINGS),
+    *("*" + e for e in _KEY_STORES), ".ssh", *(f"**/{e}" for e in _ENDINGS), *(f"**/{c}/*.json" for c in _AWS_CACHES),
 ))
 
 
@@ -50,7 +52,8 @@ _GREP_LONG_VALUES = ("--regexp", "--file", "--max-count", "--context", "--after-
                      "--devices", "--include", "--exclude", "--exclude-dir", "--exclude-from", "--label",
                      "--binary-files", "--group-separator")
 GREP_EXCLUDES = (
-    *(f"--exclude={n}" for n in (".env", *sorted(_NAMES - {".dockercfg"}), "id_rsa",  # the line stays short "id_ed25519", "id_ecdsa", "id_dsa",
+    # Not `.dockercfg`: the line stays short.
+    *(f"--exclude={n}" for n in (".env", *sorted(_NAMES - {".dockercfg"}), "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
                                  ".credentials.json", "hosts.yml")),
     "--exclude='.env.*'", "--exclude='*.[pP]12'", "--exclude='*.[pP][fF][xX]'",
     *(f"--exclude-dir={d}" for d in (".ssh", ".aws", ".docker", ".kube")),
@@ -214,12 +217,20 @@ def is_secret(path: str, *, glob_matches_dots: bool = False) -> bool:
         return True
     if _PRIVATE_KEY.fullmatch(name) and not name.endswith(".pub"):
         return True
+    if name.endswith(".json") and _in_aws_cache(parent):
+        return True
     if posixpath.basename(parent) == ".ssh":
         return not (name.endswith(".pub") or name.startswith("known_hosts") or name in _SSH_NOT_SECRET)
     return any(p == e or p.endswith("/" + e) for e in _ENDINGS) or _RUNTIME_AUTH.fullmatch(p) is not None
 
 
+def _in_aws_cache(folder: str) -> bool:
+    return any(folder == c or folder.endswith("/" + c) for c in _AWS_CACHES)
+
+
 def _glob_is_secret(parent: str, name: str, matches_dots: bool) -> bool:
+    if _in_aws_cache(parent):
+        return True  # the names in it are hashes: nothing to try the pattern against
     if not name.strip("*?"):
         if posixpath.basename(parent) in _DIRS:
             return True

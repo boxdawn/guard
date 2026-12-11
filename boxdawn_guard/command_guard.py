@@ -40,10 +40,10 @@ from typing import Callable, Optional
 import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
 
-from boxdawn_guard import secret_files
+from boxdawn_guard import hook_time, secret_files
 from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apart to load fast
-    _CLAUDE_SETTINGS, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS, _path_text,
-    _posix_text, _text_where, _turns_guard_off, changes_droid_off, changes_guard_off, opencode_dirs,
+    _CLAUDE_SETTINGS, _DEVICE_DRIVE, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS,
+    _path_text, _posix_text, _text_where, _turns_guard_off, changes_droid_off, changes_guard_off, opencode_dirs,
     opencode_host, writes_droid_off, writes_guard_off, writes_opencode_off)
 
 Value = Optional[str]  # None: only known at run time
@@ -155,6 +155,85 @@ class _OutOfTime(Exception):
     """A script read from disk took longer than its share of the hook's time."""
 
 
+class _TooLong(BaseException):
+    """The line's judging went past its time (`hook_time.LINE_SECONDS` from the hook's start).
+    Not an `Exception`: no `except Exception` on the way may take it for a crash, or for a
+    reading to drop. Only the `evaluate` or `evaluate_powershell` that set the time catches it."""
+
+
+@dataclass
+class _LineTime:
+    deadline: float
+    found: list  # the verdicts of the readings judged so far, one cut short included
+
+
+_LINE_TIME: contextvars.ContextVar[Optional[_LineTime]] = contextvars.ContextVar("bdx_line_time", default=None)
+_TOO_LONG = "this line takes too long to read"
+_TOO_MANY_FUNCTIONS = "the functions this line calls are too many or too deep to read"
+
+
+def _on_time() -> None:
+    """`_TooLong` past the line's time. Outside `evaluate` and `evaluate_powershell` there is none."""
+    line = _LINE_TIME.get()
+    if line is not None and time.monotonic() > line.deadline:
+        raise _TooLong
+
+
+def _time_left(most: float) -> float:
+    line = _LINE_TIME.get()
+    return most if line is None else max(0.0, min(most, line.deadline - time.monotonic()))
+
+
+def _in_time(judged: Callable[[], Optional[Verdict]], started: Optional[float],
+             unattended: bool) -> Optional[Verdict]:
+    """`judged()`, within the line's time: `hook_time.LINE_SECONDS` from `started` (now when not
+    given). Past it, what the readings found by then (`_noted_in_time`), and an ask for the rest
+    (a deny with nobody present). Inside another line's judging, that line's time holds."""
+    if _LINE_TIME.get() is not None:
+        return judged()
+    line = _LineTime((time.monotonic() if started is None else started) + hook_time.LINE_SECONDS, [])
+    token = _LINE_TIME.set(line)
+    try:
+        return judged()
+    except _TooLong:
+        hook_time.cuts += 1
+        return _found_and_asked(line.found, _TOO_LONG, unattended)
+    finally:
+        _LINE_TIME.reset(token)
+
+
+def _noted_in_time(verdict: Verdict) -> None:
+    """A reading's verdict, one cut short too: what the line's judging found, should it run out of time."""
+    line = _LINE_TIME.get()
+    if line is not None:
+        line.found.append(verdict)
+
+
+def _asked(reason: str, unattended: bool) -> Verdict:
+    if unattended:
+        return Verdict("deny", (reason, "nobody is present to approve it"), (Finding("parse.too_deep", "ask"),),
+                       True, (), (None, None))
+    return Verdict("ask", (reason,), (Finding("parse.too_deep", "ask"),), places=(None,))
+
+
+def _found_and_asked(found: list, reason: str, unattended: bool) -> Verdict:
+    """What the readings in `found` decide together, as `_stronger_of` puts readings together, and
+    the ask `reason` (a deny with nobody present). What a reading found before it was cut short
+    stays: judging only adds to what it found. In the order they were judged, as each later
+    reading adds to the first: one that crashed adds nothing (`_stronger_of`), and the ask stands for it."""
+    if not found:
+        return _asked(reason, unattended)
+    verdict = found[0]
+    for v in found[1:]:
+        verdict = _stronger_of(verdict, v)
+    return _stronger_of(verdict, _asked(reason, unattended))
+
+
+def _unplaced(verdict: Verdict) -> Verdict:
+    """A reading of other lines than the line typed: a part it points at is named without a line number."""
+    return replace(verdict, places=tuple(None if p is None else (None, p[1]) for p in verdict.places))
+
+
 @dataclass(frozen=True)
 class CustomRule:
     """A rule a paying org added (server 0032), matched on what this guard
@@ -253,7 +332,8 @@ _TARGET_OF_WHERE = {"inside": "project", "cwd": "project_root",
 
 
 def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
-             unattended: bool = False, known_env: dict[str, str] | None = None) -> Verdict:
+             unattended: bool = False, known_env: dict[str, str] | None = None,
+             started: Optional[float] = None) -> Verdict:
     """`known_env`: variables whose value the caller read from the process
     environment (the hook passes TEMP/TMP/TMPDIR/USERPROFILE/APPDATA/LOCALAPPDATA). Used only when the line
     itself never assigns them — the same rules as any other variable.
@@ -261,33 +341,79 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     A line with `$'…'`, `$(…)` or backticks is read twice: as it is, and with `$'…'`
     decoded and `$(echo …)` of known words replaced by what it prints. The second reading
     only ever adds: it is used where it decides more than the first (`cat $'.env'`,
-    `git push $(echo -f)`), never where it decides less."""
+    `git push $(echo -f)`), never where it decides less.
+
+    `started`: when the hook started (`hook_time.started`; now when not given). The line is
+    decided within `hook_time.LINE_SECONDS` of it: past that, it is asked about (`_in_time`)."""
+    return _in_time(lambda: _evaluate(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                      known_env=known_env), started, unattended)
+
+
+def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
+              unattended: bool, known_env: dict[str, str] | None) -> Verdict:
     verdict = _evaluate_folded(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                known_env=known_env)
-    # A line that defines a function and calls it is read once more with each call replaced by
-    # the function's body, the call's words in place of `$1`, `$@` …: that reading only adds too.
-    if _strength(verdict) == _strength_most or not _DEFINES_FUNCTION.search(command):
-        return verdict
+    kw = dict(cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
+    # The line is read once more for each of these, as the shell runs it; each reading only adds.
+    # `time D=x` sets D for the rest of the line, as `D=x` does: read with that `time` taken out.
+    if _strength(verdict) != _strength_most and _TIMED.search(command):
+        verdict = _another_reading(verdict, command, _timed_assignments, _TOO_LONG, **kw)
+    # A line that defines a function and calls it: read with each call replaced by the function's
+    # body, the call's words in place of `$1`, `$@` ….
+    if _strength(verdict) != _strength_most and _DEFINES_FUNCTION.search(command):
+        verdict = _another_reading(verdict, command, _inline_functions, _TOO_MANY_FUNCTIONS, **kw)
+    # An alias it defines: read as a function (`_aliases_as_functions`), in a reading of its own.
+    if _strength(verdict) != _strength_most and _DEFINES_ALIAS.search(command):
+        verdict = _another_reading(verdict, command, _aliases_inlined, _TOO_MANY_FUNCTIONS, **kw)
+    return verdict
+
+
+def _aliases_inlined(command: str) -> Optional[str]:
+    """The line with its aliases read as functions and put in where they are called; the
+    definitions themselves do nothing, as an alias does nothing until it is used. None when it
+    uses none."""
+    got = _aliases_as_functions(command)
+    inlined = None if got is None else _inline_functions(got[0])
+    if inlined is None:
+        return None
+    for d in got[1]:
+        inlined = inlined.replace(d, ":")
+    return inlined
+
+
+def _another_reading(verdict: Verdict, command: str, rewrite, reason: str, *, cwd: str, home: str,
+                     rules: CommandRules, unattended: bool, known_env: dict[str, str] | None) -> Verdict:
+    """`verdict`, with what the line is found to do when read as `rewrite` gives it (None: as
+    it is). The reading gets `_INLINE_SECONDS` of the line's time: past them, the line is asked
+    about (`reason`) without it."""
+    line = _LINE_TIME.get()
+    share = _LineTime(min(line.deadline, time.monotonic() + _INLINE_SECONDS), [])
+    token = _LINE_TIME.set(share)
     try:
-        inlined = _inline_functions(command)
-        if inlined is None:
+        try:
+            text = rewrite(command)
+            if text is None:
+                return verdict
+        except _TooMuchToInline:
+            return _stronger_of(verdict, _asked(reason, unattended))
+        except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
             return verdict
-    except _TooMuchToInline:
-        reason = "the functions this line calls are too many or too deep to read"
-        if unattended:
-            return _stronger_of(verdict, Verdict("deny", (reason, "nobody is present to approve it"),
-                                                 (Finding("parse.too_deep", "ask"),), True, (), (None, None)))
-        return _stronger_of(verdict, Verdict("ask", (reason,), (Finding("parse.too_deep", "ask"),), places=(None,)))
-    except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
-        return verdict
-    try:
-        other = _evaluate_folded(inlined, cwd=cwd, home=home, rules=rules, unattended=unattended,
-                                 known_env=known_env)
-    except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
-        return verdict
-    # Its lines are not the line typed: a part it points at is named without a line number.
-    other = replace(other, places=tuple(None if p is None else (None, p[1]) for p in other.places))
-    return _stronger_of(verdict, other)
+        try:
+            other = _evaluate_folded(text, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                     known_env=known_env)
+        except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
+            return verdict
+    except _TooLong:
+        found = [verdict, *map(_unplaced, share.found)]
+        if time.monotonic() > line.deadline:
+            line.found += found  # `verdict` too: it may hold what an earlier such reading found
+            raise
+        hook_time.cuts += 1
+        return _found_and_asked(found, reason, unattended)
+    finally:
+        _LINE_TIME.reset(token)
+    # Its lines may not be the line typed: a part it points at is named without a line number.
+    return _stronger_of(verdict, _unplaced(other))
 
 
 def _evaluate_folded(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -361,10 +487,17 @@ _strength_most = (_LEVEL["deny"], True)
 
 # A function defined on the line (`f() { cp "$@"; }`, `function f { … }`) and called there.
 _DEFINES_FUNCTION = re.compile(r"\(\s*\)|\bfunction\s")
+# An alias defined on the line (`alias q='rm -rf'`): read as a function (`_aliases_as_functions`).
+_DEFINES_ALIAS = re.compile(r"\balias\b")
+_ALIAS_NAME = re.compile(rb"[A-Za-z_][\w.+@:-]*")  # a name that also reads as a function's
+_TIMED = re.compile(r"\btime\b")
+_BOTH_TEXTS_MOST = 64000  # here-document text read both as written and as given (`_with_unescaped`)
+_ASSIGNMENT_WORD = re.compile(rb"[A-Za-z_]\w*(\[[^\]]*\])?\+?=")
 _INLINE_DEPTH = 16           # a call in a body, in a body …: deeper, the line is asked about
 _INLINED_BYTES_MOST = 32000  # what the bodies put in add, a call at least `_INLINE_CALL_BYTES`: more, the same
 _INLINE_CALL_BYTES = 16
 _INLINE_RETRIES_MOST = 64    # calls tried one by one when together they make the line unreadable
+_INLINE_SECONDS = 2.0        # of the line's time, for its reading with the bodies put in: past it, the same
 _SPLIT_PLAIN = re.compile(rb"[\w./:@%+,=*?\[\]-]+")  # a piece of a value put in unquoted, as it is
 _QUOTED_PLAIN = re.compile(rb'[^"\\$`]*')            # a value put in a double-quoted string as it is
 _SCOPES = frozenset({"subshell", "command_substitution", "process_substitution"})
@@ -520,8 +653,96 @@ def _inline_functions(command: str) -> Optional[str]:
     return data.decode("utf-8", "replace")
 
 
+def _timed_assignments(command: str) -> Optional[str]:
+    """The line with each `time` that times nothing but assignments (`time D=x`, `time -p D=x`)
+    blanked out, so that they read as the assignments bash keeps; None when there is none. Blanked
+    with spaces: every other offset stays where it was. After an assignment (`X=1 time D=x`) `time`
+    is no keyword but the program, and D is that program's alone."""
+    if not _TIMED.search(command):
+        return None
+    root = _parse(command).root_node
+    data = bytearray(root.text)
+    for n in _walk(root):
+        head = n.child_by_field_name("name") if n.type == "command" else None
+        if head is None or head.text != b"time" or n.children[0].start_byte != head.start_byte:
+            continue
+        args = _arguments(n)
+        while args and args[0].text in (b"-p", b"--"):
+            args = args[1:]
+        if args and all(_ASSIGNMENT_WORD.match(a.text) for a in args):
+            data[head.start_byte:args[0].start_byte] = b" " * (args[0].start_byte - head.start_byte)
+    return None if data == root.text else data.decode("utf-8", "replace")
+
+
+def _aliases_as_functions(command: str) -> Optional[tuple[str, list[str]]]:
+    """The line with each `alias NAME=VALUE` on it read as the function `NAME() { VALUE "$@" }`:
+    a later `NAME words` runs `VALUE words`, as the shell puts an alias's
+    text in place of its name. With it, those definitions as written: an alias does nothing until
+    it is used, so they are not judged as a function's body is (`_aliases_inlined`). None when it
+    defines none. Read whether the shell expands aliases or not (bash only with `shopt -s
+    expand_aliases`, zsh always), and on the line that defines them too (bash expands them from the
+    next line on): this reading only adds. A value that starts with the alias's own name runs that
+    command (`alias rm='rm -i'`): the shell does not expand an alias in its own text, so it is
+    called with `command`, which no function stands for. Other values are left as they were."""
+    if not _DEFINES_ALIAS.search(command):
+        return None
+    root = _parse(command).root_node
+    edits = []
+    for n in _walk(root):
+        head = n.child_by_field_name("name") if n.type == "command" else None
+        if head is None or not head.named_children:
+            continue
+        words = [head.named_children[0], *_arguments(n)]
+        while words and _value(words[0]) in ("command", "builtin"):  # `builtin alias …`
+            words = words[1:]
+        if not words or _value(words[0]) != "alias":  # `\alias`, `'alias'` too
+            continue
+        defined = []
+        for word in words[1:]:
+            text = _written_out(word)
+            if text is None or b"=" not in text:
+                continue
+            name, value = text.split(b"=", 1)
+            if not _ALIAS_NAME.fullmatch(name):
+                continue
+            if re.match(rb"\s*" + re.escape(name) + rb"(?![^\s;&|()<>])", value):
+                value = b"command " + value.lstrip()
+            function = name + b"() { " + value + b' "$@"\n}'
+            if _one_function(function):
+                defined.append(function)
+        if defined:
+            edits.append((n.start_byte, n.end_byte, b"\n".join(defined)))
+    if not edits:
+        return None
+
+    def put(chosen: list) -> bytes:
+        out, at = [], 0
+        for start, end, new in chosen:
+            out += [root.text[at:start], new]
+            at = end
+        return b"".join(out + [root.text[at:]])
+    data = put(edits)
+    if not root.has_error and not _readable(data):  # leave out the ones that make it unreadable
+        if len(edits) > _INLINE_RETRIES_MOST:
+            raise _TooMuchToInline
+        edits = [e for e in edits if _readable(put([e]))]
+        data = put(edits)
+        if data == root.text:
+            return None
+    return data.decode("utf-8", "replace"), [new.decode("utf-8", "replace") for _, _, new in edits]
+
+
+def _one_function(data: bytes) -> bool:
+    """`data` reads as one function's definition and nothing more: an alias's value put in it
+    opens no quote or group that the rest of the line would close."""
+    _on_time()
+    root = _parse(data.decode("utf-8", "replace")).root_node
+    return not root.has_error and [c.type for c in root.named_children] == ["function_definition"]
+
+
 def _readable(data: bytes) -> bool:
     """Read as `_Judge._read` reads a line: no error, no line break read as a blank."""
+    _on_time()
     root = _parse(data.decode("utf-8", "replace")).root_node
     return not (root.has_error or _folds(root))
 
@@ -603,6 +824,7 @@ def _replacement(call: Node, name: bytes, words: list[Node], seen, depth: int, s
     """What a call runs, written out: its function's body, or the one command that body is,
     with the call's words put in, its redirects, and the calls in it replaced too. None when it
     is not put in."""
+    _on_time()
     if name in stack:
         return None
     if depth >= _INLINE_DEPTH:
@@ -698,6 +920,32 @@ def _written_out(word: Node) -> Optional[bytes]:
             return None
     value = _value(word)
     return None if value is None else value.encode("utf-8", "replace")
+
+
+def _unescaped(redirect: Node, text: Value) -> Value:
+    """A here-document's text as the shell gives it, when its mark is not quoted (`<<EOF`) and
+    that differs from the text as written: a backslash before `$`, `` ` `` or `\\` is taken away,
+    and a backslash before a line break takes the break with it (`\\$T` is given as `$T`). None
+    otherwise."""
+    if text is None or redirect.type != "heredoc_redirect":
+        return None
+    start = next((c for c in redirect.children if c.type == "heredoc_start"), None)
+    if start is None or re.search(rb"['\"\\]", start.text):
+        return None
+    given = re.sub(r"\\([$`\\])|\\\n", lambda m: m.group(1) or "", text)
+    return None if given == text else given
+
+
+def _with_unescaped(texts: list[Value], redirects: list, *, both: bool) -> list[Value]:
+    """Here-document texts, each as the shell gives it where that differs from the text as written
+    (`_unescaped`). With `both`, the texts as written are kept first and those given added, both to
+    be judged, so the line is judged on no less than before; done for the line's own commands only,
+    and texts not long (`_BOTH_TEXTS_MOST`): each here-document in a shell fed by one would be
+    judged twice more, and a long text read twice could leave the line's time short."""
+    given = [u if (u := _unescaped(r, t)) is not None else t for t, r in zip(texts, redirects)]
+    if not both:
+        return given
+    return texts + [u for u in given if u not in texts]
 
 
 def _single_quoted(value: bytes) -> bytes:
@@ -884,8 +1132,11 @@ def _evaluate_once(command: str, *, cwd: str, home: str, rules: CommandRules,
 def _judged_once(command: str, *, cwd: str, home: str, rules: CommandRules,
                  unattended: bool = False, known_env: dict[str, str] | None = None) -> Verdict:
     judge = _Judge(cwd=cwd, home=home, rules=rules, known_env=dict(known_env or {}), reads_scripts=True)
+    cut = False
     try:
         judge.run(command, depth=0)
+    except _TooLong:
+        cut = True
     except Exception as exc:  # noqa: BLE001 - a guard that crashes must not pass
         judge.flag("ask", "guard.crashed", f"the guard could not read this command ({type(exc).__name__})")
     decision = judge.decision
@@ -894,8 +1145,12 @@ def _judged_once(command: str, *, cwd: str, home: str, rules: CommandRules,
         decision = "deny"
         judge.reasons.append("nobody is present to approve it")
     places = (judge.places + [None] * len(judge.reasons))[:len(judge.reasons)]
-    return Verdict(decision, tuple(judge.reasons), tuple(judge.findings), escalated, tuple(sorted(set(judge.grep_ends))),
-                   tuple(places))
+    verdict = Verdict(decision, tuple(judge.reasons), tuple(judge.findings), escalated,
+                      tuple(sorted(set(judge.grep_ends))), tuple(places))
+    _noted_in_time(verdict)
+    if cut:
+        raise _TooLong
+    return verdict
 
 
 
@@ -1400,6 +1655,7 @@ class _Judge:
         stack = [start]
         while stack:
             node = stack.pop()
+            _on_time()
             if self.deadline and time.monotonic() > self.deadline:
                 raise _OutOfTime
             loop = _literal_loop(node) if self.loops_ok else None
@@ -1592,7 +1848,8 @@ class _Judge:
         the statement it is (`_stdin_first`), which versions up to 0.4.26 read, so that nothing
         they judged goes unjudged. Empty when there is neither."""
         picks = [r for r in (self._stdin_redirect(node), _stdin_first(_statement_redirects(node))) if r is not None]
-        return [self._redirect_text(r) for r in {r.id: r for r in picks}.values()]
+        picks = list({r.id: r for r in picks}.values())
+        return _with_unescaped([self._redirect_text(r) for r in picks], picks, both=False)
 
     def _redirect_text(self, r: Node) -> Value:
         """What a here-string or here-document gives, None when known only at run time."""
@@ -2040,6 +2297,7 @@ class _Judge:
         while "/../" in path:  # realpath on Windows drops `x/..` before it looks at x; a shell goes through x
             head, _, tail = path.partition("/../")
             path = posixpath.join(posixpath.dirname(self._real(head)), tail)
+        _on_time()
         return _posix(os.path.realpath(self._native(path)).replace(os.sep, "/"))
 
     def _native(self, path: str) -> str:
@@ -2085,6 +2343,7 @@ class _Judge:
         worst = "inside"
         order = {"inside": 0, "cwd": 1, "outside": 2, "unknown": 3}
         for base in self.workdirs:
+            _on_time()
             if self.deadline and time.monotonic() > self.deadline:
                 raise _OutOfTime  # a script with many `cd`s: each one is a folder tried here
             if base is None and not (target.startswith("/") or target.startswith("~")
@@ -2100,7 +2359,7 @@ class _Judge:
                 if where != "outside" and through_glob:
                     pattern = self._native(self._joined(through_glob, glob_escape(base or self.cwd)))
                     if any(self._lands(m, base or self.cwd, False) == "outside"
-                           for m in islice(iglob(pattern), 1000)):
+                           for m in _timed(islice(iglob(pattern), 1000))):
                         where = "outside"
                 folded = self._fold(path)
                 if any(folded == self._fold(m) and not keep_last or folded.startswith(self._fold(m) + "/")
@@ -2116,21 +2375,36 @@ class _Judge:
         a Claude Code, Factory Droid or OpenCode settings or plugin file asks."""
         # Paths read and where they lead, folders looked up, globs listed: once for both checks.
         looked: tuple = ({}, {}, {})
+        # The `?` of a Windows device prefix (`//?/C:/…`, `\\?\C:\…`) is no glob: such a path with no
+        # other `*?[` is read as written too.
+        written = glob and self._windows and _glob_only_in_device_prefix(named)
         if not any(f.rule == "claude.settings" for f in self.findings) \
-                and (_claude_settings(named) or self._claude_change(named, glob, looked)):
+                and (_claude_settings(named) or self._claude_change(named, glob, looked)
+                     or written and self._from_one_folder(self._claude_change, named, False, looked)):
             self.flag("ask", "claude.settings",
                       f"`{named}` is a Claude Code settings file: a change there can turn hooks, plugins and this guard off",
                       where)
         if not any(f.rule == "droid.settings" for f in self.findings) \
-                and (_droid_settings(named) or self._droid_change(named, glob, looked)):
+                and (_droid_settings(named) or self._droid_change(named, glob, looked)
+                     or written and self._from_one_folder(self._droid_change, named, False, looked)):
             self.flag("ask", "droid.settings",
                       f"`{named}` is a Factory Droid settings or plugin file: a change there can turn hooks, plugins "
                       "and this guard off", where)
         if opencode_host() and not any(f.rule == "opencode.settings" for f in self.findings) \
-                and self._opencode_change(named, glob):
+                and (self._opencode_change(named, glob)
+                     or written and self._from_one_folder(self._opencode_change, named, False)):
             self.flag("ask", "opencode.settings",
                       f"`{named}` is an OpenCode config or plugin file: a change there can turn plugins and this "
                       "guard off", where)
+
+    def _from_one_folder(self, change: Callable[..., bool], *args) -> bool:
+        """`change(*args)` for a path whole from its drive: the same file from every folder the command
+        may be in, so looked up from one and not once more for each `cd` on the line."""
+        folders, self.workdirs = self.workdirs, self.workdirs[:1]
+        try:
+            return change(*args)
+        finally:
+            self.workdirs = folders
 
     def _opencode_change(self, named: str, glob: bool) -> bool:
         """Whether writing, moving or removing `named` changes an OpenCode config or code it loads
@@ -2183,6 +2457,7 @@ class _Judge:
         globbed = {} if globbed is None else globbed
         relative = not (named.startswith(("/", "~")) or _posix(named) != named)
         for base in self.workdirs:
+            _on_time()
             if base is None and relative:
                 if by_name(named, glob):
                     return True
@@ -2193,7 +2468,7 @@ class _Judge:
                 try:
                     pattern = self._native(self._joined(named, glob_escape(base or self.cwd)))
                     if pattern not in globbed:
-                        matches = list(islice(iglob(pattern), 1000))
+                        matches = list(_timed(islice(iglob(pattern), 1000)))
                         globbed[pattern] = (matches, len(matches) < 1000)
                     matches, whole = globbed[pattern]
                 except (OSError, ValueError):  # a path Windows does not take (too long)
@@ -2228,6 +2503,7 @@ class _Judge:
         # a long line asks this of the same word in the same folders many times
         key = (target, glob_matches_dots, self.cwd, self.home, tuple(self.workdirs))
         if key not in self.secret_answers:
+            _on_time()
             self.secret_answers[key] = any(
                 secret_files.is_secret(target if base is None else self._absolute(target, base),
                                        glob_matches_dots=glob_matches_dots)
@@ -2348,7 +2624,10 @@ class _Judge:
         # never judged on less than before. `fed_now` is the first reading's, `fed_before` the other's.
         redirects, before = _redirects_of(node), _statement_redirects(node)  # once: `.parent` is slow
         now_r, first_r = self._stdin_redirect(node, redirects), _stdin_first(before)
-        texts = [self._redirect_text(r) for r in {r.id: r for r in (now_r, first_r) if r is not None}.values()]
+        picked = list({r.id: r for r in (now_r, first_r) if r is not None}.values())
+        texts = [self._redirect_text(r) for r in picked]
+        both = depth == 0 and sum(len(t or "") for t in texts) <= _BOTH_TEXTS_MOST
+        texts = _with_unescaped(texts, picked, both=both)
         fed, text = bool(texts), texts[0] if texts else None
         fed_now, fed_before = now_r is not None, first_r is not None
         either = not (fed_now and fed_before)  # one of the two readings has no here-document
@@ -2439,6 +2718,7 @@ class _Judge:
     def _judge(self, name: Value, args: list[Value], depth: int, *,
                stdin_fed: bool = False, stdin_text: Value = None) -> None:
         r = self.rules
+        _on_time()
         if self.deadline and time.monotonic() > self.deadline:
             raise _OutOfTime
         if name is None:
@@ -2540,6 +2820,15 @@ class _Judge:
             return
 
         self._secret_args(name, args)
+
+        if name == "trap":
+            # `trap 'TEXT' EXIT`: the shell runs TEXT later, when the signal comes or it ends. Judged
+            # here, with the values known here. Text known only at run time is asked about, as `eval`'s is.
+            given = args[1:] if args[:1] == ["--"] else args
+            if len(given) >= 2 and given[0] is None:
+                self.flag("ask", "eval.runtime", "`trap` runs text known only at run time")
+            elif len(given) >= 2 and given[0] != "-" and not given[0].startswith("-"):
+                self.run(given[0], depth + 1)
 
         if name in _DB_RESET_NAMES:
             line = " ".join([name] + ["?" if a is None else a for a in args])
@@ -2934,6 +3223,7 @@ class _Judge:
             native = self._native(self._absolute(path, base))
             if native.replace("\\", "/").startswith("//") or native in self.scripts_seen:
                 continue
+            _on_time()
             self.scripts_read += 1
             try:
                 if not os.path.isfile(native) or os.path.getsize(native) > _SCRIPT_BYTES_MOST:
@@ -4016,6 +4306,14 @@ _HANDLERS = {
 
 
 
+def _glob_only_in_device_prefix(path: str) -> bool:
+    """Whether `path` is whole from its drive after a Windows device prefix (`//?/C:/…`, `\\\\?\\C:\\…`,
+    `/??/C:/…`) and its only `*?[` are those of the prefix: Windows reads it as written, not as a glob."""
+    text = path.replace("\\", "/")
+    rest = _DEVICE_DRIVE.sub("", text, count=1)
+    return rest != text and rest[1:3] == ":/" and not re.search(r"[*?\[]", rest)
+
+
 def _claude_settings(path: str) -> bool:
     """A Claude Code settings file (`.claude/settings.json`, `settings.local.json`), a glob
     that may name one, or the `.claude` folder itself: what turns hooks and plugins, this
@@ -4215,8 +4513,16 @@ def _walk(node: Node):
     stack = [node]
     while stack:
         n = stack.pop()
+        _on_time()
         yield n
         stack.extend(reversed(n.children))
+
+
+def _timed(items):
+    """`items`, with the line's time looked at before each (a look at the disk each, say)."""
+    for item in items:
+        _on_time()
+        yield item
 
 
 _LOOP_VALUES_MOST = 16  # a longer list is judged as before: its variable unknown

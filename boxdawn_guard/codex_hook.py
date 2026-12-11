@@ -20,8 +20,9 @@ With nobody there to approve (`permission_mode` `bypassPermissions`, Codex's app
 `never`) an ask, or a line the rules cannot read, is a deny, as in Claude Code. With someone
 there it is no decision, and Codex's own sandbox and approvals apply, but for a secret file read
 or sent: that is a deny, as in Grok Build desktop, where a file read cannot ask either. What a
-command shows the model cannot be taken back. A line the rules let through rewritten (secret
-files kept out of a `grep`) goes on rewritten.
+command shows the model cannot be taken back. A line not read in its time (`hook_time`) is a
+deny too, as for a hook that fails: Codex refuses a hook that runs past its limit. A line the
+rules let through rewritten (secret files kept out of a `grep`) goes on rewritten.
 
 Codex runs the hook itself in the session's shell (PowerShell on Windows), hence the `&` in
 `commandWindows`.
@@ -42,6 +43,8 @@ import json
 import os
 import re
 import sys
+
+from boxdawn_guard import hook_time
 
 _SHELLS = ("PowerShell", "Bash") if os.name == "nt" else ("Bash",)
 # Asks that are a deny here even with someone there: a secret file's contents read or sent.
@@ -632,11 +635,12 @@ def counted_asks(by_shell: list[tuple[str, dict, frozenset]], text: str = "") ->
     other shell's syntax is left out: on this PC's commands that was most lone asks (12-06), while
     the asks kept here added 4 on 1818 PowerShell lines and 29 and 43 on two samples of 800 Bash
     lines (mostly `> /dev/null`, a file outside the project when PowerShell runs it), and 4 about
-    secret files; the Bash part added none."""
+    secret files; the Bash part added none. An ask from a judging that ran out of time counts too
+    (`hook_time.CUT_SHORT`): the rest of the line was not read in that shell."""
     asks = [(text, shell, said, rules) for shell, said, rules in by_shell if said.get("permissionDecision") == "ask"]
     if asks and len(asks) == len(by_shell):
         return asks
-    return [a for a in asks if a[3] & _SECRET_RULES
+    return [a for a in asks if a[3] & _SECRET_RULES or hook_time.CUT_SHORT in a[3]
             or (a[1] == "PowerShell" and not a[3] & _PARSE_RULES)
             or (a[1] == "Bash" and not a[3] & _PARSE_RULES and a[3] - _SYNTAX_RULES)]
 
@@ -690,7 +694,7 @@ def decide(payload: dict) -> dict | None:
             return _deny(said.get("permissionDecisionReason"))
     asked = [row for text in texts for row in counted_asks([r[1:] for r in found if r[0] == text], text)]
     for _, _, said, rules in asked:
-        if rules & _SECRET_RULES:
+        if rules & _SECRET_RULES or hook_time.CUT_SHORT in rules:
             return _deny(said.get("permissionDecisionReason"))
     if unattended:
         opened = next(filter(None, (_opens_session(text) for text in texts)), None)  # `c^md`, `%COMSPEC%`
@@ -718,6 +722,8 @@ def decide(payload: dict) -> dict | None:
 
 
 def main() -> int:
+    # Not done in time (`hook_time.Answer`): a deny, as for a guard that fails. Codex takes no ask.
+    answer = hook_time.Answer(lambda: _deny("Boxdawn guard: the check took too long; refusing"))
     try:
         # Bytes: see `command_hook.main`. `-sig`: a shell that pipes the input on may put a BOM first.
         stdin = sys.stdin
@@ -727,7 +733,5 @@ def main() -> int:
             "Boxdawn guard: Codex sent an input the guard cannot read; refusing")
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a command through
         out = _deny(f"Boxdawn guard: failed ({type(exc).__name__}); refusing")
-    if out:
-        sys.stdout.write(json.dumps(out))
-        sys.stdout.flush()
+    answer.say(out or None)
     return 0
