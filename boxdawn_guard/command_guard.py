@@ -3507,11 +3507,17 @@ class _Judge:
         files = operands if has_script_flag else operands[1:]
         # `sed -i '' 's/a/b/' f`: macOS sed takes the empty word as `-i`'s (no backup copy), then the script
         # and the file; GNU sed takes it as the script, then two files. The one word the two read apart edits
-        # nothing when no file of that name is there: GNU sed edits no file it cannot read (and an empty
-        # script changes none it can), macOS sed takes it as the script. Every other file is read as before.
+        # nothing when no file of that name is there and, as a script, holds no `w`: GNU sed edits no file it
+        # cannot read (and an empty script changes none it can), macOS sed takes it as the script, which
+        # writes a file only with `w` (a command, or a flag of `s`). Only plain flags around it, none of
+        # them unknown: a script given any other way (`-es/a/b/`, `--expr=…`, `-f x` after the files)
+        # makes the empty word a file for both. Every other file is read as before.
         first = next((i for i, a in enumerate(args) if a is None or not a.startswith("-") or a == "-"), None)
         read_apart = (not has_script_flag and bool(files) and first is not None and first > 0
-                      and args[first] == "" and args[first - 1] == "-i")
+                      and args[first] == "" and args[first - 1] == "-i"
+                      and all(a is not None and (a in ("-i", "-E", "-r", "-n", "-s", "-u", "-z")
+                                                 or not a.startswith("-")) for a in args)
+                      and not re.search(r"[wW]", files[0] or "w"))
         for k, target in enumerate(files):
             if (where := self._where(target)) in ("outside", "unknown"):
                 if k == 0 and read_apart and not self._may_be_on_disk(target):
@@ -3521,20 +3527,24 @@ class _Judge:
 
     def _may_be_on_disk(self, target: Value) -> bool:
         """Whether something of that name may be there, from any folder the command may be in: a link counts,
-        a glob counts when it matches, a name known only at run time, `~user` or a folder known only at run
-        time counts, and so does a look at the disk that fails."""
+        and so do a glob (shell options such as globstar or dotglob match what a look here would not), a
+        `..` (after a link it goes where the link leads), `//host/…`, on Windows a Git Bash path that is no
+        drive (`/etc`, `/proc/cygdrive/…`), a name known only at run time, `~user`, a folder known only at
+        run time and a look at the disk that fails."""
         if target is None or (target.startswith("~") and not (target == "~" or target.startswith("~/"))):
             return True
         if self._windows:
             target = target.replace("\\", "/")
+        if re.search(r"[*?\[]", target) or ".." in target.split("/") or target.startswith("//") or (
+                self._windows and target.startswith("/") and not re.match(r"/[a-zA-Z](/|$)", target)):
+            return True
         for base in self.workdirs:
             if base is None and not (target.startswith(("/", "~")) or _posix(target) != target):
                 return True
             path = self._native(self._absolute(target, base or self.cwd))
             _on_time()
             try:
-                if os.path.lexists(path) or (re.search(r"[*?\[]", target)
-                                             and any(True for _ in _timed(islice(iglob(path), 1)))):
+                if os.path.lexists(path):
                     return True
             except (OSError, ValueError):
                 return True
