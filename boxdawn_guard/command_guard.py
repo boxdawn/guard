@@ -25,6 +25,7 @@ import base64
 import bisect
 import contextvars
 import fnmatch
+import json
 import os
 import posixpath
 import re
@@ -1434,6 +1435,10 @@ class _Judge:
     # A shell script the line runs is read from disk: set for the line typed here only, not for
     # a script's own text, a remote line or an alias (they name files elsewhere, or loop).
     reads_scripts: bool = False
+    # In the judge of a make recipe or a package script: the `make` and package-runner calls in
+    # it, with the folders they may run in, for the line's judge to read in turn (`_read_task`).
+    tasks_seen: Optional[list] = None
+    task_depth: int = 0  # how deep in such calls the line's judge is reading now
     scripts_read: int = 0
     scripts_seen: set = field(default_factory=set)  # files this line's scripts were read from, once each
     script_deadline: float = 0.0
@@ -3121,6 +3126,8 @@ class _Judge:
                 self._read_script(word, name, args)
             except Exception:  # noqa: BLE001 - reading a script only ever adds an ask
                 pass
+        elif self.tasks_seen is not None and _task_name(name) and len(self.tasks_seen) < _TASKS_SEEN_MOST:
+            self.tasks_seen.append((name, list(args), list(dict.fromkeys(self.workdirs or [self.cwd]))))
         if self.fetched:
             if (re.search(r"[/\\]", word) or word.startswith("~")) and not _DOCUMENT.search(word):
                 self._runs_fetched(word)  # `./x.sh`; a bare name is looked up on PATH, not here
@@ -3154,6 +3161,7 @@ class _Judge:
         """`bash x.sh`, `./x.sh`: what the script holds is read from disk, as
         typed here. Only what would be refused asks; a delete of a path known
         only at run time (`rm -rf "$TMP"`, how scripts clean up) does not."""
+        self._read_task(name, args)  # and read as a script too, below: `./make` may be the project's own
         path, direct = None, False
         ps1 = None
         if name in ("pwsh", "powershell"):
@@ -3211,22 +3219,29 @@ class _Judge:
             return  # `bash -n < x.sh` reads it for mistakes
         self._read_script_at(_value(source, self.env), False)
 
-    def _read_script_at(self, path: Value, direct: bool, run=None) -> None:
-        """`run(inner, text)`: how the script's text is judged (default: as bash). A script that is
-        there to read when the time for the line's scripts runs out, before it is read or while
-        (a second reading of it included), asks (`script.too_slow`; refused with nobody present),
-        with what its text refused by then."""
+    def _read_script_at(self, path: Value, direct: bool, run=None, source=None) -> None:
+        """`run(inner, text)`: how the script's text is judged (default: as bash). `source()`:
+        the folders and texts to judge in place of the script at `path` (`make x`, `npm run x`),
+        which `path` then names in the reason. A script that is there to read when the time for
+        the line's scripts runs out, before it is read or while (a second reading of it
+        included), asks (`script.too_slow`; refused with nobody present), with what its text
+        refused by then."""
         if path is None or self.scripts_read >= _SCRIPTS_MOST:
             return
         if not self.script_deadline:
             self.script_deadline = time.monotonic() + _SCRIPT_SECONDS
-        texts, refused, ran_out = self._script_texts(path, shebang=direct), [], False
+        refused, ran_out = [], False
+        try:
+            texts = source() if source is not None else self._script_texts(path, shebang=direct)
+        except _OutOfTime:
+            texts, ran_out = [], True  # a makefile too long to work out in time
+        nested: list = []  # `make` and package-runner calls in a recipe or package script
         for base, text in texts:
             if time.monotonic() > self.script_deadline:
                 break  # what the texts read in full refused still counts
             inner = _Judge(cwd=self._native(base), home=self.home, rules=self.rules,
                            known_env=self.known_env, deadline=self.script_deadline,
-                           line_changed=self._known_changed())
+                           line_changed=self._known_changed(), tasks_seen=[] if source is not None else None)
             try:
                 if run is None:
                     inner.run(text, 0)
@@ -3240,17 +3255,24 @@ class _Judge:
                 ran_out = True
             refused += [(f, r) for f, r in zip(inner.findings, inner.reasons)
                         if f.level == "deny" and f.rule != "rm.runtime"]
+            nested += inner.tasks_seen or []
             if ran_out:
                 break
         if ran_out or texts and time.monotonic() > self.script_deadline:
             # Not a rule about reading the line's syntax (`parse.*`): where Bash's and PowerShell's
             # readings of one line are weighed (`codex_hook.counted_asks`), it is an ask that counts.
             self.flag("ask", "script.too_slow", f"`{path}` takes too long to read")
-        if not refused:
-            return
-        self.flag("ask", "script.refused", f"`{path}` runs a command that would be refused")
-        for finding, reason in list(dict.fromkeys(refused))[:_SCRIPT_REASONS_MOST]:
-            self._record("ask", finding.rule, reason, finding.target)
+        if refused:
+            self.flag("ask", "script.refused", f"`{path}` runs a command that would be refused")
+            for finding, reason in list(dict.fromkeys(refused))[:_SCRIPT_REASONS_MOST]:
+                self._record("ask", finding.rule, reason, finding.target)
+        if nested and self.task_depth < _TASK_DEPTH_MOST:  # `$(MAKE) -C sub`, `"ci": "npm test"`
+            self.task_depth += 1
+            try:
+                for name, args, folders in nested:
+                    self._read_task(name, args, folders)
+            finally:
+                self.task_depth -= 1
 
     def _script_texts(self, path: str, shebang: bool) -> list[tuple[str, str]]:
         """The folder the script runs in and its text, for each folder the line
@@ -3281,6 +3303,128 @@ class _Judge:
                 found.append((native, base, text))
                 self.scripts_seen.add(native)  # and once only on the line (`powershell .\x.ps1` reaches it twice)
         return [(base, text) for _, base, text in found]
+
+    # what `make x` and `npm run x` run ─────────────────────────────────────
+    def _read_task(self, name: str, args: list[Value], folders: Optional[list] = None) -> None:
+        """`make x`, `npm run x`, `npm install`, `yarn x`, `pnpm x`, `bun run x`: the recipes or
+        package scripts they run are read from disk and judged as their shell would get them,
+        as a script is. `folders`: where the call may run, for one found in a recipe or a
+        package script (the line's own folders otherwise)."""
+        task = _task_name(name)
+        if task is None:
+            return
+        outer = self.workdirs
+        if folders is not None:
+            self.workdirs = folders
+        try:
+            if task == "make":
+                call = _make_call(args)
+                if call is not None:
+                    label = " ".join(["make", *call[2]])
+                    self._read_script_at(label, False, source=lambda: self._make_texts(*call))
+                return
+            call = _package_call(task, args)
+            if call is None:
+                return
+            folder, wanted, label = call
+            windows = self._windows and task != "bun"  # npm, yarn and pnpm run them with cmd there
+
+            def both(inner, text):
+                inner.run(text, 0)
+                if windows:
+                    inner.workdirs = [inner.cwd]  # `run` puts its folders back when it ends
+                    try:
+                        inner._cmd_line(text, 0)
+                    except _OutOfTime:
+                        raise
+                    except Exception:  # noqa: BLE001 - the bash reading above stands
+                        pass
+            self._read_script_at(label, False, run=both, source=lambda: self._package_texts(folder, wanted))
+        finally:
+            self.workdirs = outer
+
+    def _task_file(self, folder: str, names: list[str], up: int = 0) -> Optional[tuple[str, str, str]]:
+        """The first of `names` in `folder` (or up to `up` folders above it): its folder, its
+        path on disk and its text. None: not there, too long, or not to be read."""
+        for _ in range(up + 1):
+            for file_name in names:
+                native = self._native(self._absolute(file_name, folder))
+                if native.replace("\\", "/").startswith("//") or self.scripts_read >= _SCRIPTS_MOST:
+                    return None
+                _on_time()
+                try:
+                    if not os.path.isfile(native):
+                        continue
+                    self.scripts_read += 1
+                    if os.path.getsize(native) > _SCRIPT_BYTES_MOST:
+                        return None
+                    with open(native, "rb") as f:
+                        text = f.read(_SCRIPT_BYTES_MOST).decode("utf-8", "replace").lstrip("﻿")
+                except OSError:
+                    return None
+                return posixpath.dirname(self._absolute(file_name, folder)), native, text
+            parent = posixpath.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
+        return None
+
+    def _make_texts(self, folders: list[str], files: list[str], targets: list[str],
+                    assigns: dict[str, str]) -> list[tuple[str, str]]:
+        """Each recipe `make` would run (one text for each line, or for each recipe under
+        `.ONESHELL`), with the folder it runs in. Every `-f` file is read, in order, and the
+        files they `include`. `_OutOfTime` when working out the file's values takes too long."""
+        found = []
+        for base in list(dict.fromkeys(self.workdirs or [self.cwd]))[:_SCRIPT_FOLDERS_MOST]:
+            if base is None:
+                continue
+            where = base
+            for folder in folders:  # `-C a -C b` is `a/b`
+                where = self._absolute(folder, where)
+            got = [g for names in ([[f] for f in files] or [["GNUmakefile", "makefile", "Makefile"]])
+                   for g in [self._task_file(where, names)] if g is not None]
+            if not got:
+                continue
+            key = "\0".join([native for _, native, _ in got] + targets)
+            if key in self.scripts_seen:
+                continue
+            self.scripts_seen.add(key)
+
+            def include(file_name: str, where: str = where) -> Optional[str]:
+                found_file = self._task_file(where, [file_name])  # make looks for it from its folder
+                return None if found_file is None else found_file[2]
+
+            text = "\n".join(text for _, _, text in got)
+            budget = _MakeBudget(self.script_deadline)
+            for line in _make_recipe_lines(text, targets, assigns, where, budget, include):
+                found.append((where, line))
+        return found
+
+    def _package_texts(self, folder: Optional[str], wanted: list[tuple[str, bool]]) -> list[tuple[str, str]]:
+        """Each package script a package runner would run (with its `pre` and `post` scripts,
+        and the scripts those run by name), with the package's folder, where they run."""
+        found = []
+        for base in list(dict.fromkeys(self.workdirs or [self.cwd]))[:_SCRIPT_FOLDERS_MOST]:
+            if base is None:
+                continue
+            got = self._task_file(self._absolute(folder, base) if folder else base, ["package.json"],
+                                  up=_PACKAGE_UP_MOST)
+            if got is None:
+                continue
+            where, native, text = got
+            try:
+                scripts = json.loads(text).get("scripts")
+            except (ValueError, AttributeError):
+                continue
+            if not isinstance(scripts, dict):
+                continue
+            for script in _package_scripts(scripts, wanted):
+                key = native + "\0" + script
+                if key in self.scripts_seen:
+                    continue
+                self.scripts_seen.add(key)
+                found.append((where, scripts[script]))
+        return found
 
     def _output(self, dest: Value) -> None:
         if dest is None:
@@ -4964,6 +5108,484 @@ _BASH_LIKE = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})  # a script 
 _STDIN_TO_REMOTE = frozenset({"ssh", "sshpass", "docker", "podman", "docker-compose", "podman-compose", "kubectl"})
 _SCRIPT_BYTES_MOST = 32 * 1024  # a longer script is not read
 _SCRIPT_REASONS_MOST = 3  # what a script would have refused, shown
+_MAKE_TARGETS_MOST = 16  # targets of one `make` whose recipes are read
+_MAKE_LINES_MOST = 64    # recipe lines of one `make` that are read
+_PACKAGE_SCRIPTS_MOST = 12  # package scripts of one `npm run x` that are read, with the ones they run
+_PACKAGE_UP_MOST = 8     # folders above the current one looked in for `package.json`
+_PACKAGE_RUNNERS = frozenset({"npm", "yarn", "pnpm", "bun"})
+_NPM_SCRIPT_WORDS = {"test": "test", "t": "test", "tst": "test", "start": "start", "stop": "stop",
+                     "restart": "restart"}  # `npm test` runs the `test` script
+# Their own commands, not a package script of that name (`yarn add`, `pnpm install`, `bun test`).
+_RUNNER_OWN = {
+    "yarn": frozenset("""add audit autoclean bin cache check config constraints create dedupe dlx exec explain
+        generate-lock-entry global help import info init install link list licenses login logout node npm outdated
+        owner pack patch patch-commit plugin policies publish rebuild remove search set stage tag team unlink
+        unplug up upgrade upgrade-interactive version versions why workspace workspaces""".split()),
+    "pnpm": frozenset("""add audit bin config create deploy dlx doctor env exec fetch i import init install
+        install-test it licenses link list ln ls outdated pack patch patch-commit prune publish rb rebuild remove
+        rm root server setup store un uninstall unlink up update why""".split()),
+    "bun": frozenset("""add a audit build create c exec info init install i link outdated patch pm publish
+        remove rm repl test unlink update upgrade why x""".split()),
+}
+_RUNNER_VALUE_OPTIONS = frozenset({"--prefix", "--workspace", "-w", "--loglevel", "--userconfig", "--cache",
+                                   "--registry", "--script-shell", "--cwd", "--dir", "-C", "--filter", "-F",
+                                   "--tag", "--otp", "--access", "--scope", "--globalconfig", "--node-options",
+                                   "--include", "--omit", "--install-strategy", "--before", "--shell",
+                                   "--modules-folder", "--network-timeout", "--mutex", "--reporter", "--store-dir"})
+# What installing runs of the package's own scripts (`npm install`, `npm ci`, `yarn`, `pnpm i`, `bun install`
+# with no package named), and npm's other commands that run some.
+_INSTALL_SCRIPTS = ("preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare")
+_NPM_INSTALLS = frozenset("""install i in ins inst insta instal isnt isnta isntal isntall add ci clean-install ic
+    install-clean isntall-clean""".split())
+_NPM_INSTALL_TESTS = frozenset("it install-test cit install-ci-test clean-install-test sit".split())
+_NPM_LIFECYCLES = {"pack": ("prepack", "prepare", "postpack"),
+                   "publish": ("prepublishOnly", "prepack", "prepare", "postpack", "publish", "postpublish"),
+                   "version": ("preversion", "version", "postversion")}
+_TASKS_SEEN_MOST = 16  # `make` and package-runner calls taken from one recipe or package script
+_TASK_DEPTH_MOST = 3   # calls inside calls that are read (`npm run ci` → `npm test` → `make check`)
+_MAKE_EXPAND_MOST = 256 * 1024  # characters one `make`'s values may come to, worked out
+_MAKE_INCLUDES_MOST = 8  # files one `make` reads through `include`
+# make's own values for a few names a makefile uses without setting them (`$(RM) -r build`)
+_MAKE_DEFAULTS = {"RM": "rm -f", "AR": "ar", "CC": "cc", "CXX": "g++", "CPP": "cc -E", "SHELL": "/bin/sh"}
+_MAKE_NAME = re.compile(r"[A-Za-z_][\w.-]*")
+
+
+def _task_name(name: str) -> Optional[str]:
+    """"make" (also `gmake`, `mingw32-make`) or the package runner a command's name is, or None."""
+    name = re.sub(r"(?i)\.(cmd|bat|ps1|exe)$", "", name).lower()
+    if name in ("make", "gmake", "mingw32-make"):
+        return "make"
+    return name if name in _PACKAGE_RUNNERS else None
+
+
+class _MakeBudget:
+    """What working out one `make`'s values may take: past the time for the line's scripts, or
+    past `_MAKE_EXPAND_MOST` characters, `_OutOfTime` (the line asks, `script.too_slow`)."""
+
+    def __init__(self, deadline: float) -> None:
+        self.deadline, self.left = deadline, _MAKE_EXPAND_MOST
+
+    def spend(self, size: int) -> None:
+        self.left -= size + 1
+        if self.left < 0 or (self.deadline and time.monotonic() > self.deadline):
+            raise _OutOfTime
+        _on_time()
+
+
+def _make_call(args: list[Value]) -> Optional[tuple[list[str], list[str], list[str], dict[str, str]]]:
+    """`make`'s arguments: the folders (`-C`), makefiles (`-f`), targets and variables given.
+    None when nothing is to be read: a dry run or a question (`-n`, `-q`, `-t`), code given on
+    the line (`--eval`), only its version or help, or a word known only at run time."""
+    folders: list[str] = []
+    files: list[str] = []
+    targets: list[str] = []
+    assigns: dict[str, str] = {}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a is None:
+            return None
+        if a.startswith("--"):
+            key, eq, val = a.partition("=")
+            if key in ("--just-print", "--dry-run", "--recon", "--question", "--touch", "--eval",
+                       "--version", "--help"):
+                return None
+            if key in ("--directory", "--file", "--makefile", "--include-dir", "--old-file", "--assume-old",
+                       "--what-if", "--new-file", "--assume-new"):
+                if not eq:
+                    if i >= len(args) or args[i] is None:
+                        return None
+                    val, i = args[i], i + 1
+                if key == "--directory":
+                    folders.append(val)
+                elif key in ("--file", "--makefile"):
+                    files.append(val)
+            elif key in ("--jobs", "--load-average", "--max-load") and not eq and i < len(args) and (
+                    args[i] or "").replace(".", "").isdigit():
+                i += 1
+            continue
+        if a.startswith("-") and len(a) > 1:
+            for at, c in enumerate(a[1:], 2):
+                if c in "nqtvh":
+                    return None
+                if c in "CfIoW":  # their value, joined or next
+                    val = a[at:]
+                    if not val:
+                        if i >= len(args) or args[i] is None:
+                            return None
+                        val, i = args[i], i + 1
+                    if c == "C":
+                        folders.append(val)
+                    elif c == "f":
+                        files.append(val)
+                    break
+                if c in "jlO":  # a value joined, or (`-j 4`) a number next
+                    if not a[at:] and c != "O" and i < len(args) and (args[i] or "").replace(".", "").isdigit():
+                        i += 1
+                    break
+            continue
+        assign = re.match(r"([A-Za-z_][\w.-]*)\s*(?:[:+?!]|::)?=(.*)", a, re.S)
+        if assign:
+            assigns[assign.group(1)] = assign.group(2)
+            continue
+        targets.append(a)
+    return folders, files, targets, assigns
+
+
+def _make_recipe_lines(text: str, targets: list[str], assigns: dict[str, str], where: str,
+                       budget: _MakeBudget, include: Callable[[str], Optional[str]]) -> list[str]:
+    """The recipes `make` runs for `targets` (none: `.DEFAULT_GOAL`, or the first target) and
+    what they need first, each as the shell gets it: one text for each recipe line (a canned
+    recipe's lines each on their own), or for each recipe under `.ONESHELL`. Both branches of
+    a conditional are read, and a variable set more than once is put in with its first value
+    and with its last, each line judged with each. A value known only as `make` runs (a
+    function) is left for the shell as one it does not know, and a variable not set in the
+    file as the environment's (`$(HOME)` is `${HOME}`) or `make`'s own (`$(RM)`)."""
+    rules: dict[str, tuple[list[str], list[str]]] = {}  # target: what it needs, its recipe lines
+    patterns: list[str] = []  # targets with a `%`
+    target_vars: dict[str, dict[str, str]] = {}  # `x: VAR = value`
+    views: tuple[dict, dict] = ({}, {})  # each variable's first value and its last (None: known as make runs)
+    first = goal = None
+    prefix, oneshell, includes = "\t", False, 0
+    define: Optional[tuple[str, str, list[str]]] = None
+    current: Optional[list[str]] = None
+    lines = text.replace("\r\n", "\n").split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        while line.endswith("\\") and i < len(lines):  # `\` at the end joins the next line
+            line += "\n" + (lines[i][len(prefix):] if lines[i].startswith(prefix) else lines[i])
+            i += 1
+        if define is not None:
+            if re.match(r"\s*endef\b", line):
+                _make_set(views, define[0], define[1], "\n".join(define[2]), budget)
+                define = None
+            else:
+                define[2].append(line)
+            continue
+        if line.startswith(prefix):
+            if current is not None and line[len(prefix):].strip():
+                for target in current:
+                    rules[target][1].append(line[len(prefix):])
+            continue
+        logical = re.sub(r"\\\n\s*", " ", line.split("#", 1)[0]).strip()
+        if not logical:
+            continue  # a blank or comment line does not end a rule's recipe
+        named = re.match(r"(?:override\s+|export\s+)*define\s+([^\s=]+)\s*([:+?!]*=)?\s*$", logical)
+        if named:
+            define, current = (named.group(1), named.group(2) or "=", []), None
+            continue
+        if re.match(r"(?:ifeq|ifneq|ifdef|ifndef|else|endif)\b", logical):
+            continue
+        current = None
+        read = re.match(r"(?:-include|sinclude|include)\s+(.*)", logical)
+        if read:
+            for file_name in _make_expand(read.group(1), views[1], {}, 0, budget).split():
+                if includes >= _MAKE_INCLUDES_MOST:
+                    break
+                includes += 1
+                got = include(file_name)
+                if got is not None:
+                    lines[i:i] = got.replace("\r\n", "\n").split("\n")
+            continue
+        special = re.fullmatch(r"(?:override\s+)?(\.RECIPEPREFIX|\.DEFAULT_GOAL)\s*(?::{1,3}=|\?=|\+=|=)\s*(.*)",
+                               logical, re.S)
+        if special:
+            value = _make_expand(special.group(2), views[1], {}, 0, budget).strip()
+            if special.group(1) == ".RECIPEPREFIX":
+                prefix = value[:1] or "\t"
+            else:
+                goal = value.split()[0] if value else None
+            continue
+        assign = re.fullmatch(r"(?:export\s+|override\s+)*([A-Za-z_][\w.-]*)\s*(::?=|:::=|\?=|\+=|!=|=)\s*(.*)",
+                              logical, re.S)
+        if assign:
+            _make_set(views, *assign.groups(), budget)
+            continue
+        rule = re.match(r"([^:=]+?)\s*::?(?!=)\s*(.*)", logical)
+        if not rule:
+            continue  # `vpath`, `export X`: no recipe follows
+        names = _make_expand(rule.group(1), views[1], {}, 0, budget).split()  # made known as it is read
+        rest = rule.group(2)
+        recipe = None
+        if ";" in rest:
+            rest, recipe = rest.split(";", 1)
+        own = re.match(r"(?:export\s+|override\s+)*([A-Za-z_][\w.-]*)\s*(?:::?|\?|\+|!)?=\s*(.*)", rest, re.S)
+        if own:  # `x: VAR = value`, a variable of that target
+            for target in names:
+                target_vars.setdefault(target, {})[own.group(1)] = own.group(2)
+            continue
+        if ":" in rest:  # `objs: %.o: %.c`
+            rest = rest.split(":", 1)[1]
+        oneshell = oneshell or ".ONESHELL" in names
+        for target in names:
+            rules.setdefault(target, ([], []))[0].extend(rest.split())
+            if recipe is not None and recipe.strip():
+                rules[target][1].append(recipe)
+            if "%" in target and target not in patterns:
+                patterns.append(target)
+            if first is None and not target.startswith(".") and "%" not in target:
+                first = target
+        current = names
+    for var, value in assigns.items():  # given on the line, over the file's
+        for view in views:
+            view[var] = value
+
+    def rule_for(target: str) -> Optional[tuple[list[str], list[str], str]]:
+        written = rules.get(target)
+        if written and written[1]:
+            return written[0], written[1], ""
+        for pattern in patterns:  # `pat-%:`, with what `%` stood for
+            stem = re.fullmatch(re.escape(pattern).replace("%", "(.+)", 1), target)
+            if stem and rules[pattern][1]:
+                needs = [n.replace("%", stem.group(1)) for n in rules[pattern][0]]
+                return needs + (written[0] if written else []), rules[pattern][1], stem.group(1)
+        return (written[0], written[1], "") if written else None
+
+    found: dict[str, tuple[list[str], list[str], str]] = {}
+    order: list[str] = []
+
+    def visit(target: str, depth: int) -> None:
+        if target in found or len(found) >= _MAKE_TARGETS_MOST or depth > _MAKE_TARGETS_MOST:
+            return
+        rule = rule_for(target)
+        if rule is None:
+            return
+        needs: list[str] = []
+        for view in views:
+            for need in _make_expand(" ".join(rule[0]), view, {}, 0, budget).split():
+                if need not in needs:
+                    needs.append(need)
+        found[target] = (needs, rule[1], rule[2])
+        for need in needs:  # what it needs is made first
+            visit(need, depth + 1)
+        order.append(target)
+
+    for target in targets or ([goal] if goal else [first] if first else []):
+        visit(target, 0)
+    out: list[str] = []
+    for target in order:
+        needs, recipe, stem = found[target]
+        auto = {"@": target, "<": needs[0] if needs else "", "^": " ".join(needs), "+": " ".join(needs),
+                "?": " ".join(needs), "CURDIR": where, "MAKE": "make"}
+        if stem:
+            auto["*"] = stem
+        own_vars = target_vars.get(target, {})
+        for raw in (["\n".join(recipe)] if oneshell else recipe):
+            for view in views:
+                expanded = _make_expand(raw, {**view, **own_vars}, auto, 0, budget)
+                # a canned recipe's lines (`define`) are lines of their own; `\` and a newline is one line
+                pieces = [expanded] if oneshell else re.split(r"(?<!\\)\n", expanded)
+                for piece in pieces:
+                    piece = "\n".join(_make_bare(part) for part in piece.split("\n")) if oneshell else _make_bare(piece)
+                    if piece.strip() and piece not in out:
+                        out.append(piece)
+                        if len(out) >= _MAKE_LINES_MOST:
+                            return out
+    return out
+
+
+def _make_bare(line: str) -> str:
+    """A recipe line without what tells `make` how to run it (`@` quiet, `-` go on, `+` always)."""
+    line = line.lstrip()
+    while line[:1] in ("@", "-", "+"):
+        line = line[1:].lstrip()
+    return line
+
+
+def _make_set(views: tuple[dict, dict], var: str, op: str, value: str, budget: _MakeBudget) -> None:
+    """`var op value` in both views: the first keeps the variable's first value, the last is replaced."""
+    first, last = views
+    if op == "?=":
+        if var in last:
+            return
+        op = "="
+    if op == "+=":
+        for view in views:
+            old = view.get(var, "")
+            view[var] = None if old is None else f"{old} {value}".strip()
+        return
+    if op == "!=":  # what a shell command prints
+        values: tuple = (None, None)
+    elif op in (":=", "::=", ":::="):  # worked out once, when set; a `$` in what it came to stays as it is
+        values = tuple(_make_expand(value, view, {}, 0, budget).replace("$", "$$") for view in views)
+    else:
+        values = (value, value)
+    first.setdefault(var, values[0])
+    last[var] = values[1]
+
+
+def _make_expand(text: str, variables: dict[str, Optional[str]], auto: dict[str, str], depth: int,
+                 budget: _MakeBudget) -> str:
+    """`$(X)`, `${X}` and `$X` put in as `make` does; `$$` is the shell's `$`."""
+    out = []
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if c != "$" or i + 1 >= len(text):
+            out.append(c)
+            i += 1
+            continue
+        nxt = text[i + 1]
+        if nxt == "$":
+            out.append("$")
+            i += 2
+            continue
+        if nxt in "({":
+            close = ")" if nxt == "(" else "}"
+            level, j = 0, i + 1
+            while j < len(text):
+                if text[j] == nxt:
+                    level += 1
+                elif text[j] == close:
+                    level -= 1
+                    if level == 0:
+                        break
+                j += 1
+            inner, i = text[i + 2:j], j + 1
+        else:
+            inner, i = nxt, i + 2
+        out.append(_make_value(inner, variables, auto, depth, budget))
+    return "".join(out)
+
+
+def _make_value(name: str, variables: dict[str, Optional[str]], auto: dict[str, str], depth: int,
+                budget: _MakeBudget) -> str:
+    if name in auto:
+        return auto[name]
+    if _MAKE_NAME.fullmatch(name):
+        if name in variables:
+            value = variables[name]
+            if value is not None and depth < 8:
+                budget.spend(len(value))
+                return _make_expand(value, variables, auto, depth + 1, budget)
+            return "${BDX_MAKE_VALUE}"
+        if name in _MAKE_DEFAULTS:
+            return _MAKE_DEFAULTS[name]
+        if re.fullmatch(r"[A-Za-z_]\w*", name):
+            return "${" + name + "}"  # not set in the file: the environment's, or empty
+    return "${BDX_MAKE_VALUE}"  # a function (`$(shell …)`), `$*`: known only as `make` runs
+
+
+def _package_call(name: str, args: list[Value]) -> Optional[tuple[Optional[str], list[tuple[str, bool]], str]]:
+    """The folder (`--prefix`, `--cwd`, `-C`), the scripts asked for (each with whether its
+    `pre` and `post` scripts run) and a label, for a package runner's arguments. None:
+    no package script runs, or which one is known only at run time."""
+    folder: Optional[str] = None
+    words: list[str] = []
+    no_hooks = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a is None:
+            if words:
+                break  # what the script is given
+            return None
+        if a == "--":
+            break  # the rest is the script's
+        # npm reads its options anywhere; the others before the script's name (`bun run --cwd x y`)
+        if a.startswith("-") and (name == "npm" or not words or words == ["run"] or words == ["run-script"]):
+            key, eq, val = a.partition("=")
+            if key in ("--workspace", "-w", "--filter", "-F", "--recursive", "-r", "--workspaces", "-ws"):
+                return None  # another package's scripts
+            if key == "--ignore-scripts":
+                no_hooks = True
+            if key in _RUNNER_VALUE_OPTIONS and not eq:
+                if i >= len(args) or args[i] is None:
+                    return None
+                val, i = args[i], i + 1
+            if key in ("--prefix", "--cwd", "--dir", "-C"):
+                folder = val
+            continue
+        if a.startswith("-"):
+            continue  # an option of the script (`yarn build --watch`)
+        if len(words) < 2:
+            words.append(a)
+    if not words:  # a bare `yarn` installs
+        return (folder, [(s, False) for s in _INSTALL_SCRIPTS], "yarn") if name == "yarn" and not no_hooks else None
+    sub = words[0]
+    lifecycle = _lifecycle_scripts(name, sub, len(words) > 1)
+    if lifecycle is not None:  # the package's own scripts that its install (or pack, publish, version) runs
+        return (folder, lifecycle, f"{name} {sub}") if lifecycle and not no_hooks else None
+    if name == "npm":
+        if sub in ("run", "run-script", "rum", "urn"):
+            script = words[1] if len(words) > 1 else None
+        else:
+            script = _NPM_SCRIPT_WORDS.get(sub)
+    elif sub in ("run", "run-script"):
+        script = words[1] if len(words) > 1 else None
+    elif name == "pnpm" and sub in ("test", "t", "start"):
+        script = _NPM_SCRIPT_WORDS[sub]
+    elif sub in _RUNNER_OWN[name]:
+        script = None
+    else:
+        script = sub  # `yarn build`: the `build` script, if there is one
+    if not script:
+        return None
+    wanted = [(script, not no_hooks)]
+    if name == "npm" and script == "restart":
+        wanted += [("stop", not no_hooks), ("start", not no_hooks)]  # when there is no `restart` script
+    return folder, wanted, f"{name} run {script}" if sub in ("run", "run-script", "rum", "urn") else f"{name} {sub}"
+
+
+def _lifecycle_scripts(name: str, sub: str, more: bool) -> Optional[list[tuple[str, bool]]]:
+    """The package's own scripts a runner's command runs: an install with no package named
+    (`npm install`, `npm ci`, `pnpm i`, `bun install`; `npm it` then also its tests), and npm's
+    `pack`, `publish` and `version`. None: not such a command; empty: one that runs none here."""
+    installs = [(s, False) for s in _INSTALL_SCRIPTS]
+    if name == "npm":
+        if sub in _NPM_INSTALLS or sub in _NPM_INSTALL_TESTS:
+            return [] if more else installs + ([("test", True)] if sub in _NPM_INSTALL_TESTS else [])
+        return [(s, False) for s in _NPM_LIFECYCLES[sub]] if sub in _NPM_LIFECYCLES else None
+    tests = name == "pnpm" and sub in ("it", "install-test")
+    if sub == "install" or (sub == "i" and name in ("pnpm", "bun")) or tests:
+        return [] if more else installs + ([("test", True)] if tests else [])
+    return None
+
+
+_RUNS_PACKAGE_SCRIPT = re.compile(
+    r"\b(?:(?:npm|pnpm|bun)\s+run(?:-script)?|yarn(?:\s+run)?|pnpm)\s+(?:--?[\w-]+\s+)*([\w:.@/-]+)")
+# `npm-run-all a b`, `run-s build:*`, `run-p x`: scripts by name or by pattern; `concurrently "npm:x"`
+_RUNS_SCRIPT_GROUPS = re.compile(r"\b(?:npm-run-all2?|run-s|run-p)\b([^&|;\n]*)")
+_RUNS_SCRIPT_PREFIXED = re.compile(r"""(?:^|[\s"'])(?:npm|yarn|pnpm|bun):([\w:.@/*-]+)""")
+
+
+def _scripts_named(text: str, scripts: dict) -> list[str]:
+    """The package's scripts that `text` runs by name."""
+    named = [m for m in _RUNS_PACKAGE_SCRIPT.findall(text) if m in scripts]
+    words = [w.strip("'\"") for group in _RUNS_SCRIPT_GROUPS.findall(text) for w in group.split()]
+    words += _RUNS_SCRIPT_PREFIXED.findall(text)
+    for word in words:
+        if not word or word.startswith("-"):
+            continue
+        if "*" not in word:
+            named += [word] if word in scripts else []
+            continue
+        pattern = re.compile(re.escape(word).replace(r"\*\*", ".*").replace(r"\*", "[^:]*"))
+        named += [s for s in scripts if pattern.fullmatch(s)]
+    return named
+
+
+def _package_scripts(scripts: dict, wanted: list[tuple[str, bool]]) -> list[str]:
+    """The scripts that run, in order: each asked-for one with its `pre` and `post` ones, and the
+    scripts those run by name (`"build": "npm run clean && tsc"`)."""
+    order: list[str] = []
+    queue = [(name, hooks) for name, hooks in wanted]
+    while queue and len(order) < _PACKAGE_SCRIPTS_MOST:
+        name, hooks = queue.pop(0)
+        for script in ([f"pre{name}", name, f"post{name}"] if hooks else [name]):
+            if script in order or not isinstance(scripts.get(script), str):
+                continue
+            order.append(script)
+            for named in _scripts_named(scripts[script], scripts):
+                if named not in order:
+                    queue.append((named, True))
+            if len(order) >= _PACKAGE_SCRIPTS_MOST:
+                break
+    return order
 
 
 def _redirect_body(node: Node) -> Node:
