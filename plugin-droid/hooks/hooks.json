@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/droid-place\" || \"${CLAUDE_PLUGIN_ROOT}/scripts/droid-place.cmd\""
+            "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/droid-place\" || \"${CLAUDE_PLUGIN_ROOT}/scripts/droid-place.cmd\""
           }
         ]
       }
