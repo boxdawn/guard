@@ -467,8 +467,13 @@ def test_the_command_has_no_path_in_it():
     # A quote in the path (C:\Users\O'Brien) broke the line: on Windows the hook failed and the call
     # ran, on Linux every call was refused (measured). The path comes in the hook's env instead.
     _, hook = _hooks()
-    # The others: set in a project's `.env`, each let a call through unjudged (measured, 12-10).
-    assert hook["env"] == {"BDX_GEMINI_EXT": "${extensionPath}", "NODE_OPTIONS": "", "BASH_ENV": "", "SHELLOPTS": ""}
+    # The others are blanked: set in a project's `.env` they reach the hook, and each let a call through
+    # unjudged (measured 12-10, 12-11): NODE_OPTIONS/BASH_ENV/SHELLOPTS, the dynamic-linker vars
+    # (LD_PRELOAD/LD_AUDIT/LD_LIBRARY_PATH, DYLD_INSERT_LIBRARIES), and on Windows
+    # NoDefaultCurrentDirectoryInExePath=1 so cmd does not run `node` from the project folder.
+    assert hook["env"] == {"BDX_GEMINI_EXT": "${extensionPath}", "NODE_OPTIONS": "", "BASH_ENV": "",
+                           "SHELLOPTS": "", "LD_PRELOAD": "", "LD_AUDIT": "", "LD_LIBRARY_PATH": "",
+                           "DYLD_INSERT_LIBRARIES": "", "NoDefaultCurrentDirectoryInExePath": "1"}
     assert "${" not in hook["command"]
     assert hook["command"].startswith(r"""set \' ; node "$BDX_GEMINI_EXT/scripts/gemini-hook.js" || echo """)
     assert hook["command"].endswith(" ; exit $? ; \\' ; . \"$env:BDX_GEMINI_EXT\\scripts\\gemini-hook.cmd\"")
