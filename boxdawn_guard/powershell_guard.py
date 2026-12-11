@@ -29,7 +29,7 @@ from typing import Callable, Optional
 from boxdawn_guard import secret_files
 from boxdawn_guard.command_guard import (
     CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _REREADS_MOST, _STDIN_FILES, _Judge, _OutOfTime,
-    _TooLong, _background_twice, _cmd_code, _code_or_file, _in_time, _noted_in_time, _on_time, _powershell_option,
+    _TooLong, _cmd_code, _code_or_file, _in_time, _judged_twice, _noted_in_time, _on_time, _powershell_option,
     _strength, _strength_most, _stronger_of, _time_left,
 )
 
@@ -368,9 +368,9 @@ def _spells_out(tree: dict) -> bool:
 def _evaluate_powershell_once(command: str, *, cwd: str, home: str, rules: CommandRules,
                               unattended: bool = False, known_env: dict[str, str] | None = None,
                               parse: Parse = parse) -> Optional[Verdict]:
-    return _background_twice(lambda: _judged_powershell_once(command, cwd=cwd, home=home, rules=rules,
-                                                             unattended=unattended, known_env=known_env,
-                                                             parse=parse))
+    return _judged_twice(lambda: _judged_powershell_once(command, cwd=cwd, home=home, rules=rules,
+                                                         unattended=unattended, known_env=known_env,
+                                                         parse=parse))
 
 
 def _judged_powershell_once(command: str, *, cwd: str, home: str, rules: CommandRules,
