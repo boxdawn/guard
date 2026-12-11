@@ -2403,7 +2403,9 @@ class _Judge:
                       "guard off", where)
         if gemini_host() and not any(f.rule == "gemini.settings" for f in self.findings) \
                 and (gemini_settings(named)
-                     or self._turns_off(named, glob, looked, changes_gemini_off, gemini_settings)):
+                     or self._turns_off(named, glob, looked, changes_gemini_off, gemini_settings)
+                     or written and self._from_one_folder(self._turns_off, named, False, looked,
+                                                          changes_gemini_off, gemini_settings)):
             self.flag("ask", "gemini.settings",
                       f"`{named}` is a Gemini CLI settings or extension file: a change there can turn hooks, "
                       "extensions and this guard off", where)

@@ -164,14 +164,17 @@ def test_a_settings_file_through_a_linked_folder_asks_there_or_not(tmp_path, nam
 
 
 def _device_tree(tmp_path):
-    """A project with `cfg` linked to a `.claude` folder and `fac` to a `.factory` one, nothing in them
-    yet; its folder, the home folder, and the project written with each device prefix."""
+    """A project with `cfg` linked to a `.claude` folder, `fac` to a `.factory` one and `gem` to a
+    `.gemini` one, nothing in them yet; its folder, the home folder, and the project written with each
+    device prefix."""
     (tmp_path / "real" / ".claude" / "plugins").mkdir(parents=True)
     (tmp_path / "real" / ".factory").mkdir()
+    (tmp_path / "real" / ".gemini").mkdir()
     proj = tmp_path / "proj"
     proj.mkdir()
     _link_folder(proj / "cfg", tmp_path / "real" / ".claude")
     _link_folder(proj / "fac", tmp_path / "real" / ".factory")
+    _link_folder(proj / "gem", tmp_path / "real" / ".gemini")
     cwd, home = str(proj).replace("\\", "/"), str(tmp_path / "home").replace("\\", "/")
     return cwd, home, {"//?/": "//?/" + cwd + "/", "//./": "//./" + cwd + "/",
                        "\\\\?\\": "\\\\?\\" + str(proj) + "\\"}
@@ -197,11 +200,14 @@ def test_a_device_prefix_is_read_as_the_path_it_names(tmp_path, monkeypatch, pre
     monkeypatch.setenv("BDX_GUARD_HOST", "opencode")
     assert "opencode.settings" in rules(f"cp a.json '{at}opencode.json'")
     assert "opencode.settings" not in rules(f"cp a.json '{at}notes.json'")
+    monkeypatch.setenv("BDX_GUARD_HOST", "gemini")
+    assert "gemini.settings" in rules(f"cp a.json '{at}gem{sep}settings.json'")
+    assert "gemini.settings" not in rules(f"cp a.json '{at}gem{sep}notes.json'")
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="a device prefix (`//?/C:/…`) is Windows'")
 @pytest.mark.parametrize("host, check", [("", "changes_guard_off"), ("", "changes_droid_off"),
-                                         ("opencode", "writes_opencode_off")])
+                                         ("opencode", "writes_opencode_off"), ("gemini", "changes_gemini_off")])
 def test_a_device_path_is_looked_up_once_whatever_folders_the_line_moves_to(tmp_path, monkeypatch, host, check):
     """Whole from its drive, it is the same file from each folder the line may be in."""
     from boxdawn_guard import command_guard
