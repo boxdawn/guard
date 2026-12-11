@@ -465,7 +465,7 @@ class _PowerShell:
             for c in commands:
                 _on_time()
                 if j.deadline and time.monotonic() > j.deadline:
-                    raise _OutOfTime  # a script's judge: past its time, the line is judged as it was
+                    raise _OutOfTime  # a script's judge: past its time, what it refused up to here counts
                 try:
                     while saved and saved[0][0] < c["start"]:
                         j._note_fetched(_native_path(saved.pop(0)[1]))

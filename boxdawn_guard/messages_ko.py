@@ -15,6 +15,7 @@ _TABLE = (
     ("the guard could not read the code `{}` runs", "`{0}`: 실행할 코드를 차단기가 읽지 못했습니다"),
     ("commands nested too deep to read", "명령이 너무 깊게 겹쳐 있어 읽지 못했습니다"),
     ("this line takes too long to read", "이 명령은 읽는 데 너무 오래 걸려 다 읽지 못했습니다"),
+    ("`{}` takes too long to read", "`{0}`: 읽는 데 너무 오래 걸려 다 읽지 못했습니다"),
     ("the functions this line calls are too many or too deep to read",
      "이 명령이 부르는 함수가 너무 많거나 깊어 다 읽지 못했습니다"),
     ("too many values changed before the code that uses them",

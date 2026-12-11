@@ -114,6 +114,7 @@ RULES = {
     "remote.run": "a risky command run in a container or on another machine",
     "fetch.then_run": "something downloaded and run by the same command",
     "script.refused": "a script that runs a command the guard would refuse",
+    "script.too_slow": "a script that takes too long to read",
     "secret.read": "a secret file read",
     "secret.send": "a secret file sent out",
     "device.app_data": "adb uninstall removing an app and its data",

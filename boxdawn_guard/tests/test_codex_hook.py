@@ -161,6 +161,10 @@ def test_a_secret_ask_the_powershell_rules_raise_alone_is_a_deny(monkeypatch):
     ([("PowerShell", None, set()), ("Bash", "ask", {"name.runtime"})], None, False),
     ([("PowerShell", None, set()), ("Bash", "ask", {"git.reset_hard", "parse.unreadable"})], None, False),
     ([("PowerShell", None, set()), ("Bash", None, set())], None, False),
+    # a script too slow to read is not a shell's syntax it could not read
+    ([("PowerShell", "ask", {"script.too_slow", "script.refused", "rm.outside"}), ("Bash", None, set())], None, True),
+    ([("PowerShell", "ask", {"script.too_slow"}), ("Bash", None, set())], None, True),
+    ([("PowerShell", None, set()), ("Bash", "ask", {"script.too_slow"})], None, True),
 ])
 def test_which_asks_count(by_shell, rules, counts):
     rows = [(shell, {"permissionDecision": d} if d else {}, frozenset(r)) for shell, d, r in by_shell]

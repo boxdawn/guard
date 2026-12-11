@@ -246,15 +246,17 @@ def opencode_dirs(home: str) -> dict:
 
 
 def writes_opencode_off(path: str, *, cwd: str, home: str, opencode_dirs: Optional[dict] = None,
-                        windows: bool = os.name == "nt") -> bool:
+                        windows: bool = os.name == "nt", real_paths: Optional[dict] = None) -> bool:
     """Whether a change to `path` can turn this guard off in OpenCode (`_opencode_config`), by the path
     as text, read as `writes_guard_off` reads it, and by where it leads on this disk: a link or a
-    short (8.3) name of a file that is there is followed."""
+    short (8.3) name of a file that is there is followed. `real_paths`: where paths lead, kept there
+    for the next check (`_real_path`): a command that names a path from many folders, with OpenCode's
+    folders read for each, looks each up once."""
     readers = [lambda p: _path_text(p, cwd, home, windows=windows)]
     if not windows:
         readers.append(lambda p: _posix_text(p, cwd, home))
     if windows == (os.name == "nt"):
-        readers.append(lambda p: _real_text(p, cwd, home, windows))
+        readers.append(lambda p: _real_text(p, cwd, home, windows, real_paths))
     for read in readers:
         folders = {name: read(folder) for name, folder in (opencode_dirs or {}).items()}
         if _opencode_config(read(path), folders):
@@ -262,27 +264,34 @@ def writes_opencode_off(path: str, *, cwd: str, home: str, opencode_dirs: Option
     return False
 
 
-def _real_text(path: str, cwd: str, home: str, windows: bool) -> str:
+def _real_text(path: str, cwd: str, home: str, windows: bool, real_paths: Optional[dict] = None) -> str:
     """Where `path` leads on this disk (`_real_path`), read as the other readers read a path."""
-    real = _real_path(path, cwd, home)
+    real = _real_path(path, cwd, home, real_paths=real_paths)
     if not real:
         return ""
     return _path_text(real, cwd, home, windows=True) if windows else _posix_text(real, cwd, home)
 
 
-def _real_path(path: str, cwd: str, home: str, real_dirs: Optional[dict] = None) -> str:
+def _real_path(path: str, cwd: str, home: str, real_dirs: Optional[dict] = None,
+               real_paths: Optional[dict] = None) -> str:
     """Where `path` leads on this disk (`os.path.realpath`); "" for a path on another computer
-    (`_remote`), which is not looked up. `real_dirs`: see `_realpath`."""
+    (`_remote`), which is not looked up. `real_dirs`: see `_realpath`. `real_paths`: what this
+    gave for the same path from its drive (the path joined to `cwd`), kept there."""
     path = path.strip()
     if path == "~" or path.startswith(("~/", "~\\")):
         path = home + path[1:]
     full = os.path.join(cwd, path)
-    if _remote(full):
-        return ""
-    try:
-        return _realpath(full, real_dirs)
-    except (OSError, ValueError):
-        return ""
+    if real_paths is not None and full in real_paths:
+        return real_paths[full]
+    real = ""
+    if not _remote(full):
+        try:
+            real = _realpath(full, real_dirs)
+        except (OSError, ValueError):
+            pass
+    if real_paths is not None:
+        real_paths[full] = real
+    return real
 
 
 def _realpath(full: str, real_dirs: Optional[dict]) -> str:
