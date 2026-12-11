@@ -7,6 +7,7 @@
     <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-FSL--1.1--ALv2%20(source--available)-blue" alt="License: FSL-1.1-ALv2, source-available" /></a>
     <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, Linux" />
     <img src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Copilot%20CLI%20%7C%20Grok%20Build%20%7C%20Codex%20CLI%20%7C%20Antigravity%20CLI%20%7C%20OpenCode%20%7C%20Factory%20Droid-79A9E8" alt="Claude Code, GitHub Copilot CLI, Grok Build, OpenAI Codex CLI, Antigravity CLI, OpenCode, Factory Droid" />
+    <!-- TBD(ship): add Gemini CLI to this agents badge when the Gemini section ships -->
   </p>
   <p>
     <a href="#install">Install</a> ·
@@ -183,6 +184,38 @@ Tested with droid 1.29.0 on Linux (WSL) and Windows, installed from this marketp
 </details>
 
 <details>
+<summary><b>Gemini CLI</b></summary>
+
+Since 0.4.3X.  <!-- TBD: 출하 판 -->  Install the guard as a Gemini CLI extension:
+
+```
+gemini extensions install https://github.com/boxdawn/guard          # latest
+gemini extensions install https://github.com/boxdawn/guard --ref vX  # pinned  (TBD)
+```
+
+<!-- TBD(b1/a1): 설치·고정·업데이트 문단 (§10.8: --ref 태그=고정, ref 없음=HEAD 따름, --auto-update 는 조용히 업데이트). -->
+
+The same rules judge, before Gemini runs it:
+
+- each shell command (`run_shell_command`). On Windows Gemini runs commands in PowerShell (`pwsh.exe` where there is one, else Windows PowerShell), and the guard reads them as PowerShell; on macOS and Linux it reads them as Bash;
+- the file a `read_file`, `write_file` or `replace` call names. A read of a secret file by name is denied (and Gemini itself already refuses a `read_file` of `.env`, `.git` and the like as outside the workspace).
+
+Gemini CLI can ask: with someone there, it shows a confirmation dialog whose text is the hook's system message, which may not carry the guard's reason. With nobody there (`gemini -p`), an ask is a deny — a plain `-p` is not given the shell tool, and `-p --yolo` with an ask would otherwise wait with no one to answer. Messages are in English, or in Korean on a Korean system.
+
+When the guard fails, times out, or answers nothing, Gemini runs the command, so the guard's launcher denies when the guard program does not answer. This edition has no settings, takes no snapshots and keeps no record.
+
+**What to know:**
+
+- **A folder-wide search can show a secret file's contents.** Unlike in Claude Code, the guard does not trim Gemini's searches to leave secret files out. A shell search over a folder (`grep -r`, `Select-String -Path *`, `Get-ChildItem -Recurse -Force | Select-String`) can read `.env` and the like — a shell search whatever `.gitignore` says, and Gemini's own `grep_search` for any such file not in `.gitignore`. Reading or searching a secret file **by name** (`read_file`, `cat .env`, `Get-Content .env`, `grep pattern .env`) is denied.
+- **Shell mode (`!`).** A command typed after `!` in the TUI runs without the hook, so it is not judged — the "run it yourself" path.
+- **Turning it off.** Editing the installed extension's `hooks/hooks.json`, or disabling the hook in your Gemini settings, silently stops the hook from the next session (Gemini does not reload either while it runs); the guard denies writes to those files.
+- Gemini CLI 0.73.0 does not offer `read_many_files` to the model; the rule for it waits in case a later version does.
+
+Tested with Gemini CLI 0.73.0 on Windows (PowerShell 5.1) and on Linux (WSL), installed as an extension from a local git server, with a stand-in model: an ordinary command ran; a command the guard asks about was refused with nobody there; `git reset --hard` and a read of `.env`, `.env.local` and `.npmrc` by name were refused; and the model never received a secret value. Not run with a Google account.  <!-- TBD: 릴리스 빌드 macOS/Linux 한 줄 (gemini_runtime_test.py). -->
+
+</details>
+
+<details>
 <summary><b>For a team or company</b></summary>
 
 An administrator can turn the guard on for everyone with Claude Code's [managed settings](https://code.claude.com/docs/en/managed-settings): the file `/etc/claude-code/managed-settings.json` on Linux and WSL, `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `C:\Program Files\ClaudeCode\managed-settings.json` on Windows, or the same settings through MDM. As in [plugins for organizations](https://code.claude.com/docs/en/plugins/org):
@@ -221,6 +254,7 @@ Using the guard? Tell us in one line: [github.com/boxdawn/guard/discussions/141]
 | **Antigravity CLI** | Shell commands · workflow scripts (`run_workflow`) · the file a `read_file`, `write_file` or `edit_file` call names | Yes; in our tests also past an allow rule. With nobody there to approve (`--dangerously-skip-permissions`, Tool Permission `always-proceed` or `proceed-in-sandbox`) an ask becomes a deny | No | agy 1.5.25, Windows and Linux (WSL) · 1.5.26, macOS and Linux with a stand-in model, in the release build |
 | **OpenCode** | Shell commands · automations, when they are made · changes to OpenCode's config and plugin files | 2.x: yes; with nobody there (`opencode run`) an ask becomes a deny · 1.x: no; an ask is a deny with nobody there, otherwise OpenCode's own permissions decide | No | OpenCode 2.4.5 and 1.19.6, Windows and Linux · all five platforms with a stand-in model, in the release build |
 | **Factory Droid** | Commands (`Execute`) · the file a `Read`, `Create`, `Edit` or `ApplyPatch` call names · a `Grep` leaves secret files out · changing a Droid settings or plugin file | No. Droid takes no ask from a plugin: what the guard would ask about is refused | No | droid 1.29.0, Linux (WSL) and Windows · macOS and Linux with a stand-in model, in the release build |
+| **Gemini CLI** | Shell commands (`run_shell_command`) · the file a `read_file`, `write_file` or `replace` call names; a secret-file read by name is denied | Yes; with nobody there (`gemini -p`) an ask becomes a deny | No | Gemini CLI 0.73.0, Windows and Linux (WSL) with a stand-in model |
 
 Each agent's own limits are under its install steps above. The rules are the same everywhere.
 
@@ -271,6 +305,7 @@ Reading a secret file by name asks; sending one out is denied. That covers `.env
 This is a check on file names, not a sandbox. What it does not see:
 
 - **A shell search that reaches the file without naming it.** `rg`, `git grep`, `find -exec grep`, `xargs grep`, `sudo grep`, `command grep`, `env grep`, `time grep`, `exec grep`, `nohup grep`, a `grep` whose flags are in a variable and a `grep` inside `bash -c` or `eval` read `.env` with no decision. So does a `grep -r` with `--include`, or one on a line that gets a decision for another reason: those run as written. Links under `grep -R` are followed. Other recursive `grep` commands in Bash get `--exclude` flags after the name, which leave out these names in lower case, `.p12` and `.pfx` in any case, and `.ssh`, `.aws`, `.docker` and `.kube` folders below where the search starts. That also leaves out ordinary files there, and names like `.env.example` and `hosts.yml`. A search that names such a file on the line runs as written, because the flags would leave that file out too. A key file with a suffix such as `id_rsa.bak` is not left out, nor are Podman's `auth.json` and `~/.dockercfg`. A search whose only match was such a file finds nothing and exits with 1. A search that starts in one of those four folders asks. Turn off `keep_secrets_out_of_grep` in the plugin's settings and no flags are added; such a search still asks. BusyBox `grep` gets no flags. Nor does a `grep` that a deny or ask rule in your settings files would catch as written but not with the flags in, such as `Bash(grep -rn:*)`: Claude Code matches its deny and ask rules to the changed command, and the rule would stop working. The files read are the managed settings file, `settings.json` in your Claude folder, and `.claude/settings.json` and `.claude/settings.local.json` in the project. Rules given on the command line (`--settings`), by an SDK caller or by a policy outside these files are not seen, and the reading of a rule is close to Claude Code's, not the same. The `Grep` tool is different too: a search over a folder leaves these names out, in any case, and one that starts in or under `.ssh` or `.aws` asks, or is denied when nobody is there to answer. A network path is not looked up, so a link reached through one is not followed. More than the secrets is left out: `.env.example`, `id_rsa.pub` and source files with such names (`id_rsa.py`, `.env.ts`), all of a `.ssh` folder, what is under a folder named like `.env.d`, and the plain names `config`, `config.json`, `hosts.yml` and `.credentials.json` when the search starts in their folder. Claude Code has that tool by default on Windows. On macOS, Linux and WSL it searches with `grep` unless the tool is turned on.
+- **In Gemini CLI, a folder-wide search is not trimmed.** That edition adds none of the `--exclude` flags above, so a shell search over a folder, or Gemini's own `grep_search` for a file not in `.gitignore`, can reach `.env` and the like; reading or searching such a file by name is still denied. See the Gemini CLI section above.
 - A path put together while the code runs.
 - A value already in an environment variable, or a secret in a file with an ordinary name.
 
