@@ -300,7 +300,7 @@ RULE_IDS = frozenset({
     "code.inline_unknown_language", "code.inline_risky", "code.runtime", "code.stdin_runtime",
     "privilege.elevated", "privilege.su_runtime", "eval.runtime", "source.script",
     "destroy.by_design", "pipe.into_interpreter",
-    "redirect.runtime", "redirect.disk_device", "redirect.outside",
+    "redirect.runtime", "redirect.disk_device", "redirect.outside", "redirect.network",
     "rm.runtime", "rm.outside", "rm.project_root", "find.delete_outside", "find.delete",
     "dd.runtime", "dd.disk_device", "dd.outside", "dd.overwrite",
     "truncate.outside", "truncate.file", "chmod.recursive_outside", "sed.outside",
@@ -2977,7 +2977,11 @@ class _Judge:
         if "&" in op and dest_node.type == "number":
             return  # 2>&1
         dest = _value(dest_node, self.env)
-        self._output(dest)
+        if dest is not None and re.match(r"/dev/(tcp|udp)/.*/", dest, re.S):
+            # bash opens a connection for a name like `/dev/tcp/*/*` in a redirect (`tee` opens a file of that name)
+            self.flag("ask", "redirect.network", f"output is sent over the network to `{dest}`", "outside")
+        else:
+            self._output(dest)
         try:
             descriptor = node.child_by_field_name("descriptor")
             stdout = descriptor is None or descriptor.text == b"1"  # `>`, `>>`, `&>`, `1>`; not `2>`
@@ -3501,10 +3505,40 @@ class _Judge:
         operands = _operands(args, takes_value={"-e", "-f", "--expression", "--file"})
         has_script_flag = any(a in ("-e", "-f", "--expression", "--file") for a in args)
         files = operands if has_script_flag else operands[1:]
-        for target in files:
+        # `sed -i '' 's/a/b/' f`: macOS sed takes the empty word as `-i`'s (no backup copy), then the script
+        # and the file; GNU sed takes it as the script, then two files. The one word the two read apart edits
+        # nothing when no file of that name is there: GNU sed edits no file it cannot read (and an empty
+        # script changes none it can), macOS sed takes it as the script. Every other file is read as before.
+        first = next((i for i, a in enumerate(args) if a is None or not a.startswith("-") or a == "-"), None)
+        read_apart = (not has_script_flag and bool(files) and first is not None and first > 0
+                      and args[first] == "" and args[first - 1] == "-i")
+        for k, target in enumerate(files):
             if (where := self._where(target)) in ("outside", "unknown"):
+                if k == 0 and read_apart and not self._may_be_on_disk(target):
+                    continue
                 said = "a path known only at run time" if target is None else f"`{target}` outside the project"
                 self.flag("ask", "sed.outside", f"`sed -i` edits {said}", where)
+
+    def _may_be_on_disk(self, target: Value) -> bool:
+        """Whether something of that name may be there, from any folder the command may be in: a link counts,
+        a glob counts when it matches, a name known only at run time, `~user` or a folder known only at run
+        time counts, and so does a look at the disk that fails."""
+        if target is None or (target.startswith("~") and not (target == "~" or target.startswith("~/"))):
+            return True
+        if self._windows:
+            target = target.replace("\\", "/")
+        for base in self.workdirs:
+            if base is None and not (target.startswith(("/", "~")) or _posix(target) != target):
+                return True
+            path = self._native(self._absolute(target, base or self.cwd))
+            _on_time()
+            try:
+                if os.path.lexists(path) or (re.search(r"[*?\[]", target)
+                                             and any(True for _ in _timed(islice(iglob(path), 1)))):
+                    return True
+            except (OSError, ValueError):
+                return True
+        return False
 
     def _cp_mv(self, name: str, args: list[Value], depth: int) -> None:
         """A copy or move onto a path outside the project replaces the file

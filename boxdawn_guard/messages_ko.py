@@ -74,6 +74,7 @@ _TABLE = (
     ("output is written to a path known only at run time", "어느 파일에 쓰는지 미리 알 수 없습니다"),
     ("output overwrites the disk device `{}`", "디스크 장치를 덮어씁니다: `{0}`"),
     ("output is written to `{}` outside the project", "프로젝트 폴더 밖의 파일에 씁니다: `{0}`"),
+    ("output is sent over the network to `{}`", "출력을 네트워크로 보냅니다: `{0}`"),
     ("{} is written to a path known only at run time", "{0}: 실행해야만 알 수 있는 경로에 씁니다"),
     ("{} is written to `{}` outside the project", "{0}: 프로젝트 밖에 씁니다: `{1}`"),
     ("`{} -Force` replaces a path known only at run time", "`{0} -Force`: 실행해야만 알 수 있는 경로를 바꿔 씁니다"),
