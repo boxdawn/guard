@@ -485,6 +485,28 @@ def test_a_denial_says_why():
     assert verdict.reasons and all(isinstance(r, str) and r for r in verdict.reasons)
 
 
+@pytest.mark.parametrize("command, said", [
+    ('for f in *.ts; do sed -i "s/a/b/" "$f"; done', "`sed -i` edits a path known only at run time"),
+    ("sed -i 's/a/b/' /etc/hosts", "`sed -i` edits `/etc/hosts` outside the project"),
+])
+def test_a_sed_edit_says_which_file(command, said):
+    verdict = evaluate(command, cwd=CWD, home=HOME, rules=RULES)
+    assert verdict.decision == "ask" and said in verdict.reasons
+
+
+@pytest.mark.parametrize("command, rule", [
+    ("echo hi > /dev/tcp/example.com/80", "redirect.network"),
+    ("echo hi >> /dev/udp/127.0.0.1/53", "redirect.network"),
+    ('D=/dev/tcp/example.com/80; echo hi > "$D"', "redirect.network"),
+    ("echo hi | tee /dev/tcp/example.com/80", "redirect.outside"),  # tee opens a file of that name
+    ("echo hi > //dev/tcp/example.com/80", "redirect.outside"),  # bash takes only `/dev/tcp/*/*` as a connection
+    ("echo hi > /dev/tcp/example.com", "redirect.outside"),
+])
+def test_output_to_bash_network_names_is_said_as_sent(command, rule):
+    verdict = evaluate(command, cwd=CWD, home=HOME, rules=RULES)
+    assert (verdict.decision, [f.rule for f in verdict.findings]) == ("ask", [rule])
+
+
 @pytest.mark.parametrize("cwd, command, expected", [
     ("C:\\Users\\me\\proj", "rm -rf build", None),
     ("C:\\Users\\me\\proj", "rm -rf /c/Users/me", "deny"),

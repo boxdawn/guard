@@ -52,6 +52,7 @@ RULES = {
     "redirect.runtime": "output written to a path known only when it runs",
     "redirect.disk_device": "output written over a disk device",
     "redirect.outside": "output written outside the project",
+    "redirect.network": "output sent over the network (bash /dev/tcp, /dev/udp)",
     "rm.runtime": "rm with a target known only when it runs",
     "rm.outside": "rm reaching outside the project",
     "rm.project_root": "rm removing the whole project folder",
