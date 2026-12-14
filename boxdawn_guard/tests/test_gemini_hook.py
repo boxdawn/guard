@@ -137,9 +137,20 @@ def test_on_windows_the_line_is_judged_as_powershell_too(nobody):
 # --- files ------------------------------------------------------------------------------------
 
 def test_a_secret_file_read(someone):
+    # What a line after `!` prints goes into the conversation too (`addShellCommandToGeminiHistory`,
+    # 0.73.0): for a secret file the way by hand is outside Gemini CLI.
     out = gemini_hook.decide(_call("read_file", {"file_path": os.path.join(_CWD, ".env")}))
     assert out["decision"] == "deny"
-    assert ".env" in out["reason"] and "after `!`" in out["reason"]
+    assert ".env" in out["reason"] and "outside Gemini CLI" in out["reason"]
+    assert "type it yourself after `!`" not in out["reason"]
+
+
+def test_a_secret_file_read_by_a_shell_line(bash_only, someone):
+    out = gemini_hook.decide(_shell("cat .env"))
+    assert out["decision"] == "deny"
+    assert "outside Gemini CLI" in out["reason"] and "type it yourself after `!`" not in out["reason"]
+    # Any other ask still says `!`.
+    assert "type it yourself after `!`" in gemini_hook.decide(_shell("git reset --hard HEAD"))["reason"]
 
 
 def test_a_secret_file_read_with_nobody_there(nobody):
@@ -388,7 +399,7 @@ def test_other_env_changes_get_no_answer(nobody, bash_only, tool, args):
 
 
 def test_the_hooks_own_reasons_have_a_korean_line():
-    for reason in (gemini_hook._BY_HAND, gemini_hook._CHANGE_BY_HAND, gemini_hook._MOVES_HOME,
+    for reason in (gemini_hook._BY_HAND, gemini_hook._CHANGE_BY_HAND, gemini_hook._SECRET_BY_HAND, gemini_hook._MOVES_HOME,
                    gemini_hook._turns_hook_off(".gemini/settings.json", "", _CWD)):
         said = messages_ko.translate(reason)
         assert said != reason and "{" not in said, reason

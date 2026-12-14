@@ -192,6 +192,10 @@ _TABLE = (
      "make the change yourself if you mean it",
      "Gemini CLI 의 확인 창은 직접 정한 Gemini CLI 정책의 거절 규칙까지 넘어가므로, 이 차단기가 대신 물을 수 없습니다. "
      "바꾸려면 직접 고치세요"),
+    ("Gemini CLI's own prompt would set aside the deny rules of your Gemini CLI policy, so the guard cannot ask you, "
+     "and what a line after `!` prints goes to the model too: read it outside Gemini CLI if you mean it",
+     "Gemini CLI 의 확인 창은 직접 정한 Gemini CLI 정책의 거절 규칙까지 넘어가므로, 이 차단기가 대신 물을 수 없습니다. "
+     "`!` 뒤에 친 명령의 출력도 모델에게 가므로, 하려면 Gemini CLI 밖에서 직접 읽으세요"),
     ("at autonomy `{}`, Droid decides by itself whether to ask, so the guard cannot ask you: "
      "run it yourself if you mean it",
      "자율 수준 `{0}` 에서는 Droid 가 물을지 스스로 정해서, 이 차단기가 대신 물을 수 없습니다. 하려면 직접 실행하세요"),

@@ -20,7 +20,8 @@ Measured with Gemini CLI 0.73.0 on Windows (PowerShell 5.1) and Linux, a stand-i
   when a deny rule of the person's own Gemini CLI policy would have refused it, and with nobody
   there (`-p`) the run waits for an answer that never comes. So what the guard would ask is refused
   here, with how to do it by hand when someone is there: a line typed after `!` (Gemini CLI's shell
-  mode) runs without this hook.
+  mode) runs without this hook. Not for a secret file: what that line prints goes into the
+  conversation too.
 - Gemini CLI's policy judges the arguments a hook gives back in `hookSpecificOutput.tool_input`, not
   the model's: a grep given `--exclude` flags after its name could slip past a deny rule written for
   the line as the model sent it. So no search is changed here. A recursive `grep` in Bash that would
@@ -66,6 +67,12 @@ _BY_HAND = ("Gemini CLI's own prompt would set aside the deny rules of your Gemi
             "cannot ask you: type it yourself after `!` (Gemini CLI's shell mode) if you mean it")
 _CHANGE_BY_HAND = ("Gemini CLI's own prompt would set aside the deny rules of your Gemini CLI policy, so the guard "
                    "cannot ask you: make the change yourself if you mean it")
+# A secret file's contents: what a line after `!` prints goes into the conversation too
+# (`addShellCommandToGeminiHistory`, 0.73.0), so not there.
+_SECRET_BY_HAND = ("Gemini CLI's own prompt would set aside the deny rules of your Gemini CLI policy, so the guard "
+                   "cannot ask you, and what a line after `!` prints goes to the model too: read it outside Gemini "
+                   "CLI if you mean it")
+_SECRET_RULES = frozenset({"secret.read", "secret.send"})
 # The variable that moves Gemini CLI's home folder; any letter case, as Windows reads a variable's name.
 _HOME_VAR = "gemini_cli_home"
 _ENV_FILE = re.compile(r"(?i)(?<!\w)\.env(?![\w.-])")  # `.env` in a line; not `.env.example`, `process.env`
@@ -114,12 +121,13 @@ def _nobody_there(argv: list[str] | None) -> bool:
     return any(w in _PROMPT_FLAGS or w.startswith("--prompt=") for w in words)
 
 
-def _asked(reason: str | None, judge_unattended) -> dict:
-    """What would be asked, refused: with someone there, saying how to do it by hand; with nobody,
-    judged again for nobody being there, for its reason."""
+def _asked(reason: str | None, judge_unattended, rules: frozenset = frozenset()) -> dict:
+    """What would be asked, refused: with someone there, saying how to do it by hand (for a secret
+    file, not after `!`); with nobody, judged again for nobody being there, for its reason."""
     if not _nobody_there(_gemini_command_line()):
         from boxdawn_guard import command_hook
-        return _deny((reason or "Boxdawn guard") + "; " + command_hook._said([_BY_HAND], ()))
+        by_hand = _SECRET_BY_HAND if rules & _SECRET_RULES else _BY_HAND
+        return _deny((reason or "Boxdawn guard") + "; " + command_hook._said([by_hand], ()))
     again = judge_unattended() if judge_unattended else {}
     if again.get("permissionDecision") == "deny":
         return _deny(again.get("permissionDecisionReason"))
@@ -170,8 +178,8 @@ def _decide_shell(args: dict, cwd: str) -> dict | None:
         (command, shell, said, rules) for shell, said, rules in by_shell
         if shell == "PowerShell" and said.get("permissionDecision") == "ask" and rules & _READER_FAILED]
     if asks:
-        _, shell, said, _ = asks[0]
-        return _asked(said.get("permissionDecisionReason"), lambda: judge(shell, _UNATTENDED)[0])
+        _, shell, said, rules = asks[0]
+        return _asked(said.get("permissionDecisionReason"), lambda: judge(shell, _UNATTENDED)[0], rules)
     if _HOME_VAR in command.lower() and _ENV_FILE.search(command):
         return _refused(_MOVES_HOME, _BY_HAND)
     return None
@@ -196,13 +204,13 @@ def _decide_files(tool: str, paths: list[str], cwd: str) -> dict | None:
         return _said(command_hook.decide({"tool_name": tool, "tool_input": {"file_path": path}, "cwd": cwd,
                                           "permission_mode": mode}))
 
-    said_all = [(path, judge(path)) for path in paths]
-    for _, said in said_all:
+    said_all = [(path, said, command_hook.last_rules()) for path in paths for said in [judge(path)]]
+    for _, said, _ in said_all:
         if said.get("permissionDecision") == "deny":
             return _deny(said.get("permissionDecisionReason"))
-    for path, said in said_all:
+    for path, said, rules in said_all:
         if said.get("permissionDecision") == "ask":
-            return _asked(said.get("permissionDecisionReason"), lambda: judge(path, _UNATTENDED))
+            return _asked(said.get("permissionDecisionReason"), lambda: judge(path, _UNATTENDED), rules)
     return None
 
 
