@@ -2408,9 +2408,10 @@ class _Judge:
         return False
 
     def _climb_after_glob(self, target: str) -> Optional[str]:
-        """The path a `..` after a glob part leads to, each glob part being one name (left as `*` where no `..`
-        takes it away); "" when that cannot be told: `**` (any depth with globstar) or a `[` left open in its
-        part before the last `..`. None when no `..` comes after a glob part."""
+        """The path a `..` after a glob part leads to: a glob part is one name, so a `..` takes it away, and
+        a name under it too; a `..` reaching above the first glob part is kept, for `_where` to follow on disk.
+        "" when that cannot be told: `**` (any depth with globstar) or a glob part starting with `.` (in sh it
+        matches `..` too) before the last `..`. None when no `..` comes after a glob part."""
         if target.startswith("~/"):
             target = self.home + target[1:]
         parts = target.split("/")
@@ -2418,10 +2419,21 @@ class _Judge:
         if first is None or ".." not in parts[first + 1:]:
             return None
         last = len(parts) - 1 - parts[::-1].index("..")
-        if any("**" in p or re.search(r"\[[^\]]*$", p) for p in parts[first:last]):
+        if any(re.search(r"[*?\[]", p) and ("**" in p or p.startswith(".")) for p in parts[first:last]):
             return ""
-        marked = ["\0" if re.search(r"[*?\[]", p) else p for p in parts]
-        return posixpath.normpath("/".join(marked)).replace("\0", "*")
+        kept: list[str] = []
+        under = 0  # how many of the last kept parts are a glob part or lie under one
+        for p in parts[first:]:
+            if p in ("", "."):
+                continue
+            if p == ".." and under:
+                kept.pop()
+                under -= 1
+            else:
+                under += 1 if under or re.search(r"[*?\[]", p) else 0
+                kept.append(p)
+        path = "/".join(parts[:first] + kept) or ("/" if first else ".")
+        return path + "/" if target.endswith("/") and not path.endswith("/") else path
 
     def _settings_change(self, named: str, glob: bool, where: str) -> None:
         """Every caller of `_where` writes, removes or moves what it names (a secret file's place aside):

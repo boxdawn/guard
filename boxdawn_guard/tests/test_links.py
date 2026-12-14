@@ -229,6 +229,13 @@ def test_a_session_temp_folder_through_a_link_is_outside(repo, tmp_path, command
     assert evaluate(command, cwd=str(repo), home=str(home), rules=rules).decision == decision, command
 
 
+@pytest.mark.parametrize("command", ["mkdir -p own/b && rm -rf own/*/../../link/", "rm -rf own/*/../../link/../x",
+                                     "mkdir -p own/b && rm -rf own/*/../../link/sub"])
+def test_a_dotdot_after_a_glob_part_then_a_link(repo, command):
+    """`own/*/..` is `own` whatever matches; a link after that is followed, with a `/` or a `..` after it too."""
+    assert bash(command, repo) == "deny"
+
+
 def test_many_targets_stay_fast(repo):
     import time
     start = time.perf_counter()

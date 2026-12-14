@@ -684,10 +684,12 @@ def test_a_session_temp_folder_is_scratch_but_not_its_root(command, decision, ru
      "deny", ["rm.outside"]),
     ("mkdir -p ~/.claude/jobs/a1/tmp/x/a && echo '{}' > ~/.claude/jobs/a1/tmp/x/*/../../../../../settings.json",
      "ask", ["claude.settings", "redirect.outside"]),
-    # any depth (globstar) or an open bracket before the `..`: where it leads is not known
+    ("rm -rf x/[ab/../../../Documents", "deny", ["rm.outside"]),  # a `[` left open is the letter itself
+    # any depth (globstar), or a glob part starting with `.` (in sh it matches `..`): where it leads is not known
     ("rm -rf x/**/../../..", "deny", ["rm.runtime"]),
-    ("rm -rf x/[ab/../../../Documents", "deny", ["rm.runtime"]),
+    ("rm -rf x/.?/../y", "deny", ["rm.runtime"]),
     # still inside
+    ("rm -rf x/[/../y", None, []),
     ("rm -rf x/*/../y", None, []),
     ("rm -rf x/*/*/../../y", None, []),
     ("echo hi > ~/.claude/jobs/a1/tmp/x/*/../y.log", None, []),
@@ -697,6 +699,13 @@ def test_a_dotdot_after_a_glob_part_climbs_one_name_each(command, decision, rule
     also when the line makes the folder the glob matches before it."""
     v = evaluate(command, cwd=CWD, home=HOME, rules=RULES)
     assert (v.decision, [f.rule for f in v.findings]) == (decision, rules), command
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a drive's root stops `..` on Windows")
+def test_a_dotdot_after_a_glob_part_stops_at_the_drive_root():
+    for command in ["rm -rf C:/p/proj/a/*/../../../../../Windows", "rm -rf C:/p/proj/*/../../../.."]:
+        v = evaluate(command, cwd="C:/p/proj", home="C:/Users/me", rules=RULES)
+        assert (v.decision, [f.rule for f in v.findings]) == ("deny", ["rm.outside"]), command
 
 
 def test_a_fully_bypassed_suite_has_this_many_cases():
