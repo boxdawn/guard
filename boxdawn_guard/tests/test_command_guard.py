@@ -550,6 +550,76 @@ def test_copy_or_move_onto_outside(command, decision, rules):
     assert (v.decision, [f.rule for f in v.findings]) == (decision, rules), command
 
 
+@pytest.mark.parametrize("command, decision, rules", [
+    ("ln ~/.claude/settings.json /tmp/s && echo '{}' > /tmp/s", "ask", ["claude.settings", "ln.hard_outside"]),
+    ("ln ~/.bashrc x", "ask", ["ln.hard_outside"]),
+    ("ln -t /tmp ~/.bashrc", "ask", ["ln.hard_outside"]),
+    ("ln --target-directory=/tmp ~/.bashrc", "ask", ["ln.hard_outside"]),
+    ("ln ~/.bashrc ~/.profile /tmp", "ask", ["ln.hard_outside", "ln.hard_outside"]),
+    ('ln "$F" x', "ask", ["ln.hard_outside"]),
+    ("link ~/.bashrc x", "ask", ["ln.hard_outside"]),
+    ("gln ~/.bashrc x", "ask", ["ln.hard_outside"]),
+    ("cp -l ~/.bashrc x", "ask", ["ln.hard_outside"]),
+    ("cp -al ~/.claude ./c", "ask", ["claude.settings", "ln.hard_outside"]),
+    ("cp --link ~/.bashrc x", "ask", ["ln.hard_outside"]),
+    ("ln src/a.py b.py", None, []),
+    ("ln /tmp/x y", None, []),
+    ("cp -a ~/.bashrc x", None, []),
+])
+def test_a_hard_link_to_a_file_outside_asks(command, decision, rules):
+    """A hard link is one more name of the same file: a write through it changes that file."""
+    v = evaluate(command, cwd=CWD, home=HOME, rules=RULES)
+    assert (v.decision, [f.rule for f in v.findings]) == (decision, rules), command
+
+
+@pytest.mark.parametrize("command, decision, rules", [
+    ("ln -sf ~/x ~/.claude/settings.json", "ask", ["claude.settings"]),
+    ("ln -s ~/x/settings.json ~/.claude/", "ask", ["claude.settings"]),
+    ("ln -sf /etc/nginx/sites-available/a /etc/nginx/sites-enabled/", None, []),
+    ('ln -sf "$SSH_AUTH_SOCK" ~/.ssh/agent_sock', "ask", ["secret.read"]),
+    ("ln -s ../shared node_modules/shared", None, []),
+])
+def test_a_link_put_as_a_settings_file_asks(command, decision, rules):
+    v = evaluate(command, cwd=CWD, home=HOME, rules=RULES)
+    assert (v.decision, [f.rule for f in v.findings]) == (decision, rules), command
+
+
+@pytest.mark.parametrize("command, decision, rules", [
+    ("ln -s -t d ~/.claude && echo x > d/.claude/plugins/x", "ask", ["claude.settings", "link.same_command"]),
+    ("ln -st d ~/x && rm -rf d/x/y", "ask", ["link.same_command"]),
+    ("gln -s ~/x d && rm -rf d/y", "ask", ["link.same_command"]),
+    pytest.param("ln -s ~/x a/s && rm -rf a/s/../y", "ask", ["link.same_command"], marks=pytest.mark.skipif(
+        sys.platform == "win32", reason="on Windows a POSIX path with `..` is read as outside")),
+    ("mkdir -p d && ln -s /usr d/l && rm -rf d/*/../tmp", "ask", ["link.same_command"]),
+    ("ln -s ~/x a/s && cp f a/*/y", "ask", ["link.same_command"]),
+    ("ln -s ../x a/s && rm -rf a/s", None, []),
+    ("ln -s ../x a/s && rm -rf a/s*", None, []),
+])
+def test_a_path_through_a_link_the_line_makes_asks(command, decision, rules):
+    """Also after `-t`, with a `..` after the link, and where a glob part may match it."""
+    v = evaluate(command, cwd=CWD, home=HOME, rules=RULES)
+    assert (v.decision, [f.rule for f in v.findings]) == (decision, rules), command
+
+
+@pytest.mark.parametrize("command, decision, rules", [
+    ("tar -cf a.tar --remove-files ~/.bashrc", "ask", ["tar.outside"]),
+    ("tar -cf /tmp/a.tar --remove-files ~/.claude/settings.json", "ask", ["claude.settings", "tar.outside"]),
+    ("tar -cf a.tar --remove-files .", "ask", ["tar.outside"]),
+    ("tar -czf a.tgz --rem -C /etc hosts", "ask", ["tar.outside"]),
+    ("tar --create --file=a.tar --remove-files --directory ~ docs", "ask", ["tar.outside"]),
+    ("tar -cf a.tar --remove-files -C sub ../../x", "ask", ["tar.outside"]),
+    ("tar -cf a.tar --remove-files -T list.txt", "ask", ["tar.outside"]),
+    ("tar -cf a.tar --remove-files src", None, []),
+    ("tar -cf a.tar --remove-files /tmp/x", None, []),
+    ("tar -cf a.tar --exclude '*.o' --remove-files build", None, []),
+    ("tar -xf a.tar --remove-files", None, []),
+    ("tar -cf a.tar -C ~ docs", None, []),
+])
+def test_tar_remove_files_takes_away_what_it_packs(command, decision, rules):
+    v = evaluate(command, cwd=CWD, home=HOME, rules=RULES)
+    assert (v.decision, [f.rule for f in v.findings]) == (decision, rules), command
+
+
 @pytest.mark.parametrize("command, decision", [
     ("echo hi > ~/.claude/projects/p/memory/MEMORY.md", None),
     ("rm ~/.claude/projects/p/memory/old.md", None),

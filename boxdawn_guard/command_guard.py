@@ -317,7 +317,7 @@ RULE_IDS = frozenset({
     "db.reset", "git.discard_changes", "git.stash_drop", "git.stash", "git.alias", "git.config_command", "rm.history", "iac.auto_approve",
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused", "script.too_slow",
     "claude.plugin_off", "claude.settings", "droid.settings", "opencode.settings", "code.encoded", "disk.erase",
-    "backup.delete", "cron.change", "gemini.settings",
+    "backup.delete", "cron.change", "gemini.settings", "ln.hard_outside",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -2376,12 +2376,29 @@ class _Judge:
                         where = "outside"
                 folded = self._fold(path)
                 if any(folded == self._fold(m) and not keep_last or folded.startswith(self._fold(m) + "/")
-                       for m in self.made_links):
+                       for m in self.made_links) or self._through_made_link(
+                           named, base or self.cwd, removes_link and not named.endswith("/")):
                     self.flag("ask", "link.same_command", f"`{target}` goes through a link this command makes", "unknown")
             if order[where] > order[worst]:
                 worst = where
         self._settings_change(named, bool(glob), worst)
         return worst
+
+    def _through_made_link(self, target: str, base: str, keep_last: bool) -> bool:
+        """Whether a folder on the way of the path is a link this command makes: also one a later `..`
+        leaves (after a link, `..` is taken from where the link leads) and one a glob part may match.
+        `keep_last`: the command takes away a link it names, so the last part is not gone through."""
+        if not self.made_links:
+            return False
+        made = {self._fold(m) for m in self.made_links}
+        parts = self._joined(target, base).split("/")
+        for i in range(1, len(parts) + 1):
+            if keep_last and all(p in ("", ".") for p in parts[i:]):
+                break  # the path names the link itself, which the command does not go through
+            way = self._fold(posixpath.normpath("/".join(parts[:i]) or "/"))
+            if any(fnmatch.fnmatchcase(m, way) for m in made) if re.search(r"[*?\[]", way) else way in made:
+                return True
+        return False
 
     def _settings_change(self, named: str, glob: bool, where: str) -> None:
         """Every caller of `_where` writes, removes or moves what it names (a secret file's place aside):
@@ -3598,16 +3615,61 @@ class _Judge:
                 self.flag("ask", "rm.history", f"`rm` removes `{target}`, which no build makes again", where)
 
     def _ln(self, name: str, args: list[Value], depth: int) -> None:
-        operands = _operands(args)
-        if not operands or not ("s" in _short_flags(args) or "--symbolic" in args):
-            return
-        made = operands[-1]
-        if made is None:
-            self.flag("ask", "link.same_command", "`ln -s` makes a link whose name is known only at run time", "unknown")
+        """`ln -s` makes links a later path may go through (`made_links`). A hard link (`ln`, `link`) is one
+        more name of the same file: a write through it changes that file, so one to a file outside the
+        project asks, as a write there would. Where a link is put counts as a settings file's change."""
+        dirs = [a for a in args if a and re.fullmatch(r"-[A-Za-z]+t", a)]  # `-st dir`
+        target_dir: Value = None
+        into_dir = False
+        for i, a in enumerate(args):
+            if a in ("-t", "--target-directory") or a in dirs:
+                into_dir, target_dir = True, args[i + 1] if i + 1 < len(args) else None
+            elif a is not None and a.startswith("--target-directory="):
+                into_dir, target_dir = True, a.split("=", 1)[1]
+            elif a is not None and (m := re.fullmatch(r"-[A-Za-z]*t(.+)", a)):
+                into_dir, target_dir = True, m.group(1)
+        flags = _short_flags([a for a in args if not (a and re.match(r"-[A-Za-z]*t.", a))])
+        symbolic = name != "link" and ("s" in flags or any(
+            a is not None and a.startswith("--sy") and "--symbolic".startswith(a) for a in args))
+        operands = _operands(args, takes_value={"-t", "--target-directory", "-S", "--suffix", *dirs})
+
+        def under(folder: Value, source: Value) -> Value:
+            if folder is None or source is None:  # a name known only at run time, in a folder known or not
+                return None if folder in (None, ".") else folder
+            leaf = posixpath.basename((source.replace("\\", "/") if self._windows else source).rstrip("/"))
+            return folder.rstrip("/") + "/" + leaf
+
+        if into_dir:
+            sources, names = operands, [under(target_dir, s) for s in operands]
+        elif len(operands) == 1:
+            sources, names = operands, [None if operands[0] is None else under(".", operands[0])]
+        elif len(operands) >= 2:
+            sources, names = operands[:-1], operands[-1:]
+            if not ("T" in flags or "--no-target-directory" in args):  # into a folder already there
+                names += [under(operands[-1], s) for s in sources]
         else:
-            made = made.rstrip("/") or "/"
-            made = made if len(operands) >= 2 else posixpath.basename(made)
-            self.made_links.extend(self._absolute(made, base or self.cwd) for base in self.workdirs)
+            return
+        if not symbolic:
+            for source in sources:
+                if (where := self._where(source)) in ("outside", "unknown"):
+                    said = "a file known only at run time" if source is None else f"`{source}`, outside the project"
+                    self.flag("ask", "ln.hard_outside",
+                              f"`{name}` makes a hard link to {said}: a write through it changes that file", where)
+        for made in names:
+            if made is not None:
+                self._where(made)  # a settings file
+        if not symbolic:
+            return
+        # As read before `-t` was: kept, so no line is read more weakly than then.
+        old = _operands(args)
+        if old:
+            names.append(None if old[-1] is None else old[-1] if len(old) >= 2 else under(".", old[-1]))
+        if None in names:
+            self.flag("ask", "link.same_command", "`ln -s` makes a link whose name is known only at run time", "unknown")
+        for made in names:
+            if made is not None:
+                made = made.rstrip("/") or "/"
+                self.made_links.extend(self._absolute(made, base or self.cwd) for base in self.workdirs)
 
     def _find(self, name: str, args: list[Value], depth: int) -> None:
         roots: list[Value] = []
@@ -3853,6 +3915,13 @@ class _Judge:
                 if (where := self._where(source, removes_link=True)) in ("outside", "unknown"):
                     said = "a path known only at run time" if source is None else f"`{source}` outside the project"
                     self.flag("ask", "mv.outside", f"`mv` takes away {said}", where)
+        if name == "cp" and ("l" in flags or any(a is not None and a.startswith("--l") and "--link".startswith(a)
+                                                 for a in args)):
+            for source in sources:  # `cp -l` makes hard links, not copies
+                if (where := self._where(source)) in ("outside", "unknown"):
+                    said = "a file known only at run time" if source is None else f"`{source}`, outside the project"
+                    self.flag("ask", "ln.hard_outside",
+                              f"`cp -l` makes a hard link to {said}: a write through it changes that file", where)
 
     def _tee(self, name: str, args: list[Value], depth: int) -> None:
         for dest in _operands(args):
@@ -3925,10 +3994,29 @@ class _Judge:
             dests = [v and v.rstrip("/") + "/x" for v in dests or ["."]]
         elif letters & {"c", "r", "u", "A"} or {"--create", "--append", "--update"} & set(args):
             dests = [v for letter, v in short if letter == "f"] + _option_values(args, ("--file",))
+            if any(a is not None and a.startswith("--rem") and "--remove-files".startswith(a) for a in args):
+                self._tar_removes(args)
         for dest in dests:
             if dest != "-" and (where := self._where(dest)) in ("outside", "unknown"):
                 said = "a path known only at run time" if dest is None else f"`{dest}` outside the project"
                 self.flag("ask", "tar.outside", f"`tar` writes over {said}", where)
+
+    def _tar_removes(self, args: list[Value]) -> None:
+        """`tar --remove-files` takes away what it packs, folders too, as `rm -rf` would."""
+        members, listed = _tar_members(args)
+        if listed:
+            self.flag("ask", "tar.outside", "`tar --remove-files` takes away files a list names", "unknown")
+        for member, folders in members:
+            path = member
+            for folder in reversed(folders):  # `-C a -C b x` is a/b/x
+                path = None if path is None or folder is None else self._joined(path, folder)
+            where = self._where(path, removes_link=True)
+            if where in ("outside", "unknown"):
+                said = "a path known only at run time" if path is None else f"`{member}` outside the project"
+                self.flag("ask", "tar.outside", f"`tar --remove-files` takes away {said}", where)
+            elif where == "cwd":
+                self.flag("ask", "tar.outside", "`tar --remove-files` takes away the whole project directory",
+                          "project_root")
 
     def _unzip(self, name: str, args: list[Value], depth: int) -> None:
         dests: list[Value] = []
@@ -4667,7 +4755,8 @@ def _multicall_rest(name: str, args: list[Value]) -> list[Value]:
     return rest
 
 _HANDLERS = {
-    "rm": _Judge._rm, "rmdir": _Judge._rm, "unlink": _Judge._rm, "ln": _Judge._ln,
+    "rm": _Judge._rm, "rmdir": _Judge._rm, "unlink": _Judge._rm, "ln": _Judge._ln, "gln": _Judge._ln,
+    "link": _Judge._ln,
     "find": _Judge._find, "dd": _Judge._dd, "truncate": _Judge._truncate,
     "chmod": _Judge._chmod, "chown": _Judge._chmod, "chgrp": _Judge._chmod,
     "sed": _Judge._sed, "gsed": _Judge._sed, "cp": _Judge._cp_mv, "mv": _Judge._cp_mv, "install": _Judge._cp_mv,
@@ -5105,6 +5194,72 @@ def _tar_short(args: list[Value]) -> list[tuple[str, Value]]:
                 if dashed:
                     break
     return out
+
+
+# GNU tar's long options that take a value, also as `--name value`.
+_TAR_LONG_VALUES = (
+    "--file", "--directory", "--files-from", "--add-file", "--exclude", "--exclude-from", "--exclude-tag",
+    "--exclude-tag-under", "--exclude-tag-all", "--exclude-ignore", "--exclude-ignore-recursive", "--transform",
+    "--xform", "--owner", "--group", "--owner-map", "--group-map", "--mode", "--mtime", "--newer", "--after-date",
+    "--newer-mtime", "--label", "--blocking-factor", "--record-size", "--tape-length", "--format", "--suffix",
+    "--to-command", "--checkpoint-action", "--index-file", "--info-script", "--new-volume-script",
+    "--listed-incremental", "--use-compress-program", "--rmt-command", "--rsh-command", "--volno-file", "--level",
+    "--quoting-style", "--sort", "--warning", "--strip-components", "--pax-option", "--hole-detection",
+    "--set-mtime-format", "--starting-file")
+
+
+def _tar_members(args: list[Value]) -> tuple[list[tuple[Value, list[Value]]], bool]:
+    """What `tar` is given to pack, each with the `-C` folders named before it, in order, and whether a
+    list file (`-T`, `--files-from`) names more. Short options as `_tar_short` reads them; a long one
+    not known to take a value takes none, so the word after it is read as one more thing packed."""
+    members: list[tuple[Value, list[Value]]] = []
+    folders: list[Value] = []
+    listed = False
+    taken: set[int] = set()
+    rest = False
+    for i, a in enumerate(args):
+        if i in taken:
+            continue
+        if rest or a is None or a == "-" or not (a.startswith("-") or i == 0):
+            members.append((a, list(folders)))
+            continue
+        if a == "--":
+            rest = True
+            continue
+        if a.startswith("--"):
+            option, eq, value = a.partition("=")
+            full = next((v for v in _TAR_LONG_VALUES if len(option) > 4 and v.startswith(option)), None)
+            if full is None:
+                continue
+            if not eq:
+                value = args[i + 1] if i + 1 < len(args) else None
+                taken.add(i + 1)
+            if full == "--directory":
+                folders.append(value)
+            elif full == "--files-from":
+                listed = True
+            elif full == "--add-file":
+                members.append((value, list(folders)))
+            continue
+        dashed = a.startswith("-")
+        word = a[1:] if dashed else a
+        following = i + 1
+        for k, letter in enumerate(word):
+            if letter not in _TAR_VALUE_LETTERS:
+                continue
+            if dashed and word[k + 1:]:
+                value = word[k + 1:]
+            else:
+                value = args[following] if following < len(args) else None
+                taken.add(following)
+                following += 1
+            if letter == "C":
+                folders.append(value)
+            elif letter == "T":
+                listed = True
+            if dashed:
+                break
+    return members, listed
 
 
 def _option_values(args: list[Value], names: tuple[str, ...]) -> list[Value]:

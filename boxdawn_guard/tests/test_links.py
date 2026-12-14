@@ -183,6 +183,14 @@ def test_made_link_in_another_case_asks(repo):
     assert powershell("New-Item -ItemType Junction -Path X -Target ..\\home; Remove-Item -Recurse -Force x\\sub", repo) == "ask"
 
 
+def test_powershell_hard_link_to_a_file_outside_asks(repo, tmp_path):
+    outside = tmp_path / "home" / "f.txt"
+    assert powershell(f"New-Item -ItemType HardLink -Path x -Value '{outside}'", repo) == "ask"
+    assert powershell("New-Item -ItemType HardLink -Path x -Value own\\f.txt", repo) is None
+    settings = repo.parent / "nobody" / ".claude" / "settings.json"
+    assert powershell(f"New-Item -ItemType SymbolicLink -Path '{settings}' -Target own", repo) == "ask"
+
+
 def test_ln_with_one_operand_or_unknown_name_asks(repo):
     assert bash("ln -s ../home && rm -rf home/sub", repo) == "ask"
     assert bash('ln -s ../home "$N"', repo) == "ask"

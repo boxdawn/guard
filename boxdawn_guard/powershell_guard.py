@@ -1147,11 +1147,20 @@ class _PowerShell:
         a directory already there is kept."""
         kind = (b.get("itemtype") or ["File"])[0]
         names = b.get("name")
-        if kind and ("symboliclink".startswith(kind.lower()) or "junction".startswith(kind.lower())):
+        if kind and "hardlink".startswith(kind.lower()):
+            # one more name of the same file: a write through it changes that file
+            for v in b.get("value") or [None]:
+                if (where := self._where(v)) in ("outside", "unknown"):
+                    said = "a file known only at run time" if v is None else f"`{v}`, outside the project"
+                    self.j.flag("ask", "ln.hard_outside",
+                                f"`{raw}` makes a hard link to {said}: a write through it changes that file", where)
+        if kind and any(k.startswith(kind.lower()) for k in ("symboliclink", "junction", "hardlink")):
             for p in self._targets(c, b, "path") or ["."]:
                 t = _native_path(p if not names or p is None or names[0] is None else p.rstrip("/\\") + "/" + names[0])
                 if t is not None:
-                    self.j.made_links.extend(self.j._absolute(t, base or self.j.cwd) for base in self.j.workdirs)
+                    self._where(t)  # a settings file
+                    if not "hardlink".startswith(kind.lower()):
+                        self.j.made_links.extend(self.j._absolute(t, base or self.j.cwd) for base in self.j.workdirs)
         if b.get("force") is not True:
             return
         if kind is not None and kind.lower() == "directory":
