@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -196,6 +197,21 @@ FILTERS = (
 )
 
 
+def _gnu_grep() -> bool:
+    try:
+        return "GNU grep" in subprocess.run(["grep", "--version"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+_GNU_GREP = shutil.which("grep") is not None and os.name != "nt" and _gnu_grep()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux, where the exact check below must run")
+def test_on_linux_the_exact_check_runs():
+    assert _GNU_GREP
+
+
 @pytest.mark.skipif(shutil.which("grep") is None or os.name == "nt", reason="the system's grep, with no shell between")
 @pytest.mark.parametrize("filters", FILTERS)
 def test_a_filter_is_read_as_grep_reads_it(proj, filters):
@@ -207,7 +223,10 @@ def test_a_filter_is_read_as_grep_reads_it(proj, filters):
     quoted = " ".join(f"'{w}'" for w in words)
     said = refused(f"grep -rl {'' if '-e' in words else '-e KEY '}{quoted} .", proj)
     assert said or not secret, shown  # never quiet about one it shows
-    if "/" not in filters and "\\" not in filters and "[[" not in filters and "[^" not in filters:
+    # No more than it shows, where the system's grep is GNU grep, as the guard reads the filters
+    # (`grep_walk`). macOS's grep keeps to `--include` whatever comes before it, so there the guard
+    # may refuse one it does not show: GNU grep can be the one on the PATH there too.
+    if _GNU_GREP and "/" not in filters and "\\" not in filters and "[[" not in filters and "[^" not in filters:
         assert said == secret, shown
 
 
