@@ -1151,7 +1151,7 @@ class _PowerShell:
             # one more name of the same file: a write through it changes that file
             for v in b.get("value") or [None]:
                 if (where := self._where(v)) in ("outside", "unknown"):
-                    said = "a file known only at run time" if v is None else f"`{v}`, outside the project"
+                    said = "a path known only at run time" if v is None else f"`{v}` outside the project"
                     self.j.flag("ask", "ln.hard_outside",
                                 f"`{raw}` makes a hard link to {said}: a write through it changes that file", where)
         if kind and any(k.startswith(kind.lower()) for k in ("symboliclink", "junction", "hardlink")):

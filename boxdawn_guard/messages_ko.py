@@ -112,6 +112,12 @@ _TABLE = (
     # links
     ("`{}` goes through a link this command makes", "`{0}`: 이 명령이 만드는 링크를 거쳐 갑니다"),
     ("`ln -s` makes a link whose name is known only at run time", "`ln -s`: 실행해야만 이름을 알 수 있는 링크를 만듭니다"),
+    ("`{}` makes a hard link to a path known only at run time: a write through it changes that file",
+     "`{0}`: 실행해야만 알 수 있는 파일에 하드링크를 만듭니다. 그 링크로 쓰면 원래 파일이 바뀝니다"),
+    ("`{}` makes a hard link to `{}` outside the project: a write through it changes that file",
+     "`{0}`: 프로젝트 밖 파일에 하드링크를 만듭니다. 그 링크로 쓰면 원래 파일이 바뀝니다: `{1}`"),
+    ("`tar --remove-files` takes away files a list names", "`tar --remove-files`: 목록 파일에 적힌 파일을 지웁니다"),
+    ("`tar --remove-files` takes away the whole project directory", "`tar --remove-files`: 프로젝트 폴더 전체를 지웁니다"),
     # git
     ("`git push --force` rewrites history others share", "`git push --force`: 다른 사람과 공유하는 이력을 고칩니다"),
     ("`git push --force-with-lease` rewrites remote history", "`git push --force-with-lease`: 원격 이력을 고칩니다"),

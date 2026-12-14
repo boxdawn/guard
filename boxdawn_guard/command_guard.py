@@ -3652,7 +3652,7 @@ class _Judge:
         if not symbolic:
             for source in sources:
                 if (where := self._where(source)) in ("outside", "unknown"):
-                    said = "a file known only at run time" if source is None else f"`{source}`, outside the project"
+                    said = "a path known only at run time" if source is None else f"`{source}` outside the project"
                     self.flag("ask", "ln.hard_outside",
                               f"`{name}` makes a hard link to {said}: a write through it changes that file", where)
         for made in names:
@@ -3919,7 +3919,7 @@ class _Judge:
                                                  for a in args)):
             for source in sources:  # `cp -l` makes hard links, not copies
                 if (where := self._where(source)) in ("outside", "unknown"):
-                    said = "a file known only at run time" if source is None else f"`{source}`, outside the project"
+                    said = "a path known only at run time" if source is None else f"`{source}` outside the project"
                     self.flag("ask", "ln.hard_outside",
                               f"`cp -l` makes a hard link to {said}: a write through it changes that file", where)
 
