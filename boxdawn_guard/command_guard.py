@@ -40,11 +40,12 @@ from typing import Callable, Optional
 import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
 
-from boxdawn_guard import hook_time, secret_files
+from boxdawn_guard import grep_walk, hook_time, secret_files
 from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apart to load fast
     _CLAUDE_SETTINGS, _DEVICE_DRIVE, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS,
-    _path_text, _posix_text, _text_where, _turns_guard_off, changes_droid_off, changes_guard_off, opencode_dirs,
-    opencode_host, writes_droid_off, writes_guard_off, writes_opencode_off)
+    _path_text, _posix_text, _text_where, _turns_guard_off, changes_droid_off, changes_gemini_off,
+    changes_guard_off, gemini_host, gemini_settings, opencode_dirs, opencode_host, writes_droid_off,
+    writes_guard_off, writes_opencode_off)
 
 Value = Optional[str]  # None: only known at run time
 
@@ -315,7 +316,7 @@ RULE_IDS = frozenset({
     "db.reset", "git.discard_changes", "git.stash_drop", "git.stash", "git.alias", "git.config_command", "rm.history", "iac.auto_approve",
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused", "script.too_slow",
     "claude.plugin_off", "claude.settings", "droid.settings", "opencode.settings", "code.encoded", "disk.erase",
-    "backup.delete", "cron.change",
+    "backup.delete", "cron.change", "gemini.settings",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -2376,7 +2377,7 @@ class _Judge:
 
     def _settings_change(self, named: str, glob: bool, where: str) -> None:
         """Every caller of `_where` writes, removes or moves what it names (a secret file's place aside):
-        a Claude Code, Factory Droid or OpenCode settings or plugin file asks."""
+        a Claude Code, Factory Droid, OpenCode or Gemini CLI settings or plugin file asks."""
         # Paths read and where they lead, folders looked up, globs listed: once for both checks.
         looked: tuple = ({}, {}, {})
         # The `?` of a Windows device prefix (`//?/C:/…`, `\\?\C:\…`) is no glob: such a path with no
@@ -2400,6 +2401,14 @@ class _Judge:
             self.flag("ask", "opencode.settings",
                       f"`{named}` is an OpenCode config or plugin file: a change there can turn plugins and this "
                       "guard off", where)
+        if gemini_host() and not any(f.rule == "gemini.settings" for f in self.findings) \
+                and (gemini_settings(named)
+                     or self._turns_off(named, glob, looked, changes_gemini_off, gemini_settings)
+                     or written and self._from_one_folder(self._turns_off, named, False, looked,
+                                                          changes_gemini_off, gemini_settings)):
+            self.flag("ask", "gemini.settings",
+                      f"`{named}` is a Gemini CLI settings or extension file: a change there can turn hooks, "
+                      "extensions and this guard off", where)
 
     def _from_one_folder(self, change: Callable[..., bool], *args) -> bool:
         """`change(*args)` for a path whole from its drive: the same file from every folder the command
@@ -2688,13 +2697,22 @@ class _Judge:
             self.raw_args = outer_raw
         grep = posixpath.basename(name).lower()
         if depth == 0 and grep in secret_files.GREPS:
-            recursive, paths, includes = secret_files.grep_reads(args)
+            recursive, paths, includes, _ = secret_files.grep_reads(args)
             if grep == "rgrep" or recursive:
                 start = secret_files.grep_folder(paths, self.workdirs)
                 if start is not None:
                     self.flag("ask", "secret.read", f"`{name}` reads the secret file `{start}`", self._where(start))
                 elif not secret_files.grep_must_stay(args, paths, includes):
                     self.grep_ends.append(node.child_by_field_name("name").end_byte)
+        if gemini_host() and not any(f.rule == "secret.read" for f in self.findings):
+            # Its hook cannot leave secret files out of a search (`gemini_hook`): a look at what this one reads.
+            found = grep_walk.look(self, node, name, args, depth)
+            if found == grep_walk.NOT_KNOWN:
+                self.flag("ask", "secret.read", "the guard cannot look through all that this search covers, and it may show "
+                                                "secret files: add `--include`, or name the files or a smaller folder")
+            elif found is not None:
+                self.flag("ask", "secret.read", f"this search would show the secret file `{found}`: add `--include` or "
+                                                "name the files to search", self._where(found))
         final = self._final(name, args)[0]
         if final and final.lower() in secret_files.SENDERS:
             for n in _walk(node):  # `curl -d "$(cat .env)"`
@@ -4190,6 +4208,18 @@ class _Judge:
         self.flag("ask", "claude.plugin_off",
                   f"`claude {what}` turns a Claude Code plugin off in the sessions after this one; this guard is one")
 
+    def _gemini(self, name: str, args: list[Value], depth: int) -> None:
+        """Gemini CLI's own CLI, where this guard judges for it: an extension turned off stays off in
+        the sessions after this one, and this guard is one there. As `_claude`."""
+        words = [a for a in args if a is not None]
+        if not gemini_host() or any(w in ("-h", "--help") for w in words):
+            return
+        plain = [w for w in words if not w.startswith("-")]
+        at = next((i for i, w in enumerate(plain) if w in ("extensions", "extension")), None)
+        if at is not None and plain[at + 1:at + 2] in (["disable"], ["uninstall"]):
+            self.flag("ask", "gemini.settings", f"`gemini extensions {plain[at + 1]}` turns a Gemini CLI extension "
+                                                "off in the sessions after this one; this guard is one")
+
     def _diskutil(self, name: str, args: list[Value], depth: int) -> None:
         """macOS `diskutil`: a verb that erases or repartitions a disk or volume asks."""
         words = [a for a in args if a is not None and not a.startswith("-")]
@@ -4370,7 +4400,7 @@ _HANDLERS = {
     "podman": _Judge._infra, "podman-compose": _Judge._infra,
     "robocopy": _Judge._mirror, "lftp": _Judge._mirror, "gh": _Judge._gh, "firebase": _Judge._firebase,
     "ssh": _Judge._ssh, "sshpass": _Judge._sshpass, "claude": _Judge._claude, "diskutil": _Judge._diskutil,
-    "security": _Judge._security, "crontab": _Judge._crontab,
+    "security": _Judge._security, "crontab": _Judge._crontab, "gemini": _Judge._gemini,
     "tmutil": _Judge._backups, "vssadmin": _Judge._backups, "wbadmin": _Judge._backups, "wmic": _Judge._backups,
     "zfs": _Judge._backups, "zpool": _Judge._backups, "btrfs": _Judge._backups,
     "lvremove": _Judge._backups, "vgremove": _Judge._backups,

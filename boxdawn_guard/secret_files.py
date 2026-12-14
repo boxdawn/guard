@@ -80,12 +80,14 @@ def _long_is(flag: str, name: str, shortest: int = 0) -> bool:
     return flag == name or (len(flag) > 2 and fits == [name])
 
 
-def grep_reads(args: list) -> tuple[bool, list, bool]:
-    """(searches folders, the paths it is given, has `--include`), read like `grep` reads
+def grep_reads(args: list) -> tuple[bool, list, bool, list]:
+    """(searches folders, the paths it is given, has `--include`, its filters in order:
+    ("include", "exclude" or "exclude-dir", the glob or None)), read like `grep` reads
     them: bundles (`-rA2`, `-nd recurse`), shortened long options, a flag's value is not
     a flag, and the first word is the pattern unless `-e` or `-f` gave one."""
     recursive = includes = patterned = False
     words: list = []
+    filters: list = []
     i = 0
     while i < len(args):
         a = args[i]
@@ -105,6 +107,10 @@ def grep_reads(args: list) -> tuple[bool, list, bool]:
             recursive = recursive or _long_is(flag, "--recursive", 5) or _long_is(flag, "--dereference-recursive", 5)
             includes = includes or _long_is(flag, "--include", 5)
             patterned = patterned or _long_is(flag, "--regexp", 5) or _long_is(flag, "--file", 5)
+            for kind in ("include", "exclude", "exclude-dir", "exclude-from"):
+                if _long_is(flag, "--" + kind):
+                    glob = value if equals else args[i] if i < len(args) else None
+                    filters.append(("exclude", None) if kind == "exclude-from" else (kind, glob))
             i += 1 if takes else 0
         else:
             for at, letter in enumerate(a[1:], 1):
@@ -117,7 +123,7 @@ def grep_reads(args: list) -> tuple[bool, list, bool]:
                         i += 1
                     recursive = recursive or (letter == "d" and bool(value) and "recurse".startswith(value))
                     break
-    return recursive, words if patterned else words[1:], includes
+    return recursive, words if patterned else words[1:], includes, filters
 
 
 def grep_must_stay(args: list, paths: list, includes: bool) -> bool:

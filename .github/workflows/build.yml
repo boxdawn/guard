@@ -187,6 +187,13 @@ jobs:
           python3 plugin-opencode/pack.py plugin/dist opencode-src
           for d in opencode-src/*/; do npm pack "./$d" --pack-destination opencode > /dev/null; done
           ls -la opencode
+      # The Gemini CLI extension: one archive per build (plugin-gemini/pack.py).
+      # Gemini CLI takes the one for its OS and CPU from the release marked latest.
+      - name: assemble the Gemini CLI extension
+        run: |
+          set -eu
+          rm -rf gemini
+          python3 plugin-gemini/pack.py plugin/dist gemini
       - run: npm install -g @anthropic-ai/claude-code
       - run: claude plugin validate ./plugin && claude plugin validate .
       - uses: actions/upload-artifact@v4
@@ -220,6 +227,11 @@ jobs:
         with:
           name: boxdawn-guard-opencode
           path: opencode/*.tgz
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boxdawn-guard-gemini
+          path: gemini/*.tar.gz
           retention-days: 7
 
   # Real Claude Code sessions against the installed plugin. A stand-in for the
@@ -297,6 +309,35 @@ jobs:
         shell: bash
         run: python packaging/opencode_runtime_test.py opencode
 
+  # A real Gemini CLI session against the extension in this OS's archive; a
+  # stand-in for the model calls the tools, so nothing is paid for
+  # (packaging/gemini_runtime_test.py). Windows too: the hook starts another
+  # way there.
+  gemini-runtime:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    needs: plugin
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          name: boxdawn-guard-gemini
+          path: gemini
+      - name: a real Gemini CLI session against the installed extension
+        shell: bash
+        run: python packaging/gemini_runtime_test.py gemini
+
   # Real OpenAI Codex, GitHub Copilot CLI and Antigravity CLI sessions against
   # the trees the plugin job assembled for them, on macOS and Linux. A stand-in
   # for each model API answers inside the test, so no key is used and nothing
@@ -367,6 +408,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: boxdawn-guard-droid
+      - uses: actions/download-artifact@v4
+        with:
+          name: boxdawn-guard-gemini
+          path: gemini
       - name: tag matches the plugin version
         run: |
           v=$(python3 -c "import json; print(json.load(open('plugin/.claude-plugin/plugin.json'))['version'])")
@@ -379,6 +424,10 @@ jobs:
           vo=$(python3 -c "import json; print(json.load(open('plugin-opencode/package.json'))['version'])")
           if [ "$vo" != "$v" ]; then
             echo "::error::the OpenCode package version $vo differs from the plugin version $v"; exit 1
+          fi
+          vg=$(python3 -c "import json; print(json.load(open('plugin-gemini/gemini-extension.json'))['version'])")
+          if [ "$vg" != "$v" ]; then
+            echo "::error::the Gemini CLI extension version $vg differs from the plugin version $v"; exit 1
           fi
       # The Copilot plugin goes to its own public repository, one tag per
       # release, so this repository (which Claude Code clones for the
@@ -436,7 +485,7 @@ jobs:
           pre=""; case "$GITHUB_REF_NAME" in *-rc.*) pre="--prerelease" ;; esac
           # Not marked latest here: what installs from the release marked latest gets it when the
           # release PR is merged (npm-latest.yml marks it), as Claude Code users do.
-          gh release create "$GITHUB_REF_NAME" boxdawn-guard-plugin.zip boxdawn-guard-plugin.zip.sha256 \
+          gh release create "$GITHUB_REF_NAME" boxdawn-guard-plugin.zip boxdawn-guard-plugin.zip.sha256 gemini/*.tar.gz \
             $pre --latest=false --title "boxdawn-guard $GITHUB_REF_NAME" \
             --notes "Built from $GITHUB_SHA. sha256: $(cut -d' ' -f1 boxdawn-guard-plugin.zip.sha256)"
       - name: marketplace branch

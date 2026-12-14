@@ -47,6 +47,8 @@ elif sys.argv[1:2] == ["agy-hook"]:
     from boxdawn_guard.agy_hook import main
 elif sys.argv[1:2] == ["opencode-hook"]:
     from boxdawn_guard.opencode_hook import main
+elif sys.argv[1:2] == ["gemini-hook"]:
+    from boxdawn_guard.gemini_hook import main
 else:
     # An ordinary Write or Edit ends here, with the same no decision `command_hook` gives it,
     # before the judging code loads (most of the hook's time). Anything else reads on as before.

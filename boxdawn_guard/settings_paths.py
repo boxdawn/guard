@@ -7,6 +7,7 @@ can let an ordinary change through before the judging code loads (`ordinary_chan
 `packaging/guard_entry.py`), which is most of the hook's time."""
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import posixpath
@@ -366,6 +367,62 @@ def _opencode_config(text: str, folders: dict) -> bool:
                 or any(p in _OPENCODE_CODE_FOLDERS + ("node_modules",) for p in rest[:-1]):
             return True
     return False
+
+
+# Gemini CLI reads hooks, and settings that turn an extension's hooks (this guard's among them) off
+# (`hooksConfig`), from `settings.json` in the `.gemini` folder of the home folder and of a project the
+# person trusts (`trustedFolders.json`), and from the system's; it keeps its extensions, and which of
+# them are on, in `~/.gemini/extensions`. Measured with 0.73.0 (12-09, 12-10): the settings of either
+# folder and the file there that says which are on each turned an extension's hook off in the next
+# session without a word, and a changed hook file was run as it was. Names in small letters, as a
+# path's text is.
+_GEMINI_FILES = ("settings.json", "trustedfolders.json")
+_GEMINI_SYSTEM = (r"C:\ProgramData\gemini-cli",) if os.name == "nt" else \
+    ("/etc/gemini-cli", "/Library/Application Support/GeminiCli")
+# This guard's own folder (the hook's `env` in `plugin-gemini/hooks/hooks.json`: an extension linked from
+# elsewhere is not in `.gemini`), and files named for the session.
+_GEMINI_NAMED = ("BDX_GEMINI_EXT", "GEMINI_CLI_SYSTEM_SETTINGS_PATH", "GEMINI_CLI_SYSTEM_DEFAULTS_PATH",
+                 "GEMINI_CLI_TRUSTED_FOLDERS_PATH")
+
+
+def gemini_host() -> bool:
+    """Whether this guard judges for Gemini CLI (`gemini_hook` says so): only then are Gemini CLI's files
+    settings that can turn the guard off."""
+    return os.environ.get(_HOST) == "gemini"
+
+
+def gemini_settings(path: str) -> bool:
+    """A Gemini CLI settings or extension file (`_gemini_config`) or a glob that may name one, by its name."""
+    parts = [p for p in path.lower().split("/") if p not in ("", ".")]
+    return _gemini_config("/".join(parts), ()) or (parts[-2:-1] == [".gemini"] and any(
+        fnmatch.fnmatchcase(n, parts[-1]) for n in _GEMINI_FILES + ("extensions",)))
+
+
+def changes_gemini_off(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt",
+                       real_folders: Optional[dict] = None, looked: Optional[dict] = None,
+                       real_dirs: Optional[dict] = None) -> bool:
+    """As `changes_guard_off`, for a Gemini CLI settings or extension file (`_gemini_config`); for its
+    file tools too (`gemini_hook`)."""
+    places = _GEMINI_SYSTEM + tuple(os.environ[n] for n in _GEMINI_NAMED if os.environ.get(n, "").strip())
+    named = tuple({read(p) for p in places for read in (
+        lambda p: _path_text(p, cwd, home, windows=windows), lambda p: _posix_text(p, cwd, home))})
+    # A text with no `gemini` in it is not read further, unless one of those places has none either.
+    word = "gemini" if all("gemini" in p for p in named) else ""
+    return _changes(path, cwd, home, windows, real_folders, looked, word, lambda t: _gemini_config(t, named), real_dirs)
+
+
+def _gemini_config(text: str, named: tuple) -> bool:
+    """A Gemini CLI settings or extension file, by its path as text: `settings.json` or
+    `trustedFolders.json` in a `.gemini` folder, its `extensions` folder and anything in it, the
+    `.gemini` folder itself (for what can be put in it), and `named` (read the same way as `text`), the
+    files and folders named elsewhere, with anything in them."""
+    if any(text == p or text.startswith(p.rstrip("/") + "/") for p in named):
+        return True
+    if ".gemini" not in text:
+        return False  # most paths: no part named `.gemini`, so none of these
+    parts = [p for p in text.split("/") if p]
+    return parts[-1:] == [".gemini"] or (parts[-2:-1] == [".gemini"] and parts[-1] in _GEMINI_FILES) \
+        or any(a == ".gemini" and b == "extensions" for a, b in zip(parts, parts[1:]))
 
 
 def _text_where(text: str, cwd_text: str) -> str:
