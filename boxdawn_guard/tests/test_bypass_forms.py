@@ -1,5 +1,5 @@
 """Lines that went around rules the guard already had (found among cc-safety-net's own test
-commands, 2026-12-01): PowerShell started from a Bash line in the other ways it takes code
+commands, 2026-12-01; https://github.com/kenryu42/cc-safety-net, MIT License): PowerShell started from a Bash line in the other ways it takes code
 (`/c`, `-C`, `–Command`, a first word that is no option, `-EncodedCommand`), commands run
 through `unshare` or GNU `parallel`, and macOS disk erasing.
 

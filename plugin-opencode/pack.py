@@ -23,8 +23,8 @@ PLATFORMS = {"windows-x64": ("win32", "x64"), "macos-arm64": ("darwin", "arm64")
 def platform_package(name: str, version: str, os_name: str, cpu: str) -> dict:
     return {"name": f"{name}-{os_name}-{cpu}", "version": version,
             "description": f"The Boxdawn guard program for OpenCode on {os_name}-{cpu}; installed by {name}.",
-            "os": [os_name], "cpu": [cpu], "files": ["bin", "LICENSE.md"],
-            "license": "SEE LICENSE IN LICENSE.md", "homepage": "https://github.com/boxdawn/guard",
+            "os": [os_name], "cpu": [cpu], "files": ["bin", "LICENSE", "NOTICE"],
+            "license": "Apache-2.0", "homepage": "https://github.com/boxdawn/guard",
             "repository": {"type": "git", "url": "git+https://github.com/boxdawn/guard.git"}}
 
 
@@ -35,14 +35,15 @@ def main(dist: str, out: str) -> int:
     expected = {f"{name}-{o}-{c}" for o, c in PLATFORMS.values()}
     if set(plugin["optionalDependencies"]) != expected or set(plugin["optionalDependencies"].values()) != {version}:
         sys.exit(f"package.json optionalDependencies must be {sorted(expected)} at {version}")
-    licence = os.path.join(ROOT, "LICENSE.md")
+    licence = [os.path.join(ROOT, f) for f in ("LICENSE", "NOTICE")]
     for folder, (os_name, cpu) in PLATFORMS.items():
         src = os.path.join(dist, folder)
         if not os.path.isdir(src):
             sys.exit(f"missing build {src}")
         dst = os.path.join(out, f"{name.split('/')[-1]}-{os_name}-{cpu}")
         shutil.copytree(src, os.path.join(dst, "bin"))
-        shutil.copy(licence, dst)
+        for f in licence:
+            shutil.copy(f, dst)
         with open(os.path.join(dst, "package.json"), "w", encoding="utf-8") as f:
             json.dump(platform_package(name, version, os_name, cpu), f, indent=2)
             f.write("\n")
@@ -50,7 +51,8 @@ def main(dist: str, out: str) -> int:
     os.makedirs(dst)
     for file in ("index.js", "package.json", "README.md"):
         shutil.copy(os.path.join(HERE, file), dst)
-    shutil.copy(licence, dst)
+    for f in licence:
+        shutil.copy(f, dst)
     print(f"{name} {version}: {len(PLATFORMS) + 1} packages in {out}")
     return 0
 

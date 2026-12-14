@@ -29,4 +29,4 @@ Tested with OpenCode 2.4.5 and 1.19.6 on Windows and on Linux, installed by Open
 
 ## License
 
-[FSL-1.1-ALv2](LICENSE.md)
+[Apache-2.0](LICENSE), see also [NOTICE](NOTICE). Releases up to 0.4.39 were published under FSL-1.1-ALv2; you may also use them under Apache-2.0.

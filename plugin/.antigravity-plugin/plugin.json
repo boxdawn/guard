@@ -5,5 +5,5 @@
   "description": "Judges each shell command, and each secret file read or written by name, before Antigravity runs it: deny, ask, or no decision.",
   "author": "Boxdawn",
   "homepage": "https://github.com/boxdawn/guard",
-  "license": "FSL-1.1-ALv2"
+  "license": "Apache-2.0"
 }

@@ -4,7 +4,7 @@
   <p><strong>Checks each shell command your AI coding agent is about to run, and denies or asks about the risky ones with the reason. In Claude Code and Copilot CLI it can also bring back project files a command deleted.</strong></p>
   <p>
     <a href="https://github.com/boxdawn/guard/releases/latest"><img src="https://img.shields.io/github/v/release/boxdawn/guard?label=release" alt="Latest release" /></a>
-    <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-FSL--1.1--ALv2%20(source--available)-blue" alt="License: FSL-1.1-ALv2, source-available" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0" /></a>
     <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, Linux" />
     <img src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Copilot%20CLI%20%7C%20Grok%20Build%20%7C%20Codex%20CLI%20%7C%20Antigravity%20CLI%20%7C%20OpenCode%20%7C%20Factory%20Droid%20%7C%20Gemini%20CLI-79A9E8" alt="Claude Code, GitHub Copilot CLI, Grok Build, OpenAI Codex CLI, Antigravity CLI, OpenCode, Factory Droid, Gemini CLI" />
   </p>
@@ -343,6 +343,8 @@ What the guard sends, keeps and deletes: [PRIVACY.md](PRIVACY.md).
 
 ## License
 
-[FSL-1.1-ALv2](LICENSE.md). Source-available; each version becomes Apache 2.0 two years after its release.
+[Apache-2.0](LICENSE), see also [NOTICE](NOTICE). Releases up to 0.4.39 were published under FSL-1.1-ALv2; you may also use them under Apache-2.0.
+
+Contributions: [CONTRIBUTING.md](CONTRIBUTING.md). A way around the guard is reported privately: [SECURITY.md](SECURITY.md).
 
 Built by [Boxdawn](https://github.com/boxdawn).
