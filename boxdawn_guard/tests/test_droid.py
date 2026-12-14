@@ -11,7 +11,7 @@ import pytest
 
 pytest.importorskip("tree_sitter_bash")
 
-from boxdawn_guard import command_hook, messages_ko, secret_files  # noqa: E402
+from boxdawn_guard import command_hook, copilot_hook, messages_ko, secret_files  # noqa: E402
 
 CWD = "/home/me/proj"
 
@@ -209,16 +209,30 @@ def snapshots(monkeypatch):
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_droid_takes_no_snapshot_before_a_command(snapshots, mode):
+def test_droid_takes_a_snapshot_before_a_command_unless_undo_off(snapshots, mode, monkeypatch, tmp_path):
+    # Droid has no plugin settings: as in Copilot, a file in the data folder turns snapshots off.
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path))
     command_hook._snapshot_before(command_hook._as_claude(droid("Execute", mode, command="echo hi")), None)
-    assert snapshots == []
+    assert snapshots == ["echo hi"]
+    (tmp_path / copilot_hook.UNDO_OFF).write_text("")
+    command_hook._snapshot_before(command_hook._as_claude(droid("Execute", mode, command="echo off")), None)
     # Known by its mode alone too: a call that carries no Droid tool name.
     for tool in ("Bash", "PowerShell"):
-        command_hook._snapshot_before({**droid(tool, mode, command="echo hi")}, None)
-    assert snapshots == []
-    claude = {"tool_name": "Bash", "tool_input": {"command": "echo hi"}, "cwd": CWD, "permission_mode": "default"}
-    command_hook._snapshot_before(claude, None)
+        command_hook._snapshot_before({**droid(tool, mode, command="echo off")}, None)
     assert snapshots == ["echo hi"]
+    # Claude Code's own setting is not that file.
+    claude = {"tool_name": "Bash", "tool_input": {"command": "echo cc"}, "cwd": CWD, "permission_mode": "default"}
+    command_hook._snapshot_before(claude, None)
+    assert snapshots == ["echo hi", "echo cc"]
+
+
+def test_droid_takes_no_snapshot_before_a_denied_command(snapshots, monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path))
+    call = command_hook._as_claude(droid("Execute", "auto-high", command="git push --force origin main", summary="x"))
+    out = command_hook.decide(call)
+    assert said(out) == "deny"
+    command_hook._snapshot_before(call, out)
+    assert snapshots == []
 
 
 def test_droid_has_no_snapshot_in_place_of_an_ask(snapshots, monkeypatch):

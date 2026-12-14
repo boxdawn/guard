@@ -38,14 +38,12 @@ if (-not $keep -and -not ((Test-Path $dstId) -and ((Get-Content -Raw $srcId) -eq
 # background (the session does not wait). Without one this does nothing and
 # opens no connection.
 # With `undo` on (unless turned off), the first snapshot of the project, also in
-# the background. Copilot (`place.ps1 copilot`) has no plugin settings: there
-# undo is off while the data folder holds `undo-off` (copilot_hook.UNDO_OFF).
-# Factory Droid (`place.ps1 droid`) takes no snapshots.
+# the background. Copilot (`place.ps1 copilot`) and Factory Droid (`place.ps1 droid`)
+# have no plugin settings: there undo is off while the data folder holds
+# `undo-off` (copilot_hook.UNDO_OFF).
 # A drive root is never a project, and without its `\` it would name another folder.
-if ($args[0] -eq 'copilot') {
+if ($args[0] -in @('copilot', 'droid')) {
     $undoOn = -not (Test-Path (Join-Path $env:CLAUDE_PLUGIN_DATA 'undo-off'))
-} elseif ($args[0] -eq 'droid') {
-    $undoOn = $false
 } else {
     $undoOn = $env:CLAUDE_PLUGIN_OPTION_UNDO -notin @('false', '0', 'no')
 }

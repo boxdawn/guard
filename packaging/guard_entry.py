@@ -39,6 +39,8 @@ if sys.argv[1:2] == ["copilot-hook"]:
     from boxdawn_guard.copilot_hook import main
 elif sys.argv[1:2] == ["copilot-prompt"]:
     from boxdawn_guard.copilot_hook import prompt_main as main
+elif sys.argv[1:2] == ["droid-prompt"]:
+    from boxdawn_guard.copilot_hook import droid_prompt_main as main
 elif sys.argv[1:2] == ["cursor-hook"]:
     from boxdawn_guard.cursor_hook import main
 elif sys.argv[1:2] == ["codex-hook"]:

@@ -35,7 +35,8 @@ def test_droid_reads_its_own_manifest_at_the_plugin_version():
     claude = _json(_PLUGIN, ".claude-plugin", "plugin.json")
     assert manifest["name"] == claude["name"] == "boxdawn-guard"
     assert manifest["version"] == claude["version"]
-    # Droid takes hooks from hooks/hooks.json; skills call Claude Code's data folder.
+    # Droid takes hooks from hooks/hooks.json, and commands from commands/; skills call Claude Code's
+    # data folder.
     assert "hooks" not in manifest and "skills" not in manifest
     assert not os.path.exists(os.path.join(_DROID, "skills"))
 
@@ -82,9 +83,10 @@ def test_every_file_tool_the_tree_names_gets_a_decision(monkeypatch):
 
 def test_only_the_events_droid_runs():
     # Droid warns at every session about an event it does not know (PreSkillShellCommand); Claude
-    # Code's other entries (Antigravity's tools, the CI notice) have no place there.
+    # Code's other entries (Antigravity's tools, the CI notice) have no place there. UserPromptSubmit
+    # runs (measured with droid 1.29.0): it hands `/undo` its note (test_droid_undo.py).
     hooks = _json(_DROID, "hooks", "hooks.json")["hooks"]
-    assert set(hooks) == {"SessionStart", "PreToolUse"}
+    assert set(hooks) == {"SessionStart", "UserPromptSubmit", "PreToolUse"}
     assert len(hooks["PreToolUse"]) == 2
     ((hook,),) = [e["hooks"] for e in hooks["SessionStart"]]
     # Droid runs a hook command with sh on macOS and Linux, and on Windows with cmd (measured) or Git
@@ -137,15 +139,16 @@ def test_the_sh_launcher_runs_place_sh_with_droid(tmp_path):
     assert out.read_text() == "droid"
 
 
-def test_place_ps1_takes_no_first_snapshot_for_droid():
+def test_place_ps1_takes_droids_first_snapshot_unless_undo_off():
     with open(os.path.join(_PLUGIN, "scripts", "place.ps1"), encoding="utf-8") as f:
         ps1 = f.read()
-    assert "} elseif ($args[0] -eq 'droid') {\n    $undoOn = $false\n} else {" in ps1
+    assert ("if ($args[0] -in @('copilot', 'droid')) {\n"
+            "    $undoOn = -not (Test-Path (Join-Path $env:CLAUDE_PLUGIN_DATA 'undo-off'))\n} else {") in ps1
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="place.sh; place.ps1 starts a Windows program, which no "
                                                      "stand-in script can be")
-def test_place_sh_takes_no_first_snapshot_for_droid(tmp_path):
+def test_place_sh_takes_droids_first_snapshot_unless_undo_off(tmp_path):
     import platform
     import threading
     root, data, proj = tmp_path / "root", tmp_path / "data", tmp_path / "proj"
@@ -162,17 +165,20 @@ def test_place_sh_takes_no_first_snapshot_for_droid(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_PLUGIN_OPTION_")}
     env.update(CLAUDE_PLUGIN_ROOT=str(root), CLAUDE_PLUGIN_DATA=str(data), CLAUDE_PROJECT_DIR=str(proj))
 
-    def started(*args):
+    def started(*args, lines=2):
         seen.unlink(missing_ok=True)
         done = subprocess.run(["sh", str(root / "scripts" / "place.sh"), *args], env=env, capture_output=True,
                               text=True, timeout=60)
         assert done.returncode == 0, done.stderr
         for _ in range(100):  # the script starts them in the background
-            if seen.exists() and len(seen.read_text().splitlines()) == (1 if args else 2):
+            if seen.exists() and len(seen.read_text().splitlines()) == lines:
                 break
             threading.Event().wait(0.05)
         threading.Event().wait(0.3)  # a late undo-start would show here
         return sorted(seen.read_text().splitlines())
 
-    assert started() == sorted(["undo-clean", f"undo-start {proj}"])  # the same set-up sees one (Claude Code)
-    assert started("droid") == ["undo-clean"]
+    assert started() == sorted(["undo-clean", f"undo-start {proj}"])  # Claude Code
+    assert started("droid") == sorted(["undo-clean", f"undo-start {proj}"])
+    (data / "undo-off").write_text("")
+    assert started("droid", lines=1) == ["undo-clean"]
+    assert started(lines=2) == sorted(["undo-clean", f"undo-start {proj}"])  # not Claude Code's switch

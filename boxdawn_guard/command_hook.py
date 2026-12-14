@@ -25,7 +25,7 @@ import shutil
 import subprocess
 import sys
 
-from boxdawn_guard import block_log, hook_time, judgment_log, messages_ko, secret_files, undo
+from boxdawn_guard import block_log, copilot_hook, hook_time, judgment_log, messages_ko, secret_files, undo
 from boxdawn_guard.command_guard import Verdict, evaluate, evaluate_file_tool
 from boxdawn_guard.rules_bundle import load_stored
 from boxdawn_guard.powershell_guard import evaluate_powershell
@@ -308,7 +308,7 @@ _DROID_SPOKEN = {**{named: (tool,) for named, tool in _DROID_TOOLS.items()}, "Ex
 
 
 def _from_droid(payload: dict) -> bool:
-    """A call from Droid, by its tool name or its mode. Droid takes no snapshots."""
+    """A call from Droid, by its tool name or its mode."""
     mode = payload.get("permission_mode")
     return payload.get(_DROID_TOOL) is not None or (isinstance(mode, str) and mode in _DROID_MODES)
 
@@ -729,8 +729,11 @@ def _plain_repository(project: str) -> bool:
 
 def _snapshot_before(payload: dict, out: dict | None) -> None:
     """`undo` on: a snapshot of the project before a command that was not denied.
-    The decision is already made and stays as it is, whatever happens here."""
-    if not undo.enabled() or payload.get("tool_name") not in ("Bash", "PowerShell") or _from_droid(payload):
+    The decision is already made and stays as it is, whatever happens here. Droid has no plugin
+    settings: there undo is off while the data folder holds `copilot_hook.UNDO_OFF`, as in Copilot."""
+    if not undo.enabled() or payload.get("tool_name") not in ("Bash", "PowerShell"):
+        return
+    if _from_droid(payload) and not copilot_hook.undo_on(os.environ.get("CLAUDE_PLUGIN_DATA")):
         return
     if payload.get(_SNAPSHOT_TAKEN):
         return  # `decide` took it already, in place of an ask
