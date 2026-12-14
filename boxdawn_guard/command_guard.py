@@ -2851,6 +2851,12 @@ class _Judge:
                         self.run(" ".join(words), depth + 1)  # without -q parallel hands its line to a shell
                 return
             rest = _unwrap(name, args)
+            if name == "cross-env-shell":  # the rest, joined by spaces, goes to a shell
+                if None in rest:
+                    self.flag("ask", "code.runtime", f"`{name}` runs code known only at run time")
+                elif rest:
+                    self.run(" ".join(rest), depth + 1)
+                return
             if name == "env":
                 self._env(args, rest, depth, stdin_fed, stdin_text)
                 return
@@ -4642,7 +4648,8 @@ class _Judge:
 
 _MULTICALL = frozenset({"busybox", "toybox", "winpty"})  # `busybox rm …` runs its rm; `winpty rm …` runs rm
 # Run the rest of the line too, judged here in the code rather than in the fixed rules' wrappers.
-_MORE_WRAPPERS = frozenset({"unshare", "parallel"})
+# cross-env (npm) sets variables and runs the rest; cross-env-shell hands the rest to a shell.
+_MORE_WRAPPERS = frozenset({"unshare", "parallel", "cross-env", "cross-env-shell"})
 # macOS `diskutil` verbs that erase or repartition (lower case; `apfs …` by its second word).
 _DISKUTIL_ERASE = frozenset({
     "erasedisk", "erasevolume", "reformat", "zerodisk", "randomdisk", "secureerase", "eraseoptical",
@@ -6556,6 +6563,13 @@ def _unwrap(name: str, args: list[Value]) -> list[Value]:
         i = 0
         while i < len(args) and args[i] is not None and (args[i].startswith("-") or "=" in args[i]):
             i += 2 if args[i] in ("--chdir", "--unset") or re.fullmatch(r"-[iv0]*[uCS]", args[i]) else 1
+        return args[i:]
+    if name in ("cross-env", "cross-env-shell"):
+        # Every word with a name and `=` in it (`NODE_ENV=prod`, also `--x=1`) sets a variable, empty
+        # words are passed over, and the first other word is the command. It takes no options.
+        i = 0
+        while i < len(args) and args[i] is not None and (args[i] == "" or re.search(r"\w=", args[i])):
+            i += 1
         return args[i:]
     if name == "nice":
         return _strip_options(args, {"-n", "--adjustment"})
