@@ -208,6 +208,27 @@ def test_project_on_a_network_path_is_still_the_project(repo):
     assert evaluate("rm -rf link/sub", cwd=share, home=nobody, rules=RULES).decision == "deny"
 
 
+@pytest.mark.parametrize("command, decision", [
+    ("echo x > ~/.claude/jobs/a1/tmp/f", None),
+    ("rm -f ~/.claude/jobs/a1/tmp/out", None),  # the link itself
+    ("echo x > ~/.claude/jobs/a1/tmp/out/f", "ask"),
+    ("rm -rf ~/.claude/jobs/a1/tmp/out/", "deny"),
+    ("echo x > ~/.claude/jobs/b2/tmp/f", "ask"),
+    ("echo x > ~/.claude/jobs/b2/tmp/settings.json", "ask"),
+    ("echo x > ~/.claude/jobs/a1/tmp/../../b2/tmp/f", "ask"),
+    ("cd ~/.claude/jobs/b2/tmp && rm -rf x", "deny"),
+])
+def test_a_session_temp_folder_through_a_link_is_outside(repo, tmp_path, command, decision):
+    """A session's temp folder, or a folder in it, that is a link: where it leads counts."""
+    home = tmp_path / "me"
+    (home / ".claude" / "jobs" / "a1" / "tmp").mkdir(parents=True)
+    (home / ".claude" / "jobs" / "b2").mkdir(parents=True)
+    link(home / ".claude" / "jobs" / "a1" / "tmp" / "out", tmp_path / "home")
+    link(home / ".claude" / "jobs" / "b2" / "tmp", home / ".claude")
+    rules = dataclasses.replace(default_command_rules(), scratch_dirs=("~/.claude/jobs/*/tmp",))
+    assert evaluate(command, cwd=str(repo), home=str(home), rules=rules).decision == decision, command
+
+
 def test_many_targets_stay_fast(repo):
     import time
     start = time.perf_counter()

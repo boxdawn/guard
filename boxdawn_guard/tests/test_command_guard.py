@@ -647,6 +647,35 @@ def test_a_memory_folder_is_scratch_but_not_its_root(command, decision):
     assert decide(command) == decision, command
 
 
+@pytest.mark.parametrize("command, decision, rules", [
+    ("echo hi > ~/.claude/jobs/24e0837f/tmp/run.log", None, []),
+    ("cargo test > /home/me/.claude/jobs/24e0837f/tmp/run.log 2>&1", None, []),
+    ("cat > \"$HOME/.claude/jobs/a1/tmp/body.md\" <<'EOF'\nx\nEOF", None, []),
+    ("rm -f ~/.claude/jobs/a1/tmp/old.log", None, []),
+    ("cp a.md ~/.claude/jobs/a1/tmp/b.md", None, []),
+    ("cd ~/.claude/jobs/a1/tmp && echo x > f", None, []),
+    # the folder itself, what holds it and the rest of a session's folder are not scratch
+    ("rm -rf ~/.claude/jobs/a1/tmp", "deny", ["rm.outside"]),
+    ("rm -rf ~/.claude/jobs/a1/tmp/*", "deny", ["rm.outside"]),
+    ("cd ~/.claude/jobs/a1/tmp && rm -rf .", "deny", ["rm.outside"]),
+    ("rm -rf ~/.claude/jobs/a1", "deny", ["rm.outside"]),
+    ("rm -rf ~/.claude/jobs/*/tmp/x", "deny", ["rm.outside"]),
+    ("echo x > ~/.claude/jobs/a1/state.json", "ask", ["redirect.outside"]),
+    ("echo x > ~/.claude/jobs/a1/tmp/../state.json", "ask", ["redirect.outside"]),
+    ("cd ~/.claude/jobs/a1/tmp && echo x > ../state.json", "ask", ["redirect.outside"]),
+    ("echo x > ~/.claude/jobs/tmp/x", "ask", ["redirect.outside"]),
+    ("echo x > ~/.claude/jobs/a1/b/tmp/x", "ask", ["redirect.outside"]),
+    ("echo x > ~/.claude/jobs/a1/tmpx/f", "ask", ["redirect.outside"]),
+    # settings files ask by their name, in it too
+    ("echo x > ~/.claude/jobs/a1/tmp/../../../settings.json", "ask", ["claude.settings", "redirect.outside"]),
+    ("cat > ~/.claude/jobs/a1/tmp/t/.claude/settings.json <<'EOF'\n{}\nEOF", "ask", ["claude.settings"]),
+])
+def test_a_session_temp_folder_is_scratch_but_not_its_root(command, decision, rules):
+    """Claude Code gives each background session `~/.claude/jobs/<id>/tmp` ($CLAUDE_JOB_DIR/tmp)."""
+    v = evaluate(command, cwd=CWD, home=HOME, rules=RULES)
+    assert (v.decision, [f.rule for f in v.findings]) == (decision, rules), command
+
+
 def test_a_fully_bypassed_suite_has_this_many_cases():
     """The suite cannot quietly shrink."""
     assert len(DENY) >= 136 and len(ASK) >= 95 and len(NONE) >= 94
