@@ -118,10 +118,10 @@ File edits (`apply_patch`) and Codex's other tools get no decision. When the gua
 Since 0.4.35.
 
 ```
-agy plugin install https://github.com/boxdawn/guard-copilot/tree/v0.4.37/antigravity
+agy plugin install https://github.com/boxdawn/guard-copilot/tree/v0.4.39/antigravity
 ```
 
-agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.37`: it replaces the installed copy.
+agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.39`: it replaces the installed copy.
 
 The same rules judge, before agy runs it:
 
