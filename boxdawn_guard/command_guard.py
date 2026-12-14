@@ -1442,6 +1442,9 @@ class _Judge:
     task_depth: int = 0  # how deep in such calls the line's judge is reading now
     scripts_read: int = 0
     scripts_seen: set = field(default_factory=set)  # files this line's scripts were read from, once each
+    # `_task_file`'s look at each path on disk, once for the line: the text, _NO_FILE (not
+    # there) or None (not to be read).
+    task_files: dict = field(default_factory=dict)
     script_deadline: float = 0.0
     # The same three for a file on PowerShell's stdin (`pwsh -c - < x.ps1`, read since 0.4.34): a budget
     # of its own, so reading it never leaves unread a script versions up to 0.4.33 read.
@@ -3388,22 +3391,23 @@ class _Judge:
 
     def _task_file(self, folder: str, names: list[str], up: int = 0) -> Optional[tuple[str, str, str]]:
         """The first of `names` in `folder` (or up to `up` folders above it): its folder, its
-        path on disk and its text. None: not there, too long, or not to be read."""
+        path on disk and its text. None: not there, too long, or not to be read. Each path is
+        looked at once for the line (`make a; make b` reads the makefile once), and only a
+        file read counts against `_SCRIPTS_MOST`."""
         for _ in range(up + 1):
             for file_name in names:
                 native = self._native(self._absolute(file_name, folder))
-                if native.replace("\\", "/").startswith("//") or self.scripts_read >= _SCRIPTS_MOST:
+                if native.replace("\\", "/").startswith("//"):
                     return None
-                _on_time()
-                try:
-                    if not os.path.isfile(native):
-                        continue
-                    self.scripts_read += 1
-                    if os.path.getsize(native) > _SCRIPT_BYTES_MOST:
+                if native not in self.task_files:
+                    if self.scripts_read >= _SCRIPTS_MOST:
                         return None
-                    with open(native, "rb") as f:
-                        text = f.read(_SCRIPT_BYTES_MOST).decode("utf-8", "replace").lstrip("﻿")
-                except OSError:
+                    _on_time()
+                    self.task_files[native] = self._task_text(native)
+                text = self.task_files[native]
+                if text is _NO_FILE:
+                    continue
+                if text is None:
                     return None
                 return posixpath.dirname(self._absolute(file_name, folder)), native, text
             parent = posixpath.dirname(folder)
@@ -3411,6 +3415,19 @@ class _Judge:
                 break
             folder = parent
         return None
+
+    def _task_text(self, native: str):
+        """The text of the file at `native`; _NO_FILE: not there; None: too long or unreadable."""
+        try:
+            if not os.path.isfile(native):
+                return _NO_FILE
+            self.scripts_read += 1
+            if os.path.getsize(native) > _SCRIPT_BYTES_MOST:
+                return None
+            with open(native, "rb") as f:
+                return f.read(_SCRIPT_BYTES_MOST).decode("utf-8", "replace").lstrip("﻿")
+        except OSError:
+            return None
 
     def _make_texts(self, folders: list[str], files: list[str], targets: list[str],
                     assigns: dict[str, str]) -> list[tuple[str, str]]:
@@ -5548,6 +5565,7 @@ _FETCHED_MOST = 64   # downloads kept for one line; past that the line is not fo
 _FOLDERS_MOST = 32   # folders a relative name is tried in
 _LOOKS_MOST = 200    # redirects and `tee`s of one line that are looked through for a download
 _SCRIPTS_MOST = 8    # looks on disk for the shell scripts of one line
+_NO_FILE = object()  # `_Judge.task_files`: no file at that path
 _SCRIPT_FOLDERS_MOST = 4  # folders a script's name is looked for in
 _SCRIPT_SECONDS = 1.0  # for reading all the scripts of one line; past it a script left to read asks
 def _run_powershell(inner: "_Judge", text: str, parse: Optional[Callable]) -> None:

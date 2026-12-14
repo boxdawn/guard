@@ -258,3 +258,38 @@ def test_ordinary_makefiles_get_no_decision(project, makefile, command):
     write(project, "Makefile", makefile)
     write(project, "sub/Makefile", "all:\n\techo sub\n")
     assert judge(project, command).decision is None, command
+
+
+# ── each file is looked at once for the line ───────────────────────────────
+
+def _count_looks(monkeypatch):
+    looks = []
+    real = os.path.isfile
+
+    def isfile(path):
+        looks.append(os.path.basename(path))
+        return real(path)
+
+    monkeypatch.setattr(os.path, "isfile", isfile)
+    return looks
+
+
+def test_a_makefile_that_is_not_there_is_looked_for_once(project, monkeypatch):
+    # On a disk where each look is slow (macOS's /home), 200 calls took past the line's time.
+    looks = _count_looks(monkeypatch)
+    assert judge(project, " ".join(f"make t{i};" for i in range(200))).decision is None
+    for name in ("GNUmakefile", "makefile", "Makefile"):
+        assert looks.count(name) == 1, name
+
+
+def test_a_package_json_is_looked_for_once(project, monkeypatch):
+    write(project, "package.json", pkg(test="echo ok"))
+    looks = _count_looks(monkeypatch)
+    assert judge(project, "npm test; " * 50).decision is None
+    assert looks.count("package.json") == 1
+
+
+def test_a_makefile_read_again_does_not_use_up_the_files_a_line_reads(project):
+    write(project, "Makefile", "ok:\n\techo ok\nwipe:\n\t" + WIPE + "\n")
+    v = judge(project, "make ok; " * 12 + "make wipe")
+    assert v.decision == "ask" and "script.refused" in rules_of(v)
