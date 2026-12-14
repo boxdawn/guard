@@ -562,6 +562,9 @@ def test_copy_or_move_onto_outside(command, decision, rules):
     ("cp -l ~/.bashrc x", "ask", ["ln.hard_outside"]),
     ("cp -al ~/.claude ./c", "ask", ["claude.settings", "ln.hard_outside"]),
     ("cp --link ~/.bashrc x", "ask", ["ln.hard_outside"]),
+    ("ln -St ~/.bashrc x", "ask", ["ln.hard_outside"]),  # `-S t`: a suffix, no folder
+    ("ln --target . ~/.bashrc", "ask", ["ln.hard_outside"]),
+    ("ln --target-directory . ~/.bashrc", "ask", ["ln.hard_outside"]),
     ("ln src/a.py b.py", None, []),
     ("ln /tmp/x y", None, []),
     ("cp -a ~/.bashrc x", None, []),
@@ -592,8 +595,15 @@ def test_a_link_put_as_a_settings_file_asks(command, decision, rules):
         sys.platform == "win32", reason="on Windows a POSIX path with `..` is read as outside")),
     ("mkdir -p d && ln -s /usr d/l && rm -rf d/*/../tmp", "ask", ["link.same_command"]),
     ("ln -s ~/x a/s && cp f a/*/y", "ask", ["link.same_command"]),
+    ("ln -st. ~/x && rm -rf x/y", "ask", ["link.same_command"]),
+    ("ln -s --target . ~/x && rm -rf x/y", "ask", ["link.same_command"]),
+    ("cp -s ~/.bashrc x && echo bad > x", "ask", ["link.same_command"]),
+    ("cp -rs ~/docs d && echo bad > d/notes.txt", "ask", ["link.same_command"]),
+    ("ln -sf v1 cur && ln -sf v2 cur", "ask", ["link.same_command"]),  # into the folder `cur` leads to
     ("ln -s ../x a/s && rm -rf a/s", None, []),
     ("ln -s ../x a/s && rm -rf a/s*", None, []),
+    ("ln -sfn v1 cur && ln -sfn v2 cur", None, []),  # `-n`: replaced, not gone into
+    ("cp -rs src mirror && echo x > mirror/new.txt", None, []),  # links to files inside the project
 ])
 def test_a_path_through_a_link_the_line_makes_asks(command, decision, rules):
     """Also after `-t`, with a `..` after the link, and where a glob part may match it."""
@@ -609,6 +619,11 @@ def test_a_path_through_a_link_the_line_makes_asks(command, decision, rules):
     ("tar --create --file=a.tar --remove-files --directory ~ docs", "ask", ["tar.outside"]),
     ("tar -cf a.tar --remove-files -C sub ../../x", "ask", ["tar.outside"]),
     ("tar -cf a.tar --remove-files -T list.txt", "ask", ["tar.outside"]),
+    ("tar -cf a.tar --remove-files --checkpoint ~/docs", "ask", ["tar.outside"]),
+    ("tar --crea --remove-files -f a.tar ~/docs", "ask", ["tar.outside"]),
+    ("gtar -cf a.tar --remove-files ~/docs", "ask", ["tar.outside"]),
+    ("tar $OPTS --remove-files x", "ask", ["tar.outside"]),
+    ("tar -czf a.tgz --remove-files --checkpoint=1000 logs", None, []),
     ("tar -cf a.tar --remove-files src", None, []),
     ("tar -cf a.tar --remove-files /tmp/x", None, []),
     ("tar -cf a.tar --exclude '*.o' --remove-files build", None, []),
