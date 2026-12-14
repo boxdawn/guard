@@ -119,6 +119,7 @@ jobs:
           done
           # upload-artifact drops the executable bit
           chmod +x plugin/dist/*/bdxguard plugin/dist/*/bdxguard.exe plugin/scripts/place.sh
+          cp LICENSE NOTICE plugin/
           (cd plugin && zip -qr ../boxdawn-guard-plugin.zip .)
           sha256sum boxdawn-guard-plugin.zip | tee boxdawn-guard-plugin.zip.sha256
           ls -la boxdawn-guard-plugin.zip
@@ -468,7 +469,8 @@ jobs:
           tar -xzf boxdawn-guard-codex.tar.gz -C dist-repo/codex
           tar -xzf boxdawn-guard-antigravity.tar.gz -C dist-repo/antigravity
           tar -xzf boxdawn-guard-droid.tar.gz -C dist-repo/droid
-          cp LICENSE.md dist-repo/
+          cp LICENSE NOTICE dist-repo/
+          for d in plugin codex antigravity droid; do cp LICENSE NOTICE "dist-repo/$d/"; done
           printf '%s\n' "# Boxdawn guard for GitHub Copilot CLI, OpenAI Codex CLI, Antigravity CLI and Factory Droid" "" \
             "Built files only: plugin/ for Copilot CLI, codex/ for Codex CLI, antigravity/ for Antigravity CLI, droid/ for Factory Droid. Source, install steps and limits: https://github.com/boxdawn/guard" \
             "" "This build: $GITHUB_REF_NAME, from boxdawn/guard $GITHUB_SHA." > dist-repo/README.md

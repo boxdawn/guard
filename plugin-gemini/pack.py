@@ -41,7 +41,8 @@ def main(dist: str, out: str) -> int:
         with tarfile.open(path, "w:gz") as tar:
             for name in FILES:
                 tar.add(os.path.join(HERE, *name.split("/")), arcname=name, filter=_plain)
-            tar.add(os.path.join(ROOT, "LICENSE.md"), arcname="LICENSE.md", filter=_plain)
+            for name in ("LICENSE", "NOTICE"):
+                tar.add(os.path.join(ROOT, name), arcname=name, filter=_plain)
             tar.add(src, arcname=f"dist/{folder}", filter=_plain)
         print(f"{path} {os.path.getsize(path)}")
     return 0
