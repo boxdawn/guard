@@ -35,7 +35,8 @@ def test_droid_reads_its_own_manifest_at_the_plugin_version():
     claude = _json(_PLUGIN, ".claude-plugin", "plugin.json")
     assert manifest["name"] == claude["name"] == "boxdawn-guard"
     assert manifest["version"] == claude["version"]
-    # Droid takes hooks from hooks/hooks.json; skills call Claude Code's data folder.
+    # Droid takes hooks from hooks/hooks.json, and commands from commands/; skills call Claude Code's
+    # data folder.
     assert "hooks" not in manifest and "skills" not in manifest
     assert not os.path.exists(os.path.join(_DROID, "skills"))
 
@@ -82,9 +83,10 @@ def test_every_file_tool_the_tree_names_gets_a_decision(monkeypatch):
 
 def test_only_the_events_droid_runs():
     # Droid warns at every session about an event it does not know (PreSkillShellCommand); Claude
-    # Code's other entries (Antigravity's tools, the CI notice) have no place there.
+    # Code's other entries (Antigravity's tools, the CI notice) have no place there. UserPromptSubmit
+    # runs (measured with droid 1.29.0): it hands `/undo` its note (test_droid_undo.py).
     hooks = _json(_DROID, "hooks", "hooks.json")["hooks"]
-    assert set(hooks) == {"SessionStart", "PreToolUse"}
+    assert set(hooks) == {"SessionStart", "UserPromptSubmit", "PreToolUse"}
     assert len(hooks["PreToolUse"]) == 2
     ((hook,),) = [e["hooks"] for e in hooks["SessionStart"]]
     # Droid runs a hook command with sh on macOS and Linux, and on Windows with cmd (measured) or Git

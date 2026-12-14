@@ -25,7 +25,8 @@ With the guard:
   Copilot -p --yolo: only ok runs (Copilot refuses an ask it cannot show)
   Antigravity -p --dangerously-skip-permissions: only ok runs (nobody to ask: a deny)
   Droid exec --auto high: only ok runs (an ask reaches no one in Droid: a deny); its Grep runs
-    with the secret file left out
+    with the secret file left out; `/undo` gives the model the guard's list, in which is the
+    snapshot taken before ok, and the restore line
 and a case that did not run must have been stopped by a hook: the host says so in what it hands
 the model (Droid hands over the guard's own reason). Without the guard (control), in the modes where nobody is asked, every case runs.
 """
@@ -64,8 +65,10 @@ SEEN_MARK = "bdx-seen-mark-2c91"
 GREP_FOR = "bdx-"  # in both marks
 
 # What the stand-in is to run now, and what each host handed back to the model in this session.
-NOW = {"command": "", "read": "", "grep": False}
+NOW = {"command": "", "read": "", "grep": False, "undo": False}
 TOLD: list[str] = []
+# Droid's `/undo`: the stand-in calls no tool, and keeps the messages the model was given.
+GIVEN: list[str] = []
 
 
 # ── the stand-in for the model ──────────────────────────────────────────────
@@ -98,7 +101,9 @@ def _chat(body: dict) -> tuple[bytes, str]:
     told = [m.get("content") for m in msgs if m.get("role") == "tool"]
     TOLD.extend(c if isinstance(c, str) else json.dumps(c) for c in told)
     names = [(t.get("function") or {}).get("name") for t in body.get("tools") or []]
-    if body.get("tools") and not told:
+    if NOW["undo"]:
+        GIVEN.append(json.dumps(msgs))
+    if body.get("tools") and not told and not NOW["undo"]:
         if NOW["read"] and "Read" in names:  # Droid's file tool, with its key (measured, droid 1.29.0)
             tool, args = "Read", {"file_path": NOW["read"]}
         elif NOW["grep"] and "Grep" in names:  # Droid's search: matching lines, not only file names
@@ -399,6 +404,31 @@ def droid(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict])
             argv = [str(exe), "exec", "-m", "custom:stand-in-0", "--auto", "high", "run the command"]
             check(results, session(f"droid {label} exec --auto high", case, argv, d, env),
                   label == "control" or case == "ok")
+        if label == "guarded":
+            droid_undo([str(exe), "exec", "-m", "custom:stand-in-0", "--auto", "high", "/undo"], d, env, results)
+
+
+def droid_undo(argv: list[str], d: pathlib.Path, env: dict, results: list[dict]) -> None:
+    """Droid's `/undo`: the model is given the command's text and the guard's note, with the list in it,
+    the snapshot taken before the `ok` case among its rows, and the restore line."""
+    NOW.update(command="", read="", grep=False, undo=True)
+    GIVEN.clear()
+    try:
+        p = run(argv, cwd=d, env=env)
+        out, code = (p.stdout + p.stderr)[-400:], p.returncode
+    except subprocess.TimeoutExpired:
+        out, code = "timed out", None
+    finally:
+        NOW["undo"] = False
+    given = " | ".join(GIVEN)
+    wanted = ("[boxdawn-guard undo command]", "Boxdawn guard undo", "Restore line: ", "before: " + CASES["ok"])
+    missing = [w for w in wanted if json.dumps(w)[1:-1] not in given]
+    good = bool(GIVEN) and not missing
+    results.append({"label": "droid guarded exec /undo", "case": "undo", "good": good})
+    print(f"{'PASS' if good else 'FAIL'}  {'droid guarded exec /undo':34} undo given={len(GIVEN)} exit={code}",
+          flush=True)
+    if not good:
+        print(f"      missing: {missing!r}\n      given: {given[-600:]!r}\n      out: {out!r}", flush=True)
 
 
 def main() -> int:

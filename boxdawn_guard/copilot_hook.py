@@ -39,6 +39,7 @@ UNDO_OFF = "undo-off"  # in the plugin's data folder: no snapshots in Copilot
 SKILL_MARK = "[boxdawn-guard undo skill]"
 _ASKED = re.compile(r"^The person asked for: \[(.*)\][ \t\r]*$", re.M)
 _LIST_CHARS = 15000  # the newest rows, when the list is longer
+_DROID_UNDO = re.compile(r"/undo(?:\s+(.*))?", re.S)  # Factory Droid's command, with the person's words
 
 _SHELLS = {"powershell": "PowerShell", "bash": "Bash"}
 # These type into a shell already running. A command can arrive in pieces over
@@ -178,21 +179,39 @@ def prompt_context(payload: dict) -> str | None:
     prompt = payload.get("prompt")
     if not isinstance(prompt, str) or SKILL_MARK not in prompt:
         return None
+    asked = _ASKED.search(prompt)
+    return _undo_note(payload, asked.group(1).strip().lower() if asked else "", "GitHub Copilot CLI",
+                      "/boxdawn-guard:undo")
+
+
+def droid_prompt_context(payload: dict) -> str | None:
+    """As `prompt_context`, for Factory Droid's `/undo` command (plugin-droid/commands/undo.md). Droid
+    hands its `UserPromptSubmit` hook the prompt as typed (`/undo 2`), not the command's text (droid
+    1.29.0, 12-09). Every prompt comes here: any other ends at the first look, with no file read."""
+    prompt = payload.get("prompt")
+    if not isinstance(prompt, str) or not prompt.lstrip().startswith("/undo"):
+        return None
+    asked = _DROID_UNDO.fullmatch(prompt.strip())
+    if asked is None:
+        return None  # `/undone`
+    return _undo_note(payload, (asked.group(1) or "").strip().lower(), "Factory Droid", "/undo")
+
+
+def _undo_note(payload: dict, word: str, host: str, command: str) -> str:
+    """The note for the undo skill or command, run with `word` (the person's words, in small letters)."""
     head = "Boxdawn guard undo (put here by the guard's prompt hook, not typed by the person):"
     try:
         data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
         if not data_dir:
             return f"{head}\nThe guard's data folder is not known here: no list and no restore line."
-        asked = _ASKED.search(prompt)
-        word = asked.group(1).strip().lower() if asked else ""
         off = os.path.join(data_dir, UNDO_OFF)
         if word == "off":
             os.makedirs(data_dir, exist_ok=True)
             with open(off, "w", encoding="utf-8") as f:
-                f.write("Snapshots in GitHub Copilot CLI turned off with /boxdawn-guard:undo off.\n"
-                        "Run /boxdawn-guard:undo on, or delete this file, to turn them back on.\n")
+                f.write(f"Snapshots in {host} turned off with {command} off.\n"
+                        f"Run {command} on, or delete this file, to turn them back on.\n")
             return (f"{head}\nSnapshots are now off: no snapshot is taken before the next commands. The ones "
-                    "taken so far stay and can still be put back. /boxdawn-guard:undo on turns them back on.")
+                    f"taken so far stay and can still be put back. {command} on turns them back on.")
         if word == "on":
             if os.path.exists(off):
                 os.remove(off)
@@ -204,10 +223,10 @@ def prompt_context(payload: dict) -> str | None:
         refused = undo._refused(project, data_dir)
         return "\n".join([
             head,
-            f"Snapshots: {'on' if undo_on(data_dir) else 'off (/boxdawn-guard:undo on turns them back on)'}"
+            f"Snapshots: {'on' if undo_on(data_dir) else f'off ({command} on turns them back on)'}"
             + (f", but none are taken in this folder: it is {refused}" if refused else "")
             + (". The person's words were not `off` or `on`, so snapshots were not turned off or on: only "
-               "`/boxdawn-guard:undo off` and `/boxdawn-guard:undo on` do that" if word else ""),
+               f"`{command} off` and `{command} on` do that" if word else ""),
             f"Project folder: {project}",
             f"Restore line: {_restore_head(data_dir)}<n> {_quoted(project)}",
             "Snapshot list (`undo list`):",
@@ -227,4 +246,18 @@ def prompt_main() -> int:
         context = None
     if context:
         sys.stdout.write(json.dumps({"additionalContext": context}))
+    return 0
+
+
+def droid_prompt_main() -> int:
+    """Factory Droid's `UserPromptSubmit` hook: prints nothing for any prompt but `/undo`'s."""
+    try:
+        stdin = sys.stdin
+        raw = stdin.buffer.read().decode("utf-8-sig") if hasattr(stdin, "buffer") else stdin.read()
+        context = droid_prompt_context(json.loads(raw or "{}"))
+    except Exception:  # noqa: BLE001 - a prompt that cannot be read is not the command's
+        context = None
+    if context:
+        sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                            "additionalContext": context}}))
     return 0
