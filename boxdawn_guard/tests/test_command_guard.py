@@ -676,6 +676,29 @@ def test_a_session_temp_folder_is_scratch_but_not_its_root(command, decision, ru
     assert (v.decision, [f.rule for f in v.findings]) == (decision, rules), command
 
 
+@pytest.mark.parametrize("command, decision, rules", [
+    ("mkdir -p x/a && rm -rf x/*/../../../Documents", "deny", ["rm.outside"]),
+    ("mkdir -p /tmp/x/a && rm -rf /tmp/x/*/../../../home/me/Documents", "deny", ["rm.outside"]),
+    ("rm -rf x/a*b/c/../../../../Documents", "deny", ["rm.outside"]),
+    ("mkdir -p ~/.claude/jobs/a1/tmp/x/a && rm -rf ~/.claude/jobs/a1/tmp/x/*/../../../state.json",
+     "deny", ["rm.outside"]),
+    ("mkdir -p ~/.claude/jobs/a1/tmp/x/a && echo '{}' > ~/.claude/jobs/a1/tmp/x/*/../../../../../settings.json",
+     "ask", ["claude.settings", "redirect.outside"]),
+    # any depth (globstar) or an open bracket before the `..`: where it leads is not known
+    ("rm -rf x/**/../../..", "deny", ["rm.runtime"]),
+    ("rm -rf x/[ab/../../../Documents", "deny", ["rm.runtime"]),
+    # still inside
+    ("rm -rf x/*/../y", None, []),
+    ("rm -rf x/*/*/../../y", None, []),
+    ("echo hi > ~/.claude/jobs/a1/tmp/x/*/../y.log", None, []),
+])
+def test_a_dotdot_after_a_glob_part_climbs_one_name_each(command, decision, rules):
+    """A glob part is one name, so the `..` after it reaches what the path names whatever matches,
+    also when the line makes the folder the glob matches before it."""
+    v = evaluate(command, cwd=CWD, home=HOME, rules=RULES)
+    assert (v.decision, [f.rule for f in v.findings]) == (decision, rules), command
+
+
 def test_a_fully_bypassed_suite_has_this_many_cases():
     """The suite cannot quietly shrink."""
     assert len(DENY) >= 136 and len(ASK) >= 95 and len(NONE) >= 94

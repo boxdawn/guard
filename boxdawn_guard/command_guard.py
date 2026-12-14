@@ -2382,6 +2382,13 @@ class _Judge:
             if order[where] > order[worst]:
                 worst = where
         self._settings_change(named, bool(glob), worst)
+        # `a/*/../b` is `a/b` whatever the glob part matches, also when the line makes that folder first:
+        # read that way too, and the stronger of the two readings counts.
+        climbed = self._climb_after_glob(named) if glob else None
+        if climbed is not None:
+            other = self._where(climbed, removes_link) if climbed else "unknown"
+            if order[other] > order[worst]:
+                worst = other
         return worst
 
     def _through_made_link(self, target: str, base: str, keep_last: bool) -> bool:
@@ -2399,6 +2406,22 @@ class _Judge:
             if any(fnmatch.fnmatchcase(m, way) for m in made) if re.search(r"[*?\[]", way) else way in made:
                 return True
         return False
+
+    def _climb_after_glob(self, target: str) -> Optional[str]:
+        """The path a `..` after a glob part leads to, each glob part being one name (left as `*` where no `..`
+        takes it away); "" when that cannot be told: `**` (any depth with globstar) or a `[` left open in its
+        part before the last `..`. None when no `..` comes after a glob part."""
+        if target.startswith("~/"):
+            target = self.home + target[1:]
+        parts = target.split("/")
+        first = next((i for i, p in enumerate(parts) if re.search(r"[*?\[]", p)), None)
+        if first is None or ".." not in parts[first + 1:]:
+            return None
+        last = len(parts) - 1 - parts[::-1].index("..")
+        if any("**" in p or re.search(r"\[[^\]]*$", p) for p in parts[first:last]):
+            return ""
+        marked = ["\0" if re.search(r"[*?\[]", p) else p for p in parts]
+        return posixpath.normpath("/".join(marked)).replace("\0", "*")
 
     def _settings_change(self, named: str, glob: bool, where: str) -> None:
         """Every caller of `_where` writes, removes or moves what it names (a secret file's place aside):
