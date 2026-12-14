@@ -471,8 +471,9 @@ def test_the_command_has_no_path_in_it():
     # unjudged (measured 12-10, 12-11): NODE_OPTIONS/BASH_ENV/SHELLOPTS, the dynamic-linker vars
     # (LD_PRELOAD/LD_AUDIT/LD_LIBRARY_PATH, DYLD_INSERT_LIBRARIES), and on Windows
     # NoDefaultCurrentDirectoryInExePath=1 so cmd does not run `node` from the project folder.
-    assert hook["env"] == {"BDX_GEMINI_EXT": "${extensionPath}", "NODE_OPTIONS": "", "BASH_ENV": "",
-                           "SHELLOPTS": "", "LD_PRELOAD": "", "LD_AUDIT": "", "LD_LIBRARY_PATH": "",
+    # BDX_PSPARSE names the guard's PowerShell reader in its tests; empty, the one beside the program.
+    assert hook["env"] == {"BDX_GEMINI_EXT": "${extensionPath}", "NODE_OPTIONS": "", "BDX_PSPARSE": "",
+                           "BASH_ENV": "", "SHELLOPTS": "", "LD_PRELOAD": "", "LD_AUDIT": "", "LD_LIBRARY_PATH": "",
                            "DYLD_INSERT_LIBRARIES": "", "NoDefaultCurrentDirectoryInExePath": "1"}
     assert "${" not in hook["command"]
     assert hook["command"].startswith(r"""set \' ; node "$BDX_GEMINI_EXT/scripts/gemini-hook.js" || echo """)
