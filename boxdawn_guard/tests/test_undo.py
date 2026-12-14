@@ -251,10 +251,11 @@ def test_old_snapshots_are_dropped_and_the_newest_stays(project):
     data = os.environ["CLAUDE_PLUGIN_DATA"]
     for i in range(3):
         _write(project, "notes.txt", b"version %d\n" % i)
-        undo.before_command(_payload(project), data)
+        assert undo.before_command(_payload(project), data) is not None  # taken in time: three numbered snapshots
     store = _store(project)
     assert store.acquire()
-    assert store.prune(now=store.snapshots()[-1]["at"] + undo.KEEP_SECONDS + 5) == 2
+    # From the latest time in the record, not the last row's: the clock may have gone back in between.
+    assert store.prune(now=max(r["at"] for r in store.snapshots()) + undo.KEEP_SECONDS + 5) == 2
     assert [r["n"] for r in store.snapshots()] == [3]
     store.restore(3)  # what is left still works
     with pytest.raises(LookupError):
