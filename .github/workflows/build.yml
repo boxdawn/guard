@@ -38,6 +38,9 @@ jobs:
       - run: python -m pytest boxdawn_guard -q
       # PyInstaller does not cross-compile: each OS builds its own binary.
       - run: pyinstaller packaging/bdxguard.spec --noconfirm
+      # The license texts of what the binary carries (Python, the packages,
+      # on Linux the system libraries), into dist/bdxguard/licenses.
+      - run: python packaging/collect_licenses.py dist/bdxguard
       - name: PowerShell reader next to the binary
         if: runner.os == 'Windows'
         shell: bash

@@ -343,7 +343,7 @@ What the guard sends, keeps and deletes: [PRIVACY.md](PRIVACY.md).
 
 ## License
 
-[Apache-2.0](LICENSE), see also [NOTICE](NOTICE). Releases up to 0.4.39 were published under FSL-1.1-ALv2; you may also use them under Apache-2.0.
+[Apache-2.0](LICENSE), see also [NOTICE](NOTICE). Releases up to 0.4.39 were published under FSL-1.1-ALv2; you may also use them under Apache-2.0. The program in each release carries third-party software under its own licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Contributions: [CONTRIBUTING.md](CONTRIBUTING.md). A way around the guard is reported privately: [SECURITY.md](SECURITY.md).
 
