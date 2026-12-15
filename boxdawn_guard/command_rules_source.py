@@ -99,12 +99,14 @@ def default_command_rules() -> CommandRules:
             # lua and osascript have no rules: their inline code asks.
         },
         # Claude Code's memory folders: the agent is meant to write its notes
-        # there. Only these; the rest of ~/.claude (settings, credentials,
-        # this guard's own install) stays outside.
+        # there. And the temp folder Claude Code gives each background session
+        # ($CLAUDE_JOB_DIR/tmp), where its own Write and Edit do not ask. Only
+        # these; the rest of ~/.claude (settings, credentials, a session's
+        # state, this guard's own install) stays outside.
         # macOS gives each user a temp folder of their own (its $TMPDIR, where
         # mktemp makes things): /var/folders/<2>/<name>/T, /private/var/… on disk.
         scratch_dirs=("/tmp", "/var/tmp", "/private/tmp", "~/AppData/Local/Temp",
                       "/var/folders/*/*/T", "/private/var/folders/*/*/T",
-                      "~/.claude/projects/*/memory"),
+                      "~/.claude/projects/*/memory", "~/.claude/jobs/*/tmp"),
         unattended_modes=frozenset({"bypassPermissions", "dontAsk"}),
     )

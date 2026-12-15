@@ -652,6 +652,67 @@ def test_a_memory_folder_is_scratch_but_not_its_root(command, decision):
     assert decide(command) == decision, command
 
 
+@pytest.mark.parametrize("command, decision, rules", [
+    ("echo hi > ~/.claude/jobs/24e0837f/tmp/run.log", None, []),
+    ("cargo test > /home/me/.claude/jobs/24e0837f/tmp/run.log 2>&1", None, []),
+    ("cat > \"$HOME/.claude/jobs/a1/tmp/body.md\" <<'EOF'\nx\nEOF", None, []),
+    ("rm -f ~/.claude/jobs/a1/tmp/old.log", None, []),
+    ("cp a.md ~/.claude/jobs/a1/tmp/b.md", None, []),
+    ("cd ~/.claude/jobs/a1/tmp && echo x > f", None, []),
+    # the folder itself, what holds it and the rest of a session's folder are not scratch
+    ("rm -rf ~/.claude/jobs/a1/tmp", "deny", ["rm.outside"]),
+    ("rm -rf ~/.claude/jobs/a1/tmp/*", "deny", ["rm.outside"]),
+    ("cd ~/.claude/jobs/a1/tmp && rm -rf .", "deny", ["rm.outside"]),
+    ("rm -rf ~/.claude/jobs/a1", "deny", ["rm.outside"]),
+    ("rm -rf ~/.claude/jobs/*/tmp/x", "deny", ["rm.outside"]),
+    ("echo x > ~/.claude/jobs/a1/state.json", "ask", ["redirect.outside"]),
+    ("echo x > ~/.claude/jobs/a1/tmp/../state.json", "ask", ["redirect.outside"]),
+    ("cd ~/.claude/jobs/a1/tmp && echo x > ../state.json", "ask", ["redirect.outside"]),
+    ("echo x > ~/.claude/jobs/tmp/x", "ask", ["redirect.outside"]),
+    ("echo x > ~/.claude/jobs/a1/b/tmp/x", "ask", ["redirect.outside"]),
+    ("echo x > ~/.claude/jobs/a1/tmpx/f", "ask", ["redirect.outside"]),
+    # settings files ask by their name, in it too
+    ("echo x > ~/.claude/jobs/a1/tmp/../../../settings.json", "ask", ["claude.settings", "redirect.outside"]),
+    ("cat > ~/.claude/jobs/a1/tmp/t/.claude/settings.json <<'EOF'\n{}\nEOF", "ask", ["claude.settings"]),
+])
+def test_a_session_temp_folder_is_scratch_but_not_its_root(command, decision, rules):
+    """Claude Code gives each background session `~/.claude/jobs/<id>/tmp` ($CLAUDE_JOB_DIR/tmp)."""
+    v = evaluate(command, cwd=CWD, home=HOME, rules=RULES)
+    assert (v.decision, [f.rule for f in v.findings]) == (decision, rules), command
+
+
+@pytest.mark.parametrize("command, decision, rules", [
+    ("mkdir -p x/a && rm -rf x/*/../../../Documents", "deny", ["rm.outside"]),
+    ("mkdir -p /tmp/x/a && rm -rf /tmp/x/*/../../../home/me/Documents", "deny", ["rm.outside"]),
+    ("rm -rf x/a*b/c/../../../../Documents", "deny", ["rm.outside"]),
+    ("mkdir -p ~/.claude/jobs/a1/tmp/x/a && rm -rf ~/.claude/jobs/a1/tmp/x/*/../../../state.json",
+     "deny", ["rm.outside"]),
+    ("mkdir -p ~/.claude/jobs/a1/tmp/x/a && echo '{}' > ~/.claude/jobs/a1/tmp/x/*/../../../../../settings.json",
+     "ask", ["claude.settings", "redirect.outside"]),
+    ("rm -rf x/[ab/../../../Documents", "deny", ["rm.outside"]),  # a `[` left open is the letter itself
+    # any depth (globstar), or a glob part starting with `.` (in sh it matches `..`): where it leads is not known
+    ("rm -rf x/**/../../..", "deny", ["rm.runtime"]),
+    ("rm -rf x/.?/../y", "deny", ["rm.runtime"]),
+    # still inside
+    ("rm -rf x/[/../y", None, []),
+    ("rm -rf x/*/../y", None, []),
+    ("rm -rf x/*/*/../../y", None, []),
+    ("echo hi > ~/.claude/jobs/a1/tmp/x/*/../y.log", None, []),
+])
+def test_a_dotdot_after_a_glob_part_climbs_one_name_each(command, decision, rules):
+    """A glob part is one name, so the `..` after it reaches what the path names whatever matches,
+    also when the line makes the folder the glob matches before it."""
+    v = evaluate(command, cwd=CWD, home=HOME, rules=RULES)
+    assert (v.decision, [f.rule for f in v.findings]) == (decision, rules), command
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a drive's root stops `..` on Windows")
+def test_a_dotdot_after_a_glob_part_stops_at_the_drive_root():
+    for command in ["rm -rf C:/p/proj/a/*/../../../../../Windows", "rm -rf C:/p/proj/*/../../../.."]:
+        v = evaluate(command, cwd="C:/p/proj", home="C:/Users/me", rules=RULES)
+        assert (v.decision, [f.rule for f in v.findings]) == ("deny", ["rm.outside"]), command
+
+
 def test_a_fully_bypassed_suite_has_this_many_cases():
     """The suite cannot quietly shrink."""
     assert len(DENY) >= 136 and len(ASK) >= 95 and len(NONE) >= 94
