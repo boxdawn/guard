@@ -78,6 +78,7 @@ RULES = {
     "dotnet.outside": "a .NET call changing files outside the project",
     "mirror.delete": "robocopy /MIR deleting files",
     "link.same_command": "a path through a link the same command makes",
+    "ln.hard_outside": "a hard link to a file outside the project",
     "git.runtime": "a git subcommand known only when it runs",
     "git.push_force": "git push --force",
     "git.push_force_with_lease": "git push --force-with-lease",
