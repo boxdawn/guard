@@ -330,7 +330,8 @@ def test_old_unprotected_notes_go_with_the_old_snapshots(project):
         undo.before_command(_payload(project), _data())
     store.note({"unprotected": "x", "before": "y"})
     assert store.acquire()
-    assert store.prune(now=store.rows()[-1]["at"] + undo.KEEP_SECONDS + 5) == 1
+    # From the latest time in the record, not the last row's: the clock may have gone back in between.
+    assert store.prune(now=max(r["at"] for r in store.rows()) + undo.KEEP_SECONDS + 5) == 1
     assert [(r.get("n"), "unprotected" in r) for r in store.rows()] == [(2, False)]
 
 
@@ -547,7 +548,8 @@ def test_the_clean_up_does_not_write_through_a_link_and_keeps_the_record_private
         with open(store.log + ".tmp", "w") as f:  # no right to make a link: a left-over file must not stop it either
             f.write("left over")
     assert store.acquire()
-    assert store.prune(now=store.rows()[-1]["at"] + undo.KEEP_SECONDS + 5) == 1
+    # From the latest time in the record, not the last row's: the clock may have gone back in between.
+    assert store.prune(now=max(r["at"] for r in store.rows()) + undo.KEEP_SECONDS + 5) == 1
     assert victim.read_text() == "precious" and [r["n"] for r in store.snapshots()] == [2]
     if os.name != "nt":
         assert os.stat(store.log).st_mode & 0o777 == 0o600
