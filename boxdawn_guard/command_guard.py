@@ -174,6 +174,413 @@ def _grammar_misreads(root) -> bool:
     return False
 
 
+_RUNS_A_COMMAND = re.compile(rb"\$\(|[<>]\(|`")
+_SUBSCRIPT_OPENS = re.compile(r"[A-Za-z_]\w*\[")
+_SUBSTITUTES = re.compile(r"\$\(|`")
+_WORDS = frozenset({"word", "number", "string", "raw_string", "ansi_c_string", "concatenation"})
+_EXPANDS = frozenset({"command_substitution", "process_substitution", "expansion", "simple_expansion",
+                      "arithmetic_expansion"})
+_NUMBER_TESTS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+_READERS = frozenset({b"read", b"mapfile", b"readarray"})
+_NAME_TAKERS = _READERS | {b"unset", b"wait", b"getopts", b"test", b"["}
+_PROMPTS = frozenset({"PS0", "PS1", "PS4"})
+_POSITIONAL = frozenset("123456789@*")
+_NAMES = re.compile(r"[A-Za-z_]\w*|(?<=\$)[0-9@*]|(?<=\$\{)[0-9@*]")
+# Programs a here-document can go to without its text coming back to the shell (`_kept_heredoc`)
+_KEEPERS = frozenset({b"cat", b"tee", b"python", b"python3", b"py", b"uv", b"node", b"git", b"gh"})
+# On a line with one of these, a program's output can go back to the shell some other way
+_OUTPUT_TURNS = re.compile(r"\b(?:exec|coproc|alias|enable)\b")
+_FLOOR = "a value holding a command may be read as code on this line"
+# For the floor: a `$(` or backtick, or a printf/echo escape spelling `$` or a backtick
+_FLOOR_HOLDS = re.compile(r"\$\(|`|\\(?:x24|x60|0?44|0?140|u0024|u0060|U00000024|U00000060)")
+
+
+def _spelled(node) -> str:
+    """A word as the shell hands it on, quotes and escapes taken off, with what it expands (`$x`,
+    `$(…)`, read on their own) as `0`: a `$(` or backtick left in it was quoted or escaped."""
+    kind = node.type
+    text = node.text.decode("utf-8", "replace")
+    if kind in ("word", "number"):
+        return _unescape(text)
+    if kind == "raw_string":
+        return text[1:-1]
+    if kind == "ansi_c_string":
+        decoded = _ansi_c(text[2:-1])
+        return text[2:-1] if decoded is None else decoded
+    if kind == "string":
+        return "".join(_unescape_dq(c.text.decode("utf-8", "replace")) if c.type == "string_content"
+                       else _spelled(c) for c in node.named_children)
+    if kind == "concatenation":
+        return "".join(_spelled(c) for c in node.children)
+    if kind == "heredoc_body":  # in a document whose end mark is unquoted, `\$` is a `$`
+        out, at = [], node.start_byte
+        for c in node.children:
+            if c.type in _EXPANDS:
+                out += [node.text[at - node.start_byte:c.start_byte - node.start_byte], b"0"]
+                at = c.end_byte
+        body = b"".join(out + [node.text[at - node.start_byte:]]).decode("utf-8", "replace")
+        start = next((c for c in node.parent.children if c.type == "heredoc_start"), None) \
+            if node.parent is not None else None
+        quoted = start is not None and re.search(rb"['\"\\]", start.text)
+        return body if quoted else re.sub(r"\\([$`\\])", r"\1", body)
+    return "0"
+
+
+def _names_in(text) -> set[str]:
+    """The names in `text`, positional parameters (`$1`, `$@`) as `1`, `@`."""
+    return set(_NAMES.findall(text.decode("utf-8", "replace") if isinstance(text, bytes) else text))
+
+
+def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list[str], list[str], bool]:
+    """Code the shell runs that the grammar reads as text. Returns the patterns to read as code, the
+    reasons to ask, code given to a builtin to run (`mapfile -C`), and for the floor (`_Judge._read`)
+    the words holding a `$(` or a backtick the shell does not expand where it is written, as the shell
+    hands them on (not counting, with `keeps`, here-documents `_kept_heredoc` keeps; a printf escape
+    for either counts), and whether the code reads a value as a number, a name or a prompt:
+    - the pattern of `${x%…}`, `${x#…}`, `${x^…}`, `${x,…}`: the grammar reads it as text, the shell
+      runs a command in it (outside '…').
+    - a word or here-document holding `name[…$(…)` with that `$(` (or backtick) quoted or escaped
+      (`_spelled`) and given to the shell as a name (`_held_as`): the shell runs the subscript's command.
+    - a value holding a `$` or a backtick (quoted or escaped, or a printf escape) given to a name the
+      line reads as a number, a name or a prompt (arithmetic, a subscript, `[[ a -eq b ]]`, `let`,
+      `declare -i`, `declare -n`, `${s:n}`, `${!x}`, `read "$x"` …, `PS4`), directly or through
+      other names (`y=x`, `x=$1`, `PS4=$p`): reading it, the shell runs a command built from it.
+    - a subscript holding such a `$(` (`a['$(…)']=1`): the shell expands it again.
+    - `${x@P}`: the value is read as a prompt, which runs the commands in it."""
+    patterns, asks, code = [], [], []
+    functions, keyed = set(), set()  # functions defined; arrays keyed by strings (`declare -A`), not numbers
+    for node in _walk(root):
+        name = node.child_by_field_name("name") if node.type == "function_definition" else None
+        if name is not None:
+            functions.add(name.text.decode("utf-8", "replace"))
+        if node.type == "declaration_command" and b"A" in _flags(node) and _in_this_shell(node):
+            for c in node.named_children:
+                given = c.child_by_field_name("name") if c.type == "variable_assignment" else c
+                if given is not None and given.type in ("variable_name", "word"):
+                    keyed.add(given.text.decode("utf-8", "replace"))
+    read_as = set(_PROMPTS)  # names whose values the shell reads as numbers, names or prompts
+    links, held, cache = [], [], {}  # (names given a value, names in it); (…, a command in it, the value)
+    holds = []  # words holding a `$(` or a backtick the shell does not expand where they are written
+    for node in _walk(root):
+        kind = node.type
+        parent = node.parent.type if node.parent is not None else None
+        if ((kind in _WORDS or kind in _EXPANDS) and parent not in ("string", "concatenation")) \
+                or kind == "heredoc_body":
+            spelled = _spelled(node)
+            if _FLOOR_HOLDS.search(spelled) is not None and not (
+                    keeps and kind == "heredoc_body" and _kept_heredoc(node, functions)):
+                holds.append(spelled)
+            given = _held_as(node, spelled, functions, cache)
+            if given == "name":
+                asks.append("a name given to the shell runs the command in its subscript")
+                patterns.append(spelled)
+            elif given:
+                links.append((given, _names_in(spelled) | _expanded_names(node)))
+                if re.search(r"[$`]", spelled) or (re.search(r"\\[0-7xuU]", spelled) and parent == "command"
+                                                   and _head(node.parent) in (b"printf", b"echo")):
+                    held.append((given, _RUNS_A_COMMAND.search(spelled.encode("utf-8", "replace")) is not None,
+                                 spelled))
+        if kind == "expansion":
+            kids = node.children
+            for i, (a, b) in enumerate(zip(kids, kids[1:])):
+                if a.type == "@" and b.text == b"P":
+                    asks.append("`${…@P}` runs what a value holds, as a prompt does")
+                if a.type == ":":  # `${s:n:m}`: n and m are numbers
+                    read_as |= _names_in(b"".join(k.text for k in kids[i + 1:]))
+                if a.type == "!" and (  # `${!x}`, `${!a[0]}`: x holds a name; not `${!a[@]}`, `${!pre*}`
+                        (b.type == "variable_name" and not any(k.type in ("*", "@") for k in kids[i + 2:]))
+                        or (b.type == "subscript" and (b.child_by_field_name("index") is None
+                                                       or b.child_by_field_name("index").text not in (b"@", b"*")))):
+                    read_as |= _names_in(b.text)
+            patterns += [c.text.decode("utf-8", "replace") for c in kids if c.type == "regex"
+                         and _RUNS_A_COMMAND.search(_unquoted(c.text))]
+        elif kind == "subscript":  # `a['$(…)']=1`, `${a['$(…)']}`: the shell expands the subscript again
+            index, array = node.child_by_field_name("index"), node.child_by_field_name("name")
+            if index is not None and (array is None or array.text.decode("utf-8", "replace") not in keyed):
+                read_as |= _names_in(index.text)
+                if _SUBSTITUTES.search(_spelled(index)):
+                    asks.append("a subscript the shell expands again runs the command in it")
+        elif kind == "arithmetic_expansion" or (
+                kind == "compound_statement" and node.children and node.children[0].type == "(("):
+            read_as |= _names_in(node.text)
+        elif kind == "c_style_for_statement":
+            read_as |= _names_in(b" ".join(c.text for c in node.children
+                                           if c.type not in ("do_group", "compound_statement")))
+        elif kind == "binary_expression" and any(c.type == "test_operator" and c.text.decode() in _NUMBER_TESTS
+                                                 for c in node.children):
+            read_as |= _names_in(node.text)
+        elif kind == "unary_expression" and node.children and node.children[0].text == b"-v":
+            read_as |= _names_in(b" ".join(c.text for c in node.children[1:]))
+        elif kind == "for_statement" and not node.children_by_field_name("value"):  # `for x; do`: x takes "$@"
+            variable = node.child_by_field_name("variable")
+            if variable is not None:
+                links.append((frozenset({variable.text.decode()}), set(_POSITIONAL)))
+        elif kind == "declaration_command":  # `declare -i` reads numbers, `declare -n` names
+            if re.search(rb"[in]", _flags(node)):
+                read_as |= _names_in(node.text)
+            for c in node.named_children:  # `declare 'a[x]=1'`: x is a number
+                if c.type in _WORDS:
+                    read_as |= _index_names(_spelled(c))
+        elif kind == "array":  # `a=([i]=1)`: i is a number
+            given = node.parent.child_by_field_name("name") if parent == "variable_assignment" else None
+            for c in node.named_children if given is None or given.text.decode() not in keyed else ():
+                if c.type == "concatenation" and c.children and c.children[0].text == b"[":
+                    read_as |= _names_in(b" ".join(k.text for k in c.children[1:-1]))
+        elif kind == "command":
+            head, args = _head(node), node.children_by_field_name("argument")
+            if head == b"let":
+                read_as |= _names_in(b" ".join(a.text for a in args))
+            elif head in _READERS or head in (b"unset", b"wait", b"getopts") or (
+                    head in (b"printf", b"test", b"[") and any(a.text.startswith(b"-v") for a in args)):
+                for a in args:  # a name taken from a value: `read "$x"`; a subscript in a name: `read a[x]`
+                    read_as |= _expanded_names(a) | _index_names(_spelled(a).removeprefix("-v"))
+            if head in (b"mapfile", b"readarray"):
+                code += _callbacks(args, asks)
+            if head == b"getopts":  # OPTARG takes "$@", or the arguments after the name
+                links.append((frozenset({"OPTARG"}), set(_POSITIONAL)))
+            if args:  # `_` takes the last argument of each command
+                last = args[-1]
+                spelled = _spelled(last)
+                links.append((frozenset({"_"}), _names_in(spelled) | _expanded_names(last)))
+                if re.search(r"[$`]", spelled):
+                    held.append((frozenset({"_"}), _RUNS_A_COMMAND.search(spelled.encode("utf-8", "replace"))
+                                 is not None, spelled))
+    reads = bool(read_as - _PROMPTS) or any(given & _PROMPTS for given, _ in links)
+    while True:  # `y=x; ((y))`, `x=$1`, `PS4=$p`: the value of each name read so is read so too
+        grown = {n for given, names in links if given & read_as for n in names} - read_as
+        if not grown:
+            break
+        read_as |= grown
+    for given, command, spelled in held:
+        reached = (command and given & _PROMPTS) or given & (read_as - _PROMPTS)
+        if command and given & _PROMPTS:
+            asks.append("a prompt holds a command the shell runs as it shows the prompt")
+        if given & (read_as - _PROMPTS):
+            asks.append("a value read as a number or a name runs the command in it")
+        if reached and command:  # the command it holds is judged as if written here
+            patterns.append(spelled)
+    return patterns, asks, code, holds, reads
+
+
+def _kept_heredoc(node, functions) -> bool:
+    """Whether a here-document goes to a program that keeps its text from the shell (`_KEEPERS`, not
+    a function of the line), with output no part of the line reads back: not in `$(…)`, `<(…)`, a
+    pipeline or a function, and no redirect to a process or a numbered stream on the way out."""
+    statement = node.parent.parent if node.parent is not None else None
+    if statement is None or statement.type != "redirected_statement":
+        return False
+    body = statement.child_by_field_name("body")
+    while body is not None and body.type == "list":  # `a && b <<EOF`: the document goes to b
+        body = body.named_children[-1] if body.named_children else None
+    if body is None or body.type != "command" or _head(body) not in _KEEPERS \
+            or _head(body).decode() in functions:
+        return False
+    for c in node.parent.children:  # the grammar puts what follows `<<EOF` on its line here: `| b`, `> f`
+        if c.type == "ERROR" or (c.type == "pipeline" and c.text[:1] == b"|") or _hands_on(c):
+            return False
+    p = statement
+    while p is not None:
+        if p.type in ("command_substitution", "process_substitution", "pipeline", "function_definition"):
+            return False
+        if p.type == "redirected_statement" and any(_hands_on(r) for r in p.children):
+            return False
+        p = p.parent
+    return True
+
+
+def _hands_on(redirect) -> bool:
+    """Whether a redirect of output may hand it to a process: to `>(…)` or a numbered stream past 2."""
+    if not redirect.type.endswith("redirect") or redirect.type in ("heredoc_redirect", "herestring_redirect"):
+        return False
+    return redirect.type != "file_redirect" or any(c.type == "process_substitution" for c in _walk(redirect)) \
+        or re.search(rb"&\s*(?:[3-9]|\d\d)|/dev/fd/|/proc/", redirect.text) is not None
+
+
+def _unquoted(text: bytes) -> bytes:
+    """A pattern without what its '…' hold, read as the shell reads it: `\\'` and a `'` within "…"
+    quote nothing."""
+    out, i, double = bytearray(), 0, False
+    while i < len(text):
+        c = text[i:i + 1]
+        if c == b"\\":
+            out += text[i:i + 2]
+            i += 2
+            continue
+        if c == b"'" and not double:
+            end = text.find(b"'", i + 1)
+            i = len(text) if end < 0 else end + 1
+            continue
+        double = double != (c == b'"')
+        out += c
+        i += 1
+    return bytes(out)
+
+
+def _in_this_shell(node) -> bool:
+    """Whether `node` runs in the shell around it, not in a subshell or a pipeline."""
+    p = node.parent
+    while p is not None:
+        if p.type in ("subshell", "command_substitution", "process_substitution", "pipeline"):
+            return False
+        p = p.parent
+    return True
+
+
+def _index_names(spelled: str) -> set[str]:
+    """The names in the subscript of a name written as a word (`a[x]`, `a[x]=1`): the shell reads
+    them as numbers."""
+    m = re.match(r"[A-Za-z_]\w*\[(.*)\](?:\+?=|$)", spelled, re.S)
+    return _names_in(m.group(1)) if m else set()
+
+
+def _head(node) -> bytes:
+    head = node.child_by_field_name("name") if node is not None and node.type == "command" else None
+    return head.text if head is not None else b""
+
+
+def _flags(node) -> bytes:
+    """The option letters of a command or declaration (`declare -ni` → `-ni`)."""
+    return b"".join(c.text for c in node.children if c.type == "word" and c.text[:1] in (b"-", b"+"))
+
+
+def _expanded_names(node) -> set[str]:
+    """The names `node` expands (`$x`, `${x…}`), not those in `$(…)`: a command's output is not them."""
+    names, stack = set(), [node]
+    while stack:
+        n = stack.pop()
+        _on_time()
+        if n.type in ("command_substitution", "process_substitution"):
+            continue
+        if n.type in ("simple_expansion", "expansion"):
+            names |= _names_in(n.text)
+        stack.extend(n.children)
+    return names
+
+
+def _callbacks(args, asks: list[str]) -> list[str]:
+    """The code `mapfile -C code` runs for its lines; a reason to ask when it is built at run time."""
+    found = []
+    for i, arg in enumerate(args):
+        value = _value(arg)
+        if value == "--":
+            break
+        if value is not None and value.startswith("-") and "C" in value:
+            rest = value[value.index("C") + 1:]
+            given = rest or (_value(args[i + 1]) if i + 1 < len(args) else "")
+            if given is None:
+                asks.append("a callback given at run time runs as code")
+            elif given:
+                found.append(given)
+    return found
+
+
+def _read_into(node, cache: dict) -> frozenset:
+    """The names `read`, `mapfile` or `readarray` in `node` take their input into."""
+    key = (node.type, node.start_byte, node.end_byte)
+    if key not in cache:
+        names = set()
+        for n in _walk(node):
+            if n.type == "command" and _head(n) in _READERS:
+                names |= {"REPLY", "MAPFILE"} | _names_in(" ".join(
+                    _spelled(a) for a in n.children_by_field_name("argument")))
+        cache[key] = frozenset(names)
+    return cache[key]
+
+
+def _names_a_subscript(spelled: str) -> bool:
+    opens = _SUBSCRIPT_OPENS.match(spelled)
+    return opens is not None and _SUBSTITUTES.search(spelled, opens.end()) is not None
+
+
+def _held_as(node, spelled: str, functions: set, cache: dict):
+    """Where a word ends up, as `_value_as_code` reads it: "name" when the shell takes it as a name
+    holding a subscript that runs a command (`printf -v`, `read`, `declare`, `declare -n r=…`,
+    `[[ -v … ]]`); the names given it as a value (`x=…`, `${x:=…}`, `for x in …`, fed to `read` or
+    `mapfile`, `printf -v x …`, `set --` and the arguments of a function), passed on by `echo`,
+    `printf` and `cat` through pipes and substitutions; None when another program takes it."""
+    child, p = node, node.parent
+    while p is not None:
+        kind = p.type
+        if kind == "variable_assignment":
+            if not _same(child, p.child_by_field_name("value")):
+                return None
+            declared = p.parent
+            if declared is not None and declared.type == "declaration_command" and b"n" in _flags(declared):
+                return "name" if _names_a_subscript(spelled) else None
+            name = p.child_by_field_name("name")
+            return frozenset(_names_in(name.text)) if name is not None else None
+        if kind == "declaration_command":  # `declare 'x=…'` assigns as `declare x=…` does
+            assigned = re.match(r"([A-Za-z_]\w*)\+?=", spelled)
+            if assigned is None:
+                return "name" if _names_a_subscript(spelled) else None
+            if b"n" in _flags(p):
+                return "name" if _names_a_subscript(spelled[assigned.end():]) else None
+            return frozenset({assigned.group(1)})
+        if kind == "binary_expression" and any(c.type == "=~" or c.text == b"=~" for c in p.children):
+            first = p.named_children[0] if p.named_children else None
+            return frozenset({"BASH_REMATCH"}) if _same(child, first) else None
+        if kind == "for_statement":
+            variable = p.child_by_field_name("variable")
+            if any(_same(child, v) for v in p.children_by_field_name("value")):
+                return frozenset({variable.text.decode()}) if variable is not None else None
+            if _same(child, variable):
+                return None
+        if kind == "unary_expression":
+            return "name" if p.children[0].text == b"-v" and _names_a_subscript(spelled) else None
+        if kind == "expansion" and any(c.type in ("=", ":=") for c in p.children):
+            name = next((c for c in p.children if c.type == "variable_name"), None)
+            return frozenset({name.text.decode()}) if name is not None else None
+        if kind == "command":
+            head_node = p.child_by_field_name("name")
+            if _same(child, head_node):
+                return None
+            head = _head(p)
+            if any(_same(child, r) for r in p.children_by_field_name("redirect")):
+                if head in _READERS:
+                    return _read_into(p, cache)
+                if head != b"cat":
+                    return None
+            elif head == b"printf":
+                args = p.children_by_field_name("argument")
+                at = next((i for i, a in enumerate(args) if a.start_byte <= node.start_byte < a.end_byte), None)
+                if at is not None and (spelled.startswith("-v") or (at and args[at - 1].text == b"-v")):
+                    return "name" if _names_a_subscript(spelled.removeprefix("-v")) else None
+                given = next((args[i + 1].text if a.text == b"-v" and i + 1 < len(args) else a.text[2:]
+                              for i, a in enumerate(args) if a.text.startswith(b"-v")), None)
+                if given is not None:
+                    return frozenset(_names_in(given))
+            elif head == b"getopts" and sum(a.end_byte <= node.start_byte for a in p.children_by_field_name("argument")) >= 2:
+                return frozenset({"OPTARG"})  # `getopts spec name args…`: OPTARG takes from args
+            elif head in _NAME_TAKERS:
+                return "name" if _names_a_subscript(spelled) else None
+            elif head == b"set" or head.decode("utf-8", "replace") in functions:
+                return _POSITIONAL
+            elif head != b"echo":
+                return None
+        elif kind == "redirected_statement":
+            body = p.child_by_field_name("body")
+            if body is not None and not _same(child, body):
+                names = _read_into(body, cache)
+                if names:
+                    return names
+                if _head(body) != b"cat":
+                    return None
+        elif kind == "pipeline":
+            later = [c for c in p.children if c.start_byte >= child.end_byte and c.is_named]
+            names = frozenset().union(*(_read_into(c, cache) for c in later))
+            if names:
+                return names
+            if later:  # what a pipeline gives on is what its last stage prints
+                return None
+        child, p = p, p.parent
+    return None
+
+
+def _same(a, b) -> bool:
+    """Whether two nodes are one: each reading of a child is a new object."""
+    return b is not None and (a.type, a.start_byte, a.end_byte) == (b.type, b.start_byte, b.end_byte)
+
+
 def _drive_letter(node, data: bytes) -> bool:
     """A one-letter name the grammar split off a path, right before its `:` (`C` of `C:/x`)."""
     return (node.type == "variable_name" and node.end_byte - node.start_byte == 1
@@ -1488,6 +1895,15 @@ class _Judge:
     places: list = field(default_factory=list)
     cdpaths: list = field(default_factory=list)  # (value CDPATH may have, set on the line); None: unknown
     pipe_text: dict = field(default_factory=dict)  # a piped command's id: what the stage before writes, when known
+    # The floor of `_read`: the words of the line holding a `$(` or backtick left unexpanded; whether
+    # some code of it reads a value as a number, a name or a prompt; asked already; here-documents may
+    # be kept; the code read (`_read_code`), and how many readings are open now.
+    floor_holds: list = field(default_factory=list)
+    floor_reads: bool = False
+    floor_said: bool = False
+    floor_keeps: bool = True
+    code_read: set = field(default_factory=set)
+    floor_open: int = 0
 
     def __post_init__(self) -> None:
         self._windows = bool(re.match(r"^([A-Za-z]:|\\\\)", self.cwd))
@@ -1615,10 +2031,27 @@ class _Judge:
                 self.places.append(row[2])
 
     def _read(self, text: str, depth: int) -> None:
+        """`_read_code`, and once the code of the line is read, the floor: a line that reads a value as
+        a number, a name or a prompt (in any of its pieces: `eval '((x))'`), and has a word holding a
+        `$(` or a backtick the shell does not expand where it is written, is asked about, whatever way
+        the value takes; following it only finds the command in it, to judge it. A word the line also
+        reads as code (`bash -c '…'`, a here-document fed to a shell) had its commands judged there."""
+        self.floor_open += 1
+        try:
+            self._read_code(text, depth)
+        finally:
+            self.floor_open -= 1
+        if not self.floor_open and not self.floor_said and self.floor_reads and any(
+                held.strip() not in self.code_read for held in self.floor_holds):
+            self.floor_said = True
+            self.flag("ask", "eval.runtime", _FLOOR)
+
+    def _read_code(self, text: str, depth: int) -> None:
         if depth > _MAX_DEPTH:
             self.flag("ask", "parse.too_deep", "commands nested too deep to read")
             return
         start = len(self.reasons)
+        self.code_read.add(text.strip())
         if _RUNS_LOOKED_UP.search(re.sub(r"[\"'\\]", "", text)):
             self.runs_looked_up = True
         tree = _parse(text)
@@ -1629,6 +2062,17 @@ class _Judge:
             # joined the next line to its command; a line break still read as a blank (see `_parse`);
             # text the grammar reads otherwise than the shell (`_grammar_misreads`)
             self.flag("ask", "parse.unreadable", "the shell syntax could not be read")
+        if depth == 0:
+            self.floor_keeps = not _OUTPUT_TURNS.search(text)
+        patterns, asks, code, holds, reads = _value_as_code(root, self.floor_keeps)
+        self.floor_holds += holds  # for the floor (`_read`)
+        self.floor_reads = self.floor_reads or reads
+        for reason in dict.fromkeys(asks):
+            self.flag("ask", "eval.runtime", reason)
+        for pattern in patterns:  # `${x%$(…)}`: the command in the pattern runs
+            self.run(': "' + pattern + '"', depth + 1)
+        for piece in code:  # `mapfile -C 'code'`: the code runs for each line read
+            self.run(piece, depth + 1)
         if depth == 0:
             self.point_at_part = sum(n.type == "command" for n in _walk(root)) > 1
         outer = (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text)
@@ -2725,6 +3169,9 @@ class _Judge:
         if name is None:
             self.flag("ask", "name.runtime", "the command name is only known at run time")
             return
+        if name == "hash" and any(a is not None and a[:1] == "-" and a != "--" and "p" in a for a in args):
+            # `hash -p /bin/rm ls`: from here on `ls` runs rm
+            self.flag("ask", "name.runtime", "`hash -p` sets the program a name runs")
         # What bash gives the command as stdin, and what versions up to 0.4.26 read as it (the
         # first here-document on the command or its statement): each is judged, so a line is
         # never judged on less than before. `fed_now` is the first reading's, `fed_before` the other's.
