@@ -9,8 +9,8 @@
       "name": "boxdawn-guard",
       "source": {
         "source": "archive",
-        "url": "https://github.com/boxdawn/guard/releases/download/v0.4.40/boxdawn-guard-plugin.zip",
-        "sha256": "a50895f58a93c77af8dcdbfad4aee6adb11e91b62ded11282a8a212a02b9dad4"
+        "url": "https://github.com/boxdawn/guard/releases/download/v0.4.41/boxdawn-guard-plugin.zip",
+        "sha256": "5c0cafecf892bb88865a9a9393eb9bfb4161aacc669d2c0a0ab6b2175b73d7b7"
       }
     }
   ]
