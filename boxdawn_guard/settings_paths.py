@@ -377,6 +377,9 @@ def _opencode_config(text: str, folders: dict) -> bool:
 # session without a word, and a changed hook file was run as it was. Names in small letters, as a
 # path's text is.
 _GEMINI_FILES = ("settings.json", "trustedfolders.json")
+# Folders in `.gemini` held with anything in them: the extensions, and this guard's snapshots and the
+# file that turns them off (`gemini_hook.data_dir`).
+_GEMINI_FOLDERS = ("extensions", "boxdawn-guard")
 _GEMINI_SYSTEM = (r"C:\ProgramData\gemini-cli",) if os.name == "nt" else \
     ("/etc/gemini-cli", "/Library/Application Support/GeminiCli")
 # This guard's own folder (the hook's `env` in `plugin-gemini/hooks/hooks.json`: an extension linked from
@@ -395,7 +398,7 @@ def gemini_settings(path: str) -> bool:
     """A Gemini CLI settings or extension file (`_gemini_config`) or a glob that may name one, by its name."""
     parts = [p for p in path.lower().split("/") if p not in ("", ".")]
     return _gemini_config("/".join(parts), ()) or (parts[-2:-1] == [".gemini"] and any(
-        fnmatch.fnmatchcase(n, parts[-1]) for n in _GEMINI_FILES + ("extensions",)))
+        fnmatch.fnmatchcase(n, parts[-1]) for n in _GEMINI_FILES + _GEMINI_FOLDERS))
 
 
 def changes_gemini_off(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt",
@@ -413,16 +416,16 @@ def changes_gemini_off(path: str, *, cwd: str, home: str, windows: bool = os.nam
 
 def _gemini_config(text: str, named: tuple) -> bool:
     """A Gemini CLI settings or extension file, by its path as text: `settings.json` or
-    `trustedFolders.json` in a `.gemini` folder, its `extensions` folder and anything in it, the
-    `.gemini` folder itself (for what can be put in it), and `named` (read the same way as `text`), the
-    files and folders named elsewhere, with anything in them."""
+    `trustedFolders.json` in a `.gemini` folder, its `extensions` and `boxdawn-guard` folders and anything
+    in them, the `.gemini` folder itself (for what can be put in it), and `named` (read the same way as
+    `text`), the files and folders named elsewhere, with anything in them."""
     if any(text == p or text.startswith(p.rstrip("/") + "/") for p in named):
         return True
     if ".gemini" not in text:
         return False  # most paths: no part named `.gemini`, so none of these
     parts = [p for p in text.split("/") if p]
     return parts[-1:] == [".gemini"] or (parts[-2:-1] == [".gemini"] and parts[-1] in _GEMINI_FILES) \
-        or any(a == ".gemini" and b == "extensions" for a, b in zip(parts, parts[1:]))
+        or any(a == ".gemini" and b in _GEMINI_FOLDERS for a, b in zip(parts, parts[1:]))
 
 
 def _text_where(text: str, cwd_text: str) -> str:

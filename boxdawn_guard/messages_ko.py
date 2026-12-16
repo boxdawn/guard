@@ -203,6 +203,9 @@ _TABLE = (
      "`.env` 파일에 `GEMINI_CLI_HOME` 을 넣습니다. 그러면 Gemini CLI 가 이 차단기를 비롯한 확장을 다른 폴더에서 찾습니다"),
     ("`gemini extensions {}` turns a Gemini CLI extension off in the sessions after this one; this guard is one",
      "`gemini extensions {0}`: 다음 세션부터 Gemini CLI 확장을 끕니다 (이 차단기도 확장입니다)"),
+    ("this turns the guard's snapshots off or on, which only the person's `/undo:off` and `/undo:on` do",
+     "차단기의 사본 뜨기를 끄거나 켭니다. 이건 사람이 치는 `/undo:off`·`/undo:on` 만 합니다"),
+    ("type `/undo:off` or `/undo:on` yourself if you mean it", "하려면 `/undo:off` 나 `/undo:on` 을 직접 치세요"),
     ("Gemini CLI's own prompt would set aside the deny rules of your Gemini CLI policy, so the guard cannot ask you: "
      "type it yourself after `!` (Gemini CLI's shell mode) if you mean it",
      "Gemini CLI 의 확인 창은 직접 정한 Gemini CLI 정책의 거절 규칙까지 넘어가므로, 이 차단기가 대신 물을 수 없습니다. "

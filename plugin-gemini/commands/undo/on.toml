@@ -1,0 +1,6 @@
+description = "Turn the guard's snapshots back on in Gemini CLI: one is taken before each shell command."
+prompt = '''[boxdawn-guard undo on]
+
+!{BDXGUARD_PROGRAM gemini-undo on}
+
+Tell the person, in their language, what the note above says the guard did, and stop. Do not run anything.'''
