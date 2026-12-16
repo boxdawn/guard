@@ -186,6 +186,13 @@ _NAME_TAKERS = _READERS | {b"unset", b"wait", b"getopts", b"test", b"["}
 _PROMPTS = frozenset({"PS0", "PS1", "PS4"})
 _POSITIONAL = frozenset("123456789@*")
 _NAMES = re.compile(r"[A-Za-z_]\w*|(?<=\$)[0-9@*]|(?<=\$\{)[0-9@*]")
+# Programs a here-document can go to without its text coming back to the shell (`_kept_heredoc`)
+_KEEPERS = frozenset({b"cat", b"tee", b"python", b"python3", b"py", b"uv", b"node", b"git", b"gh"})
+# On a line with one of these, a program's output can go back to the shell some other way
+_OUTPUT_TURNS = re.compile(r"\b(?:exec|coproc|alias|enable)\b")
+_FLOOR = "a value holding a command may be read as code on this line"
+# For the floor: a `$(` or backtick, or a printf/echo escape spelling `$` or a backtick
+_FLOOR_HOLDS = re.compile(r"\$\(|`|\\(?:x24|x60|0?44|0?140|u0024|u0060|U00000024|U00000060)")
 
 
 def _spelled(node) -> str:
@@ -224,9 +231,12 @@ def _names_in(text) -> set[str]:
     return set(_NAMES.findall(text.decode("utf-8", "replace") if isinstance(text, bytes) else text))
 
 
-def _value_as_code(root) -> tuple[list[str], list[str], list[str]]:
+def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list[str], list[str], bool]:
     """Code the shell runs that the grammar reads as text. Returns the patterns to read as code, the
-    reasons to ask, and code given to a builtin to run (`mapfile -C`):
+    reasons to ask, code given to a builtin to run (`mapfile -C`), and for the floor (`_Judge._read`)
+    the words holding a `$(` or a backtick the shell does not expand where it is written, as the shell
+    hands them on (not counting, with `keeps`, here-documents `_kept_heredoc` keeps; a printf escape
+    for either counts), and whether the code reads a value as a number, a name or a prompt:
     - the pattern of `${x%…}`, `${x#…}`, `${x^…}`, `${x,…}`: the grammar reads it as text, the shell
       runs a command in it (outside '…').
     - a word or here-document holding `name[…$(…)` with that `$(` (or backtick) quoted or escaped
@@ -249,21 +259,27 @@ def _value_as_code(root) -> tuple[list[str], list[str], list[str]]:
                 if given is not None and given.type in ("variable_name", "word"):
                     keyed.add(given.text.decode("utf-8", "replace"))
     read_as = set(_PROMPTS)  # names whose values the shell reads as numbers, names or prompts
-    links, held, cache = [], [], {}  # (names given a value, names in it); (… holding `$` or `, a command)
+    links, held, cache = [], [], {}  # (names given a value, names in it); (…, a command in it, the value)
+    holds = []  # words holding a `$(` or a backtick the shell does not expand where they are written
     for node in _walk(root):
         kind = node.type
         parent = node.parent.type if node.parent is not None else None
         if ((kind in _WORDS or kind in _EXPANDS) and parent not in ("string", "concatenation")) \
                 or kind == "heredoc_body":
             spelled = _spelled(node)
+            if _FLOOR_HOLDS.search(spelled) is not None and not (
+                    keeps and kind == "heredoc_body" and _kept_heredoc(node, functions)):
+                holds.append(spelled)
             given = _held_as(node, spelled, functions, cache)
             if given == "name":
                 asks.append("a name given to the shell runs the command in its subscript")
+                patterns.append(spelled)
             elif given:
                 links.append((given, _names_in(spelled) | _expanded_names(node)))
                 if re.search(r"[$`]", spelled) or (re.search(r"\\[0-7xuU]", spelled) and parent == "command"
                                                    and _head(node.parent) in (b"printf", b"echo")):
-                    held.append((given, _RUNS_A_COMMAND.search(spelled.encode("utf-8", "replace")) is not None))
+                    held.append((given, _RUNS_A_COMMAND.search(spelled.encode("utf-8", "replace")) is not None,
+                                 spelled))
         if kind == "expansion":
             kids = node.children
             for i, (a, b) in enumerate(zip(kids, kids[1:])):
@@ -327,18 +343,57 @@ def _value_as_code(root) -> tuple[list[str], list[str], list[str]]:
                 spelled = _spelled(last)
                 links.append((frozenset({"_"}), _names_in(spelled) | _expanded_names(last)))
                 if re.search(r"[$`]", spelled):
-                    held.append((frozenset({"_"}), False))
+                    held.append((frozenset({"_"}), _RUNS_A_COMMAND.search(spelled.encode("utf-8", "replace"))
+                                 is not None, spelled))
+    reads = bool(read_as - _PROMPTS) or any(given & _PROMPTS for given, _ in links)
     while True:  # `y=x; ((y))`, `x=$1`, `PS4=$p`: the value of each name read so is read so too
         grown = {n for given, names in links if given & read_as for n in names} - read_as
         if not grown:
             break
         read_as |= grown
-    for given, command in held:
+    for given, command, spelled in held:
+        reached = (command and given & _PROMPTS) or given & (read_as - _PROMPTS)
         if command and given & _PROMPTS:
             asks.append("a prompt holds a command the shell runs as it shows the prompt")
         if given & (read_as - _PROMPTS):
             asks.append("a value read as a number or a name runs the command in it")
-    return patterns, asks, code
+        if reached and command:  # the command it holds is judged as if written here
+            patterns.append(spelled)
+    return patterns, asks, code, holds, reads
+
+
+def _kept_heredoc(node, functions) -> bool:
+    """Whether a here-document goes to a program that keeps its text from the shell (`_KEEPERS`, not
+    a function of the line), with output no part of the line reads back: not in `$(…)`, `<(…)`, a
+    pipeline or a function, and no redirect to a process or a numbered stream on the way out."""
+    statement = node.parent.parent if node.parent is not None else None
+    if statement is None or statement.type != "redirected_statement":
+        return False
+    body = statement.child_by_field_name("body")
+    while body is not None and body.type == "list":  # `a && b <<EOF`: the document goes to b
+        body = body.named_children[-1] if body.named_children else None
+    if body is None or body.type != "command" or _head(body) not in _KEEPERS \
+            or _head(body).decode() in functions:
+        return False
+    for c in node.parent.children:  # the grammar puts what follows `<<EOF` on its line here: `| b`, `> f`
+        if c.type == "ERROR" or (c.type == "pipeline" and c.text[:1] == b"|") or _hands_on(c):
+            return False
+    p = statement
+    while p is not None:
+        if p.type in ("command_substitution", "process_substitution", "pipeline", "function_definition"):
+            return False
+        if p.type == "redirected_statement" and any(_hands_on(r) for r in p.children):
+            return False
+        p = p.parent
+    return True
+
+
+def _hands_on(redirect) -> bool:
+    """Whether a redirect of output may hand it to a process: to `>(…)` or a numbered stream past 2."""
+    if not redirect.type.endswith("redirect") or redirect.type in ("heredoc_redirect", "herestring_redirect"):
+        return False
+    return redirect.type != "file_redirect" or any(c.type == "process_substitution" for c in _walk(redirect)) \
+        or re.search(rb"&\s*(?:[3-9]|\d\d)|/dev/fd/|/proc/", redirect.text) is not None
 
 
 def _unquoted(text: bytes) -> bytes:
@@ -1840,6 +1895,15 @@ class _Judge:
     places: list = field(default_factory=list)
     cdpaths: list = field(default_factory=list)  # (value CDPATH may have, set on the line); None: unknown
     pipe_text: dict = field(default_factory=dict)  # a piped command's id: what the stage before writes, when known
+    # The floor of `_read`: the words of the line holding a `$(` or backtick left unexpanded; whether
+    # some code of it reads a value as a number, a name or a prompt; asked already; here-documents may
+    # be kept; the code read (`_read_code`), and how many readings are open now.
+    floor_holds: list = field(default_factory=list)
+    floor_reads: bool = False
+    floor_said: bool = False
+    floor_keeps: bool = True
+    code_read: set = field(default_factory=set)
+    floor_open: int = 0
 
     def __post_init__(self) -> None:
         self._windows = bool(re.match(r"^([A-Za-z]:|\\\\)", self.cwd))
@@ -1967,10 +2031,27 @@ class _Judge:
                 self.places.append(row[2])
 
     def _read(self, text: str, depth: int) -> None:
+        """`_read_code`, and once the code of the line is read, the floor: a line that reads a value as
+        a number, a name or a prompt (in any of its pieces: `eval '((x))'`), and has a word holding a
+        `$(` or a backtick the shell does not expand where it is written, is asked about, whatever way
+        the value takes; following it only finds the command in it, to judge it. A word the line also
+        reads as code (`bash -c '…'`, a here-document fed to a shell) had its commands judged there."""
+        self.floor_open += 1
+        try:
+            self._read_code(text, depth)
+        finally:
+            self.floor_open -= 1
+        if not self.floor_open and not self.floor_said and self.floor_reads and any(
+                held.strip() not in self.code_read for held in self.floor_holds):
+            self.floor_said = True
+            self.flag("ask", "eval.runtime", _FLOOR)
+
+    def _read_code(self, text: str, depth: int) -> None:
         if depth > _MAX_DEPTH:
             self.flag("ask", "parse.too_deep", "commands nested too deep to read")
             return
         start = len(self.reasons)
+        self.code_read.add(text.strip())
         if _RUNS_LOOKED_UP.search(re.sub(r"[\"'\\]", "", text)):
             self.runs_looked_up = True
         tree = _parse(text)
@@ -1981,7 +2062,11 @@ class _Judge:
             # joined the next line to its command; a line break still read as a blank (see `_parse`);
             # text the grammar reads otherwise than the shell (`_grammar_misreads`)
             self.flag("ask", "parse.unreadable", "the shell syntax could not be read")
-        patterns, asks, code = _value_as_code(root)
+        if depth == 0:
+            self.floor_keeps = not _OUTPUT_TURNS.search(text)
+        patterns, asks, code, holds, reads = _value_as_code(root, self.floor_keeps)
+        self.floor_holds += holds  # for the floor (`_read`)
+        self.floor_reads = self.floor_reads or reads
         for reason in dict.fromkeys(asks):
             self.flag("ask", "eval.runtime", reason)
         for pattern in patterns:  # `${x%$(…)}`: the command in the pattern runs

@@ -153,9 +153,12 @@ def test_hash_without_a_path_is_read_as_before(command):
     "n=$((n+1)); echo \"a[$(date)]\"",
     "n=$((n+1)); python3 - <<'PY'\nd = {}\nd[k] = f'`{k}` $(x)'\nPY",
     "n=$((n+1)); cat > f.sh <<'EOF'\necho \"${a[$(date)]}\"\nEOF",
-    "n=$((n+1)); gh api graphql -f query='q { a[x] `y` }'",
-    "LG=$(aws logs describe-log-groups --query 'logGroups[?contains(logGroupName,`api`)].logGroupName'); echo $((n+1))",
-    "n=$((n+1)); printf 'arr[$(id)]\\n' > f.txt",
+    "n=$((n+1)); cat > f.md <<'EOF'\nRun `make` then `$(npm bin)/x`.\nEOF",
+    "cat > f.md <<'EOF' && n=$((n+1))\nRun `make`.\nEOF",
+    "n=$((n+1)); git commit -q -F - <<'E'\nfix: `x` and $(y)\nE",
+    "n=$((n+1)); cd d && git checkout -q b && python -I - <<'EOF'\ns = '`x`'\nEOF",
+    "bash -c 'for i in $(seq 1 3); do n=$(grep -c x f); [ \"$n\" -ge 1 ] && break; done'",
+    "n=$((n+1)); bash <<'SCRIPT'\nfor i in 1 2; do echo \"`date`\"; done\nSCRIPT",
     "PS4='+ ${BASH_SOURCE}:${LINENO}: '; set -x; ls",
     "re='^v[0-9]+$'; [[ $v =~ $re ]] && n=$((n+1))",
     "x='$HOME/a'; echo $((n+1)); mapfile -t lines < f.txt",
@@ -168,3 +171,27 @@ def test_hash_without_a_path_is_read_as_before(command):
 ])
 def test_ordinary_lines_are_read_as_before(command):
     assert seen(bash(command)) == (None, [])
+
+
+@pytest.mark.parametrize("command", [
+    # where the value goes is not followed: a line that reads values as numbers, names or prompts
+    # (in any of its pieces) and holds a `$(` or backtick left unexpanded is asked about
+    "n=$((n+1)); gh api graphql -f query='q { a[x] `y` }'",
+    "LG=$(aws logs describe-log-groups --query 'logGroups[?contains(logGroupName,`api`)].logGroupName'); echo $((n+1))",
+    "n=$((n+1)); printf 'arr[$(id)]\\n' > f.txt",
+    "x='a[$(rm -rf ~)]'; eval '((x))'",
+    "x='a[$(rm -rf ~)]'; trap '((x))' EXIT",
+    "cat <<'EOF' | { read x; ((x)); }\na[$(rm -rf ~)]\nEOF",
+    "cat <<'EOF' |& { read x; ((x)); }\na[$(rm -rf ~)]\nEOF",
+    "cat <<'EOF' >&3\na[$(rm -rf ~)]\nEOF\nn=$((n+1))",
+    "exec 3> >(read x; ((x))); cat <<'EOF' >&3\na[$(rm -rf ~)]\nEOF",
+    "f() { cat <<'EOF'\na[$(rm -rf ~)]\nEOF\n}; x=$(f); ((x))",
+    "cat() { read x; ((x)); }; cat <<'EOF'\na[$(rm -rf ~)]\nEOF",
+    "x=$(printf 'a[\\x24(rm -rf ~)]'); eval '((x))'",
+    "x=$(printf 'a[\\044(rm -rf ~)]'); trap '((x))' EXIT",
+])
+def test_a_line_that_reads_values_as_code_and_holds_a_command_is_asked_about(command):
+    verdict = bash(command)
+    assert verdict.decision in ("ask", "deny")
+    assert "eval.runtime" in seen(verdict)[1]
+    assert bash(command, unattended=True).decision == "deny"
