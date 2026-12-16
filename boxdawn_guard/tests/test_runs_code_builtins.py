@@ -45,6 +45,9 @@ def test_code_a_builtin_is_given_is_judged(command, alone):
     ("export BASH_ENV=./x.sh; bash -c 'echo hi'", "source.script"),
     ("declare -x BASH_ENV=./x.sh", "source.script"),
     ("env BASH_ENV=./x.sh bash script.sh", "source.script"),
+    ("env 'BASH_ENV=./x.sh' bash script.sh", "source.script"),
+    ("env BASH_ENV=\"$f\" bash script.sh", "source.script"),
+    ("export 'BASH_ENV=./x.sh'; bash script.sh", "source.script"),
     ("ENV=./x.sh sh -i -c 'echo hi'", "source.script"),
 ])
 def test_code_from_elsewhere_is_asked_about(command, rule):
@@ -73,3 +76,23 @@ def test_code_from_elsewhere_is_asked_about(command, rule):
 ])
 def test_ordinary_lines_are_not_asked_about(command):
     assert bash(command).decision is None
+
+
+def _looks(command, monkeypatch) -> int:
+    """How often reading the code `command` runs looks at the line's time: once a step."""
+    from boxdawn_guard import command_guard
+    looks = []
+    monkeypatch.setattr(command_guard, "_on_time", lambda: looks.append(1))
+    root = command_guard._parse(command).root_node
+    command_guard._value_as_code(root)
+    command_guard._startup_files(root)
+    return len(looks)
+
+
+@pytest.mark.parametrize("shape", [
+    lambda n: " && ".join(f"compgen -W 'a{i} $x' -C 'echo {i}' x" for i in range(n)),
+    lambda n: " && ".join(f"history -s 'echo {i}' > f{i}" for i in range(n)),
+    lambda n: " && ".join(f"env BASH_ENV=f{i} ENV=e{i} sh -i -c 'echo {i}'" for i in range(n)),
+])
+def test_reading_these_takes_steps_in_line_with_the_line_length(shape, monkeypatch):
+    assert _looks(shape(200), monkeypatch) < 6 * _looks(shape(50), monkeypatch)

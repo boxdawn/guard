@@ -615,20 +615,26 @@ def _startup_files(root) -> tuple[bool, bool]:
     `ENV` on a line that starts an interactive shell (which runs that file first)."""
     bash_env = env = interactive = False
     for n in _walk(root):
-        name = b""
+        names, words = set(), []
         if n.type == "variable_assignment":
             given, value = n.child_by_field_name("name"), n.child_by_field_name("value")
             if given is not None and value is not None and value.text not in (b'""', b"''"):
-                name = given.text  # `BASH_ENV=` alone empties it
-        elif n.type in ("word", "concatenation") and n.parent is not None and n.parent.type == "command" \
-                and _head(n.parent) == b"env" and n.parent.child_by_field_name("name") is not n:
-            name, _, value = n.text.partition(b"=")  # `env BASH_ENV=f bash …`
-            name = name if value not in (b"", b'""', b"''") else b""
-        bash_env = bash_env or name == b"BASH_ENV"
-        env = env or name == b"ENV"
-        if n.type == "command" and posixpath.basename(_head(n).decode("utf-8", "replace")) in _SHELLS:
-            interactive = interactive or any(re.fullmatch(rb"-[A-Za-z]*i[A-Za-z]*", a.text)
-                                             for a in n.children_by_field_name("argument"))
+                names.add(given.text.decode("utf-8", "replace"))  # `BASH_ENV=` alone empties it
+        elif n.type == "declaration_command":  # `export 'BASH_ENV=f'`
+            words = [c for c in n.named_children if c.type != "variable_assignment"]
+        elif n.type == "command":
+            head = _head(n).decode("utf-8", "replace")
+            if head == "env":  # `env BASH_ENV=f bash …`
+                words = n.children_by_field_name("argument")
+            if posixpath.basename(head) in _SHELLS:
+                interactive = interactive or any(re.fullmatch(rb"-[A-Za-z]*i[A-Za-z]*", a.text)
+                                                 for a in n.children_by_field_name("argument"))
+        for word in words:  # as the shell hands it on, with what it expands as `0`
+            given, _, value = _spelled(word).partition("=")
+            if value:
+                names.add(given)
+        bash_env = bash_env or "BASH_ENV" in names
+        env = env or "ENV" in names
     return bash_env, env and interactive
 
 
