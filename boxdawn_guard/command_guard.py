@@ -147,6 +147,33 @@ def _folds(root) -> list:
     return spots
 
 
+def _grammar_misreads(root) -> bool:
+    """Text the grammar reads otherwise than bash and zsh, so that what it takes for text they may
+    run as commands:
+    - a `$'…'` it ends at another `'`: they read a backslash in it with the character after it and
+      end it at the first `'` left; the grammar does not always.
+    - backticks holding a backslash before a backslash, `$` or a backtick (or `"`, inside "…"):
+      they take that backslash off before reading the text; the grammar reads it as written."""
+    data, base = root.text, root.start_byte
+    stack = [(root, False)]
+    while stack:
+        node, quoted = stack.pop()
+        _on_time()
+        if node.type == "ansi_c_string":
+            i = node.start_byte - base + 2
+            while i < len(data) and data[i:i + 1] != b"'":
+                i += 2 if data[i:i + 1] == b"\\" else 1
+            if i + 1 != node.end_byte - base:
+                return True
+        elif node.type == "command_substitution" and node.text.startswith(b"`") and re.search(
+                rb'\\[\\$`"]' if quoted else rb"\\[\\$`]", node.text[1:-1]):
+            return True
+        if node.type in ("string", "command_substitution"):
+            quoted = node.type == "string"
+        stack.extend((c, quoted) for c in node.children)
+    return False
+
+
 def _drive_letter(node, data: bytes) -> bool:
     """A one-letter name the grammar split off a path, right before its `:` (`C` of `C:/x`)."""
     return (node.type == "variable_name" and node.end_byte - node.start_byte == 1
@@ -746,7 +773,7 @@ def _readable(data: bytes) -> bool:
     """Read as `_Judge._read` reads a line: no error, no line break read as a blank."""
     _on_time()
     root = _parse(data.decode("utf-8", "replace")).root_node
-    return not (root.has_error or _folds(root))
+    return not (root.has_error or _folds(root) or _grammar_misreads(root))
 
 
 def _function_calls(root: Node, names) -> list[tuple[Node, bytes, list[Node]]]:
@@ -1596,9 +1623,11 @@ class _Judge:
             self.runs_looked_up = True
         tree = _parse(text)
         root = tree.root_node
-        if root.has_error or (_HEREDOC.search(text) and _LONE_EQ.search(text)) or _folds(root):
+        if root.has_error or (_HEREDOC.search(text) and _LONE_EQ.search(text)) or _folds(root) \
+                or _grammar_misreads(root):
             # a lone `==` on a line with a here-document is read as written, and may have
-            # joined the next line to its command; a line break still read as a blank (see `_parse`)
+            # joined the next line to its command; a line break still read as a blank (see `_parse`);
+            # text the grammar reads otherwise than the shell (`_grammar_misreads`)
             self.flag("ask", "parse.unreadable", "the shell syntax could not be read")
         if depth == 0:
             self.point_at_part = sum(n.type == "command" for n in _walk(root)) > 1
