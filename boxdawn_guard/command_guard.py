@@ -340,8 +340,17 @@ def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list
                     head in (b"printf", b"test", b"[") and any(a.text.startswith(b"-v") for a in args)):
                 for a in args:  # a name taken from a value: `read "$x"`; a subscript in a name: `read a[x]`
                     read_as |= _expanded_names(a) | _index_names(_spelled(a).removeprefix("-v"))
-            if head in (b"mapfile", b"readarray"):
+            if head in (b"mapfile", b"readarray", b"compgen"):  # `compgen -C code` runs it too
                 code += _callbacks(args, asks)
+            if head == b"compgen":  # `compgen -W list`: each word of the list is expanded, `$(…)` run
+                for given in _wordlists(args):
+                    spelled = given if isinstance(given, str) else _spelled(given)
+                    if _SUBSTITUTES.search(spelled):
+                        code.append(": " + spelled)
+                    if not isinstance(given, str):
+                        read_as |= _expanded_names(given)  # read as code, as arithmetic reads them
+            if head == b"history":  # `history -s text`: `fc` or `!!` can run the text later
+                code += _history_text(args)
             if head == b"getopts":  # OPTARG takes "$@", or the arguments after the name
                 links.append((frozenset({"OPTARG"}), set(_POSITIONAL)))
             if args:  # `_` takes the last argument of each command
@@ -570,6 +579,57 @@ def _climb(node, tree: _Tree):
     for n in path + [node]:
         tree.climbs[_key(n)] = found
     return found
+
+
+def _wordlists(args) -> list:
+    """The word lists of `compgen -W list` (the argument), or of `-Wlist` (the text after W)."""
+    found = []
+    for i, arg in enumerate(args):
+        value = _value(arg)
+        if value == "--":
+            break
+        if value is not None and value.startswith("-") and "W" in value:
+            rest = value[value.index("W") + 1:]
+            if rest:
+                found.append(rest)
+            elif i + 1 < len(args):
+                found.append(args[i + 1])
+    return found
+
+
+def _history_text(args) -> list[str]:
+    """The entry `history -s args…` adds to the history, as code: the args joined by spaces."""
+    flags = [_value(a) for a in args[:1]]
+    if not flags or flags[0] is None or not flags[0].startswith("-") or "s" not in flags[0]:
+        return []
+    values = [_value(a) for a in args[1:]]
+    values = values[1:] if values[:1] == ["--"] else values
+    return [" ".join(values)] if values and None not in values else []
+
+
+_SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "mksh", "posh"})
+
+
+def _startup_files(root) -> tuple[bool, bool]:
+    """Whether the code sets `BASH_ENV` (bash runs that file before a script), and whether it sets
+    `ENV` on a line that starts an interactive shell (which runs that file first)."""
+    bash_env = env = interactive = False
+    for n in _walk(root):
+        name = b""
+        if n.type == "variable_assignment":
+            given, value = n.child_by_field_name("name"), n.child_by_field_name("value")
+            if given is not None and value is not None and value.text not in (b'""', b"''"):
+                name = given.text  # `BASH_ENV=` alone empties it
+        elif n.type in ("word", "concatenation") and n.parent is not None and n.parent.type == "command" \
+                and _head(n.parent) == b"env" and n.parent.child_by_field_name("name") is not n:
+            name, _, value = n.text.partition(b"=")  # `env BASH_ENV=f bash …`
+            name = name if value not in (b"", b'""', b"''") else b""
+        bash_env = bash_env or name == b"BASH_ENV"
+        env = env or name == b"ENV"
+        if n.type == "command" and posixpath.basename(_head(n).decode("utf-8", "replace")) in _SHELLS:
+            interactive = interactive or any(re.fullmatch(rb"-[A-Za-z]*i[A-Za-z]*", a.text)
+                                             for a in n.children_by_field_name("argument"))
+    return bash_env, env and interactive
 
 
 def _names_a_subscript(spelled: str) -> bool:
@@ -2154,6 +2214,8 @@ class _Judge:
         self.floor_reads = self.floor_reads or reads
         for reason in dict.fromkeys(asks):
             self.flag("ask", "eval.runtime", reason)
+        if any(_startup_files(root)):  # `BASH_ENV=f bash -c …`: the shell runs f first
+            self.flag("ask", "source.script", "a file set to run when a shell starts runs as a script")
         for pattern in patterns:  # `${x%$(…)}`: the command in the pattern runs
             self.run(': "' + pattern + '"', depth + 1)
         for piece in code:  # `mapfile -C 'code'`: the code runs for each line read
@@ -3257,6 +3319,15 @@ class _Judge:
         if name == "hash" and any(a is not None and a[:1] == "-" and a != "--" and "p" in a for a in args):
             # `hash -p /bin/rm ls`: from here on `ls` runs rm
             self.flag("ask", "name.runtime", "`hash -p` sets the program a name runs")
+        if name == "fc" and not any(a is not None and a[:1] == "-" and "l" in a for a in args):
+            # `fc -s a=b`: runs an earlier line again, changed, or what `history -s` put there
+            self.flag("ask", "eval.runtime", "`fc` runs a command from the history")
+        if name == "set" and (any(a is not None and re.fullmatch(r"-[A-Za-z]*H[A-Za-z]*", a) for a in args)
+                              or any(a == "-o" and b == "histexpand" for a, b in zip(args, args[1:]))):
+            # `set -H` … `!!:s/a/b/`: a command built from an earlier line runs
+            self.flag("ask", "eval.runtime", "history expansion (`set -H`) runs commands built from earlier lines")
+        if name == "enable" and any(a is not None and a[:1] == "-" and a != "--" and "f" in a for a in args):
+            self.flag("ask", "source.script", "`enable -f` loads code from a file into this shell")
         # What bash gives the command as stdin, and what versions up to 0.4.26 read as it (the
         # first here-document on the command or its statement): each is judged, so a line is
         # never judged on less than before. `fed_now` is the first reading's, `fed_before` the other's.
