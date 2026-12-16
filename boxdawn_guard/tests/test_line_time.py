@@ -400,7 +400,8 @@ def test_the_timer_counts_from_the_hooks_start(monkeypatch):
     monkeypatch.setattr(hook_time, "_started", time.monotonic() - 3)
     answer = hook_time.Answer(lambda: None, seconds=10)
     try:
-        assert 6 < answer.left() <= 7
+        # A coarse clock can read the same value twice; ((m - 3) + 10) - m is then 7 plus a rounding error.
+        assert 6 < answer.left() <= 7 + 1e-9
     finally:
         answer.stop()
 
