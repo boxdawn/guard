@@ -3042,6 +3042,9 @@ class _Judge:
         if name is None:
             self.flag("ask", "name.runtime", "the command name is only known at run time")
             return
+        if name == "hash" and any(a is not None and a[:1] == "-" and a != "--" and "p" in a for a in args):
+            # `hash -p /bin/rm ls`: from here on `ls` runs rm
+            self.flag("ask", "name.runtime", "`hash -p` sets the program a name runs")
         # What bash gives the command as stdin, and what versions up to 0.4.26 read as it (the
         # first here-document on the command or its statement): each is judged, so a line is
         # never judged on less than before. `fed_now` is the first reading's, `fed_before` the other's.

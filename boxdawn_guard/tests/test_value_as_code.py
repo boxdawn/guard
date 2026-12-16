@@ -110,6 +110,24 @@ def test_a_value_the_shell_reads_as_code_is_asked_about(command):
 
 
 @pytest.mark.parametrize("command", [
+    "hash -p /bin/rm ls; ls -rf ~",
+    "hash -rp /bin/rm ls",
+])
+def test_a_name_given_another_program_is_asked_about(command):
+    verdict = bash(command)
+    assert verdict.decision in ("ask", "deny")
+    assert "name.runtime" in seen(verdict)[1]
+    assert bash(command, unattended=True).decision == "deny"
+
+
+@pytest.mark.parametrize("command", [
+    "hash -r", "hash jq 2>/dev/null || echo missing", "for c in jq curl; do hash \"$c\" || exit 1; done",
+])
+def test_hash_without_a_path_is_read_as_before(command):
+    assert seen(bash(command)) == (None, [])
+
+
+@pytest.mark.parametrize("command", [
     "echo ${x%.txt} ${x#*/} ${x^^} ${x,,} ${x/a/b}",
     "echo ${x%'$(rm -rf ~)'}",
     "echo $((1+2)); a[0]=1; echo ${a[0]}",
