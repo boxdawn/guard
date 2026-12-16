@@ -160,9 +160,10 @@ def test_a_script_too_slow_to_read_is_left_unread(project):
 
 
 @pytest.mark.parametrize("unattended", [False, True])
-def test_a_script_too_slow_to_read_in_its_time_asks(project, unattended):
+def test_a_script_too_slow_to_read_in_its_time_asks(project, monkeypatch, unattended):
     # Under the size read; many `cd`s make each later path count against every folder: past the
     # time for scripts long before its end, though it deletes only in the project.
+    monkeypatch.setattr(command_guard, "_SCRIPT_SECONDS", 1.0)  # the shipped time, on a Mac too
     write(project, "x.sh", "#!/bin/bash\n" + "".join(f"cd d{i}\n" for i in range(1500))
           + "".join(f"rm -rf x{i}\n" for i in range(1400)))
     assert (project / "x.sh").stat().st_size < command_guard._SCRIPT_BYTES_MOST
