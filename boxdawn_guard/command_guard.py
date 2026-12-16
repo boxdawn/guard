@@ -174,6 +174,66 @@ def _grammar_misreads(root) -> bool:
     return False
 
 
+_RUNS_A_COMMAND = re.compile(rb"\$\(|[<>]\(|`")
+_SUBSCRIPT_RUNS = re.compile(rb"[A-Za-z_]\w*\[[^]\n?(){};|]*?(\$\(|`)")  # not a query (`[?contains(`)
+_NUMBER_TESTS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+_NAME_TAKERS = frozenset({b"printf", b"read", b"mapfile", b"readarray", b"unset", b"wait", b"getopts", b"test",
+                          b"["})
+_PROMPTS = frozenset({"PS0", "PS1", "PS4"})
+
+
+def _value_as_code(root) -> tuple[list[str], list[str]]:
+    """Code the shell runs that the grammar reads as text. Returns the patterns to read as code and
+    the reasons to ask about the rest:
+    - the pattern of `${x%…}`, `${x#…}`, `${x^…}`, `${x,…}` (as written, outside '…'): the grammar
+      reads it as text, the shell runs a command in it.
+    - `name[…$(…)…]` the grammar does not read as a command (in '…', `\\$(`), on a line that reads
+      values as numbers (arithmetic, a subscript, `[[ a -eq b ]]`, `let`, `declare -i`, `${s:n}`), or
+      given as a name to a builtin (`printf -v`, `read`, `unset`, `declare` …): reading it, the shell
+      runs the subscript's command.
+    - `${x@P}`: the value is read as a prompt, which runs the commands in it.
+    - a prompt (`PS4`, `PS1`, `PS0`) given a command: the shell runs it as it shows the prompt."""
+    data, base = root.text, root.start_byte
+    patterns, asks, parsed, named = [], [], set(), []
+    numbers = False
+    for node in _walk(root):
+        kind = node.type
+        if kind == "command_substitution":
+            parsed.add(node.start_byte - base)
+        elif kind == "expansion":
+            kids = node.children
+            for a, b in zip(kids, kids[1:]):
+                if a.type == "@" and b.text == b"P":
+                    asks.append("`${…@P}` runs what a value holds, as a prompt does")
+                if a.type == ":":
+                    numbers = True
+            patterns += [c.text.decode("utf-8", "replace") for c in kids if c.type == "regex"
+                         and _RUNS_A_COMMAND.search(re.sub(rb"'[^']*'", b"", c.text))]
+        elif kind in ("arithmetic_expansion", "subscript") or (
+                kind == "compound_statement" and node.children and node.children[0].type == "(("):
+            numbers = True
+        elif kind == "test_operator" and node.text.decode() in _NUMBER_TESTS:
+            numbers = True
+        elif kind == "declaration_command":  # `declare`, `local`, `export` …: names given
+            named.append((node.start_byte - base, node.end_byte - base))
+            numbers = numbers or any(c.type == "word" and c.text.startswith(b"-") and b"i" in c.text
+                                     for c in node.children)
+        elif kind == "command":
+            head = node.child_by_field_name("name")
+            if head is not None and head.text in _NAME_TAKERS:
+                named.append((node.start_byte - base, node.end_byte - base))
+            numbers = numbers or (head is not None and head.text == b"let")
+        elif kind == "variable_assignment":
+            name, value = node.child_by_field_name("name"), node.child_by_field_name("value")
+            if name is not None and value is not None and name.text.decode() in _PROMPTS \
+                    and _RUNS_A_COMMAND.search(value.text):
+                asks.append(f"`{name.text.decode()}` holds a command the shell runs as it shows the prompt")
+    unread = [m.start(1) for m in _SUBSCRIPT_RUNS.finditer(data) if m.start(1) not in parsed]
+    if unread and (numbers or any(s <= at < e for at in unread for s, e in named)):
+        asks.append("a value read as a number runs the command in its subscript")
+    return patterns, asks
+
+
 def _drive_letter(node, data: bytes) -> bool:
     """A one-letter name the grammar split off a path, right before its `:` (`C` of `C:/x`)."""
     return (node.type == "variable_name" and node.end_byte - node.start_byte == 1
@@ -1629,6 +1689,11 @@ class _Judge:
             # joined the next line to its command; a line break still read as a blank (see `_parse`);
             # text the grammar reads otherwise than the shell (`_grammar_misreads`)
             self.flag("ask", "parse.unreadable", "the shell syntax could not be read")
+        patterns, asks = _value_as_code(root)
+        for reason in dict.fromkeys(asks):
+            self.flag("ask", "eval.runtime", reason)
+        for pattern in patterns:  # `${x%$(…)}`: the command in the pattern runs
+            self.run(': "' + pattern + '"', depth + 1)
         if depth == 0:
             self.point_at_part = sum(n.type == "command" for n in _walk(root)) > 1
         outer = (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text)
