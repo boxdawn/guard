@@ -41,7 +41,10 @@ def _snapshots_do_not_race_a_slow_machine(request, monkeypatch):
 def _judging_does_not_race_the_macos_automounter(monkeypatch):
     """The tests' home is under `/home`. On macOS that is the automounter's, and each path looked
     up there took about 70 ms on the runners (a home in `/Users` is an ordinary folder): a line
-    with many paths ran out of time. A test about the time sets its own."""
+    with many paths ran out of time. Reading a makefile there once ran out of the second for a
+    line's scripts too (v0.4.40 tag build), where it takes a few ms elsewhere. A test about the
+    time sets its own."""
     if sys.platform == "darwin":
         monkeypatch.setattr(hook_time, "LINE_SECONDS", 60.0)
         monkeypatch.setattr(command_guard, "_INLINE_SECONDS", 30.0)
+        monkeypatch.setattr(command_guard, "_SCRIPT_SECONDS", 30.0)
