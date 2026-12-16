@@ -308,6 +308,8 @@ This is a check on file names, not a sandbox. What it does not see:
 - A path put together while the code runs.
 - A value already in an environment variable, or a secret in a file with an ordinary name.
 
+In Claude Code's auto mode, a trimmed search (the `--exclude` flags, or the names the `Grep` tool leaves out) can stop the other calls in the same response that auto mode reviews, such as shell commands, once: auto mode reviewed the calls as they were written, and one of them was changed. Sent again in a response of their own, they run. Rarely the trimmed search itself is stopped the same way; sent again as Claude Code quotes it, it runs, because the guard does not change a search that already carries its flags.
+
 ## Rules
 
 The fixed rules ship inside the plugin and anyone can read them. **Without an API key the guard opens no network connection.**
