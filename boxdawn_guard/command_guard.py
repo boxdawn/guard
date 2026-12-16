@@ -195,9 +195,10 @@ _FLOOR = "a value holding a command may be read as code on this line"
 _FLOOR_HOLDS = re.compile(r"\$\(|`|\\(?:x24|x60|0?44|0?140|u0024|u0060|U00000024|U00000060)")
 
 
-def _spelled(node) -> str:
+def _spelled(node, parent=None) -> str:
     """A word as the shell hands it on, quotes and escapes taken off, with what it expands (`$x`,
-    `$(…)`, read on their own) as `0`: a `$(` or backtick left in it was quoted or escaped."""
+    `$(…)`, read on their own) as `0`: a `$(` or backtick left in it was quoted or escaped.
+    `parent`, when known, is the node's (tree-sitter finds one from the top each time)."""
     kind = node.type
     text = node.text.decode("utf-8", "replace")
     if kind in ("word", "number"):
@@ -219,8 +220,9 @@ def _spelled(node) -> str:
                 out += [node.text[at - node.start_byte:c.start_byte - node.start_byte], b"0"]
                 at = c.end_byte
         body = b"".join(out + [node.text[at - node.start_byte:]]).decode("utf-8", "replace")
-        start = next((c for c in node.parent.children if c.type == "heredoc_start"), None) \
-            if node.parent is not None else None
+        parent = node.parent if parent is None else parent
+        start = next((c for c in parent.children if c.type == "heredoc_start"), None) \
+            if parent is not None else None
         quoted = start is not None and re.search(rb"['\"\\]", start.text)
         return body if quoted else re.sub(r"\\([$`\\])", r"\1", body)
     return "0"
@@ -249,35 +251,39 @@ def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list
     - `${x@P}`: the value is read as a prompt, which runs the commands in it."""
     patterns, asks, code = [], [], []
     functions, keyed = set(), set()  # functions defined; arrays keyed by strings (`declare -A`), not numbers
+    tree = _Tree()
     for node in _walk(root):
+        for c in node.children:
+            tree.up[_key(c)] = node
         name = node.child_by_field_name("name") if node.type == "function_definition" else None
         if name is not None:
             functions.add(name.text.decode("utf-8", "replace"))
-        if node.type == "declaration_command" and b"A" in _flags(node) and _in_this_shell(node):
+        if node.type == "declaration_command" and b"A" in _flags(node) and _in_this_shell(node, tree):
             for c in node.named_children:
                 given = c.child_by_field_name("name") if c.type == "variable_assignment" else c
                 if given is not None and given.type in ("variable_name", "word"):
                     keyed.add(given.text.decode("utf-8", "replace"))
     read_as = set(_PROMPTS)  # names whose values the shell reads as numbers, names or prompts
-    links, held, cache = [], [], {}  # (names given a value, names in it); (…, a command in it, the value)
+    links, held = [], []  # (names given a value, names in it); (…, a command in it, the value)
     holds = []  # words holding a `$(` or a backtick the shell does not expand where they are written
     for node in _walk(root):
         kind = node.type
-        parent = node.parent.type if node.parent is not None else None
+        up = tree.up.get(_key(node))
+        parent = up.type if up is not None else None
         if ((kind in _WORDS or kind in _EXPANDS) and parent not in ("string", "concatenation")) \
                 or kind == "heredoc_body":
-            spelled = _spelled(node)
+            spelled = _spelled(node, up)
             if _FLOOR_HOLDS.search(spelled) is not None and not (
-                    keeps and kind == "heredoc_body" and _kept_heredoc(node, functions)):
+                    keeps and kind == "heredoc_body" and _kept_heredoc(node, functions, tree)):
                 holds.append(spelled)
-            given = _held_as(node, spelled, functions, cache)
+            given = _held_as(node, spelled, functions, tree)
             if given == "name":
                 asks.append("a name given to the shell runs the command in its subscript")
                 patterns.append(spelled)
             elif given:
                 links.append((given, _names_in(spelled) | _expanded_names(node)))
                 if re.search(r"[$`]", spelled) or (re.search(r"\\[0-7xuU]", spelled) and parent == "command"
-                                                   and _head(node.parent) in (b"printf", b"echo")):
+                                                   and _head(up) in (b"printf", b"echo")):
                     held.append((given, _RUNS_A_COMMAND.search(spelled.encode("utf-8", "replace")) is not None,
                                  spelled))
         if kind == "expansion":
@@ -322,7 +328,7 @@ def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list
                 if c.type in _WORDS:
                     read_as |= _index_names(_spelled(c))
         elif kind == "array":  # `a=([i]=1)`: i is a number
-            given = node.parent.child_by_field_name("name") if parent == "variable_assignment" else None
+            given = up.child_by_field_name("name") if parent == "variable_assignment" else None
             for c in node.named_children if given is None or given.text.decode() not in keyed else ():
                 if c.type == "concatenation" and c.children and c.children[0].text == b"[":
                     read_as |= _names_in(b" ".join(k.text for k in c.children[1:-1]))
@@ -346,11 +352,17 @@ def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list
                     held.append((frozenset({"_"}), _RUNS_A_COMMAND.search(spelled.encode("utf-8", "replace"))
                                  is not None, spelled))
     reads = bool(read_as - _PROMPTS) or any(given & _PROMPTS for given, _ in links)
-    while True:  # `y=x; ((y))`, `x=$1`, `PS4=$p`: the value of each name read so is read so too
-        grown = {n for given, names in links if given & read_as for n in names} - read_as
-        if not grown:
-            break
-        read_as |= grown
+    feeds = {}  # `y=x; ((y))`, `x=$1`, `PS4=$p`: the value of each name read so is read so too
+    for given, names in links:
+        for n in given:
+            feeds.setdefault(n, []).append(names)
+    todo = list(read_as)
+    while todo:
+        _on_time()
+        for names in feeds.get(todo.pop(), ()):
+            grown = names - read_as
+            read_as |= grown
+            todo += grown
     for given, command, spelled in held:
         reached = (command and given & _PROMPTS) or given & (read_as - _PROMPTS)
         if command and given & _PROMPTS:
@@ -362,11 +374,47 @@ def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list
     return patterns, asks, code, holds, reads
 
 
-def _kept_heredoc(node, functions) -> bool:
+@dataclass
+class _Tree:
+    """What `_value_as_code` looks up again and again in one tree, each found once: a line as long as
+    `a && b > f0 && c > f1 …` nests each redirect over all before it, so looking each up anew squares."""
+    up: dict = field(default_factory=dict)  # `_key` → parent: tree-sitter finds one from the top each time
+    reads: dict = field(default_factory=dict)  # `_read_into`
+    climbs: dict = field(default_factory=dict)  # `_climb`
+    later: dict = field(default_factory=dict)  # `_later_reads`
+    gives_out: dict = field(default_factory=dict)  # `_kept_heredoc`
+    subshells: dict = field(default_factory=dict)  # `_in_this_shell`
+
+
+def _key(node) -> tuple:
+    return node.id, node.start_byte, node.end_byte
+
+
+def _any_up(node, tree: _Tree, memo: dict, test) -> bool:
+    """Whether `test` holds for `node` or a node above it; each node's answer kept in `memo`."""
+    path = []
+    while node is not None and _key(node) not in memo:
+        _on_time()
+        path.append(node)
+        node = tree.up.get(_key(node))
+    found = memo[_key(node)] if node is not None else False
+    for n in reversed(path):
+        found = found or test(n)
+        memo[_key(n)] = found
+    return found
+
+
+def _gives_out(p) -> bool:
+    return p.type in ("command_substitution", "process_substitution", "pipeline", "function_definition") or (
+        p.type == "redirected_statement" and any(_hands_on(r) for r in p.children))
+
+
+def _kept_heredoc(node, functions, tree: _Tree) -> bool:
     """Whether a here-document goes to a program that keeps its text from the shell (`_KEEPERS`, not
     a function of the line), with output no part of the line reads back: not in `$(…)`, `<(…)`, a
     pipeline or a function, and no redirect to a process or a numbered stream on the way out."""
-    statement = node.parent.parent if node.parent is not None else None
+    redirect = tree.up.get(_key(node))
+    statement = tree.up.get(_key(redirect)) if redirect is not None else None
     if statement is None or statement.type != "redirected_statement":
         return False
     body = statement.child_by_field_name("body")
@@ -375,17 +423,10 @@ def _kept_heredoc(node, functions) -> bool:
     if body is None or body.type != "command" or _head(body) not in _KEEPERS \
             or _head(body).decode() in functions:
         return False
-    for c in node.parent.children:  # the grammar puts what follows `<<EOF` on its line here: `| b`, `> f`
+    for c in redirect.children:  # the grammar puts what follows `<<EOF` on its line here: `| b`, `> f`
         if c.type == "ERROR" or (c.type == "pipeline" and c.text[:1] == b"|") or _hands_on(c):
             return False
-    p = statement
-    while p is not None:
-        if p.type in ("command_substitution", "process_substitution", "pipeline", "function_definition"):
-            return False
-        if p.type == "redirected_statement" and any(_hands_on(r) for r in p.children):
-            return False
-        p = p.parent
-    return True
+    return not _any_up(statement, tree, tree.gives_out, _gives_out)
 
 
 def _hands_on(redirect) -> bool:
@@ -416,14 +457,10 @@ def _unquoted(text: bytes) -> bytes:
     return bytes(out)
 
 
-def _in_this_shell(node) -> bool:
+def _in_this_shell(node, tree: _Tree) -> bool:
     """Whether `node` runs in the shell around it, not in a subshell or a pipeline."""
-    p = node.parent
-    while p is not None:
-        if p.type in ("subshell", "command_substitution", "process_substitution", "pipeline"):
-            return False
-        p = p.parent
-    return True
+    return not _any_up(tree.up.get(_key(node)), tree, tree.subshells, lambda p: p.type in (
+        "subshell", "command_substitution", "process_substitution", "pipeline"))
 
 
 def _index_names(spelled: str) -> set[str]:
@@ -474,17 +511,65 @@ def _callbacks(args, asks: list[str]) -> list[str]:
     return found
 
 
-def _read_into(node, cache: dict) -> frozenset:
-    """The names `read`, `mapfile` or `readarray` in `node` take their input into."""
-    key = (node.type, node.start_byte, node.end_byte)
-    if key not in cache:
-        names = set()
-        for n in _walk(node):
-            if n.type == "command" and _head(n) in _READERS:
-                names |= {"REPLY", "MAPFILE"} | _names_in(" ".join(
-                    _spelled(a) for a in n.children_by_field_name("argument")))
-        cache[key] = frozenset(names)
-    return cache[key]
+def _read_into(node, tree: _Tree) -> frozenset:
+    """The names `read`, `mapfile` or `readarray` in `node` take their input into. Found from the
+    children's, each node's kept: a statement's body holds those before it (`a && b > f0 && c > f1`)."""
+    memo = tree.reads
+    stack = [(node, False)]
+    while stack:
+        _on_time()
+        n, done = stack.pop()
+        if _key(n) in memo:
+            continue
+        if not done:
+            stack.append((n, True))
+            stack.extend((c, False) for c in n.children)
+            continue
+        names = set().union(*(memo[_key(c)] for c in n.children))
+        if n.type == "command" and _head(n) in _READERS:
+            names |= {"REPLY", "MAPFILE"} | _names_in(" ".join(
+                _spelled(a) for a in n.children_by_field_name("argument")))
+        memo[_key(n)] = frozenset(names)
+    return memo[_key(node)]
+
+
+def _later_reads(pipeline, child, tree: _Tree) -> tuple[frozenset, bool]:
+    """What the stages of `pipeline` after `child` read into (`_read_into`), and whether there are any."""
+    if _key(pipeline) not in tree.later:
+        stages = [c for c in pipeline.children if c.is_named]
+        after = [frozenset()]
+        for stage in reversed(stages):
+            after.append(after[-1] | _read_into(stage, tree))
+        tree.later[_key(pipeline)] = ([c.start_byte for c in stages], after[::-1])
+    starts, after = tree.later[_key(pipeline)]
+    at = bisect.bisect_left(starts, child.end_byte)
+    return after[at], at < len(starts)
+
+
+# The nodes `_held_as` looks at; it passes through the others
+_HELD_STEPS = frozenset({"variable_assignment", "declaration_command", "binary_expression", "for_statement",
+                         "unary_expression", "expansion", "command", "redirected_statement", "pipeline"})
+
+
+def _climb(node, tree: _Tree):
+    """The first (child, parent) at or above (`node`, its parent) where `_held_as` looks at the parent:
+    past nodes it passes through and statements it comes to from their body; each node's kept."""
+    path = []
+    while True:
+        _on_time()
+        if _key(node) in tree.climbs:
+            found = tree.climbs[_key(node)]
+            break
+        p = tree.up.get(_key(node))
+        if p is None or (p.type in _HELD_STEPS and not (
+                p.type == "redirected_statement" and _same(node, p.child_by_field_name("body")))):
+            found = None if p is None else (node, p)
+            break
+        path.append(node)
+        node = p
+    for n in path + [node]:
+        tree.climbs[_key(n)] = found
+    return found
 
 
 def _names_a_subscript(spelled: str) -> bool:
@@ -492,19 +577,20 @@ def _names_a_subscript(spelled: str) -> bool:
     return opens is not None and _SUBSTITUTES.search(spelled, opens.end()) is not None
 
 
-def _held_as(node, spelled: str, functions: set, cache: dict):
+def _held_as(node, spelled: str, functions: set, tree: _Tree):
     """Where a word ends up, as `_value_as_code` reads it: "name" when the shell takes it as a name
     holding a subscript that runs a command (`printf -v`, `read`, `declare`, `declare -n r=…`,
     `[[ -v … ]]`); the names given it as a value (`x=…`, `${x:=…}`, `for x in …`, fed to `read` or
     `mapfile`, `printf -v x …`, `set --` and the arguments of a function), passed on by `echo`,
     `printf` and `cat` through pipes and substitutions; None when another program takes it."""
-    child, p = node, node.parent
-    while p is not None:
+    at = _climb(node, tree)
+    while at is not None:
+        child, p = at
         kind = p.type
         if kind == "variable_assignment":
             if not _same(child, p.child_by_field_name("value")):
                 return None
-            declared = p.parent
+            declared = tree.up.get(_key(p))
             if declared is not None and declared.type == "declaration_command" and b"n" in _flags(declared):
                 return "name" if _names_a_subscript(spelled) else None
             name = p.child_by_field_name("name")
@@ -537,7 +623,7 @@ def _held_as(node, spelled: str, functions: set, cache: dict):
             head = _head(p)
             if any(_same(child, r) for r in p.children_by_field_name("redirect")):
                 if head in _READERS:
-                    return _read_into(p, cache)
+                    return _read_into(p, tree)
                 if head != b"cat":
                     return None
             elif head == b"printf":
@@ -560,19 +646,18 @@ def _held_as(node, spelled: str, functions: set, cache: dict):
         elif kind == "redirected_statement":
             body = p.child_by_field_name("body")
             if body is not None and not _same(child, body):
-                names = _read_into(body, cache)
+                names = _read_into(body, tree)
                 if names:
                     return names
                 if _head(body) != b"cat":
                     return None
         elif kind == "pipeline":
-            later = [c for c in p.children if c.start_byte >= child.end_byte and c.is_named]
-            names = frozenset().union(*(_read_into(c, cache) for c in later))
+            names, later = _later_reads(p, child, tree)
             if names:
                 return names
             if later:  # what a pipeline gives on is what its last stage prints
                 return None
-        child, p = p, p.parent
+        at = _climb(p, tree)
     return None
 
 
