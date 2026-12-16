@@ -31,6 +31,9 @@ def seen(verdict):
     ("echo ${x,,`git reset --hard`}", "git reset --hard"),
     ('echo "${x%$(rm -rf ~)}"', "rm -rf ~"),
     ("echo ${x%#$(rm -rf ~)}", "rm -rf ~"),
+    ("echo ${x%\\'$(rm -rf ~)\\'}", "rm -rf ~"),
+    ("mapfile -C 'rm -rf ~' -c 1 a <<< x", "rm -rf ~"),
+    ("readarray -tC 'rm -rf ~' a <<< x", "rm -rf ~"),
 ])
 def test_a_command_in_an_expansion_pattern_is_judged(command, alone):
     assert seen(bash(command)) == seen(bash(alone))
@@ -80,6 +83,21 @@ def test_a_command_in_an_expansion_pattern_is_judged(command, alone):
     "read x < <(echo 'a[$(rm -rf ~)]'); echo $((x))",
     "x=$(echo 'a[$(rm -rf ~)]'); echo $((x))",
     "read 'a[$(rm -rf ~)]' <<< 1",
+    "y='$(rm -rf ~)'; x=\"a[$y]\"; (( x ))",
+    "x=a[; x+='$(rm -rf ~)]'; (( x ))",
+    "x='a[$'; x+='(rm -rf ~)]'; (( x ))",
+    "x=\"a[${d:-\\$}(rm -rf ~)]\"; (( x ))",
+    "printf -v x 'a[\\x24(rm -rf ~)]'; (( x ))",
+    "set -- 'a[$(rm -rf ~)]'; x=$1; (( x ))",
+    "f() { local x=$1; (( x )); }; f 'a[$(rm -rf ~)]'",
+    "x='b[$(rm -rf ~)]'; a=([x]=1)",
+    "PS4=$'\\x24(rm -rf ~)'; set -x; :",
+    "PS4='$''(rm -rf ~)'; set -x; :",
+    "p='$(rm -rf ~)'; PS4=$p; set -x; :",
+    ": ${PS4:='$(rm -rf ~)'}; set -x; :",
+    "printf -v PS4 %s '$(rm -rf ~)'; set -x; :",
+    "read -r PS4 <<< '$(rm -rf ~)'; set -x; :",
+    "mapfile -C \"$cb\" -c 1 a <<< x",
     "x='$(rm -rf ~)'; echo \"${x@P}\"",
     "PS4='$(rm -rf ~)'; set -x; :",
     "export PS4='+`rm -rf ~` '; set -x; ls",
@@ -107,6 +125,15 @@ def test_a_value_the_shell_reads_as_code_is_asked_about(command):
     "n=$((n+1)); gh api graphql -f query='q { a[x] `y` }'",
     "LG=$(aws logs describe-log-groups --query 'logGroups[?contains(logGroupName,`api`)].logGroupName'); echo $((n+1))",
     "n=$((n+1)); printf 'arr[$(id)]\\n' > f.txt",
+    "PS4='+ ${BASH_SOURCE}:${LINENO}: '; set -x; ls",
+    "re='^v[0-9]+$'; [[ $v =~ $re ]] && n=$((n+1))",
+    "x='$HOME/a'; echo $((n+1)); mapfile -t lines < f.txt",
+    "for f in *.txt; do n=$((n+1)); done; read -r line <<< \"$f\"",
+    "declare -A r=([1]=\"see \\`x\\`\"); for id in \"${!r[@]}\"; do echo \"${r[$id]}\"; done",
+    "Q='query($n:Int!){a}'; t=0; for p in 1 2; do u=$(gh api graphql -f query=\"$Q\" -F n=$p); t=$((t+u)); done",
+    "for c in 'a/\\$T:x' 'b:y'; do p=\"${c%%:*}\"; n=$(grep -c \"$p\" f); [ \"$n\" -gt 0 ] && echo ok; done",
+    "for f in a b; do c=$(wc -m < $f); printf \"%-24s %5s\\\\n\" \"$f\" \"$((5000-c))\"; done",
+    "n=$(printf '%s\\\\n' \"$out\" | grep -c pending); [ \"$n\" -gt 0 ] && echo wait",
 ])
 def test_ordinary_lines_are_read_as_before(command):
     assert seen(bash(command)) == (None, [])
