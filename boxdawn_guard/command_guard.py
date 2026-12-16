@@ -243,7 +243,7 @@ def _value_as_code(root) -> tuple[list[str], list[str], list[str]]:
         name = node.child_by_field_name("name") if node.type == "function_definition" else None
         if name is not None:
             functions.add(name.text.decode("utf-8", "replace"))
-        if node.type == "declaration_command" and b"A" in _flags(node):
+        if node.type == "declaration_command" and b"A" in _flags(node) and _in_this_shell(node):
             for c in node.named_children:
                 given = c.child_by_field_name("name") if c.type == "variable_assignment" else c
                 if given is not None and given.type in ("variable_name", "word"):
@@ -295,9 +295,16 @@ def _value_as_code(root) -> tuple[list[str], list[str], list[str]]:
             read_as |= _names_in(node.text)
         elif kind == "unary_expression" and node.children and node.children[0].text == b"-v":
             read_as |= _names_in(b" ".join(c.text for c in node.children[1:]))
+        elif kind == "for_statement" and not node.children_by_field_name("value"):  # `for x; do`: x takes "$@"
+            variable = node.child_by_field_name("variable")
+            if variable is not None:
+                links.append((frozenset({variable.text.decode()}), set(_POSITIONAL)))
         elif kind == "declaration_command":  # `declare -i` reads numbers, `declare -n` names
             if re.search(rb"[in]", _flags(node)):
                 read_as |= _names_in(node.text)
+            for c in node.named_children:  # `declare 'a[x]=1'`: x is a number
+                if c.type in _WORDS:
+                    read_as |= _index_names(_spelled(c))
         elif kind == "array":  # `a=([i]=1)`: i is a number
             given = node.parent.child_by_field_name("name") if parent == "variable_assignment" else None
             for c in node.named_children if given is None or given.text.decode() not in keyed else ():
@@ -309,10 +316,18 @@ def _value_as_code(root) -> tuple[list[str], list[str], list[str]]:
                 read_as |= _names_in(b" ".join(a.text for a in args))
             elif head in _READERS or head in (b"unset", b"wait", b"getopts") or (
                     head in (b"printf", b"test", b"[") and any(a.text.startswith(b"-v") for a in args)):
-                for a in args:  # a name taken from a value: `read "$x"`, `printf -v "$x"`
-                    read_as |= _expanded_names(a)
+                for a in args:  # a name taken from a value: `read "$x"`; a subscript in a name: `read a[x]`
+                    read_as |= _expanded_names(a) | _index_names(_spelled(a).removeprefix("-v"))
             if head in (b"mapfile", b"readarray"):
                 code += _callbacks(args, asks)
+            if head == b"getopts":  # OPTARG takes "$@", or the arguments after the name
+                links.append((frozenset({"OPTARG"}), set(_POSITIONAL)))
+            if args:  # `_` takes the last argument of each command
+                last = args[-1]
+                spelled = _spelled(last)
+                links.append((frozenset({"_"}), _names_in(spelled) | _expanded_names(last)))
+                if re.search(r"[$`]", spelled):
+                    held.append((frozenset({"_"}), False))
     while True:  # `y=x; ((y))`, `x=$1`, `PS4=$p`: the value of each name read so is read so too
         grown = {n for given, names in links if given & read_as for n in names} - read_as
         if not grown:
@@ -344,6 +359,23 @@ def _unquoted(text: bytes) -> bytes:
         out += c
         i += 1
     return bytes(out)
+
+
+def _in_this_shell(node) -> bool:
+    """Whether `node` runs in the shell around it, not in a subshell or a pipeline."""
+    p = node.parent
+    while p is not None:
+        if p.type in ("subshell", "command_substitution", "process_substitution", "pipeline"):
+            return False
+        p = p.parent
+    return True
+
+
+def _index_names(spelled: str) -> set[str]:
+    """The names in the subscript of a name written as a word (`a[x]`, `a[x]=1`): the shell reads
+    them as numbers."""
+    m = re.match(r"[A-Za-z_]\w*\[(.*)\](?:\+?=|$)", spelled, re.S)
+    return _names_in(m.group(1)) if m else set()
 
 
 def _head(node) -> bytes:
@@ -422,8 +454,16 @@ def _held_as(node, spelled: str, functions: set, cache: dict):
                 return "name" if _names_a_subscript(spelled) else None
             name = p.child_by_field_name("name")
             return frozenset(_names_in(name.text)) if name is not None else None
-        if kind == "declaration_command":
-            return "name" if _names_a_subscript(spelled) else None
+        if kind == "declaration_command":  # `declare 'x=…'` assigns as `declare x=…` does
+            assigned = re.match(r"([A-Za-z_]\w*)\+?=", spelled)
+            if assigned is None:
+                return "name" if _names_a_subscript(spelled) else None
+            if b"n" in _flags(p):
+                return "name" if _names_a_subscript(spelled[assigned.end():]) else None
+            return frozenset({assigned.group(1)})
+        if kind == "binary_expression" and any(c.type == "=~" or c.text == b"=~" for c in p.children):
+            first = p.named_children[0] if p.named_children else None
+            return frozenset({"BASH_REMATCH"}) if _same(child, first) else None
         if kind == "for_statement":
             variable = p.child_by_field_name("variable")
             if any(_same(child, v) for v in p.children_by_field_name("value")):
@@ -454,6 +494,8 @@ def _held_as(node, spelled: str, functions: set, cache: dict):
                               for i, a in enumerate(args) if a.text.startswith(b"-v")), None)
                 if given is not None:
                     return frozenset(_names_in(given))
+            elif head == b"getopts" and sum(a.end_byte <= node.start_byte for a in p.children_by_field_name("argument")) >= 2:
+                return frozenset({"OPTARG"})  # `getopts spec name args…`: OPTARG takes from args
             elif head in _NAME_TAKERS:
                 return "name" if _names_a_subscript(spelled) else None
             elif head == b"set" or head.decode("utf-8", "replace") in functions:
