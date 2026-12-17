@@ -403,6 +403,7 @@ class _Tree:
     reads: dict = field(default_factory=dict)  # `_read_into`
     climbs: dict = field(default_factory=dict)  # `_climb`
     held: dict = field(default_factory=dict)  # `_held_as`: where a word passing on from a step stops
+    parts: dict = field(default_factory=dict)  # `_command_parts`
     later: dict = field(default_factory=dict)  # `_later_reads`
     gives_out: dict = field(default_factory=dict)  # `_kept_heredoc`
     subshells: dict = field(default_factory=dict)  # `_in_this_shell`
@@ -751,6 +752,23 @@ def _held_as(node, spelled: str, functions: set, tree: _Tree):
 _PASSES = object()  # `_held_step`: the word passes on above the step
 
 
+def _spot(node) -> tuple:
+    return node.type, node.start_byte, node.end_byte  # as `_same` compares nodes
+
+
+def _command_parts(p, tree: _Tree) -> tuple:
+    """A command's name node; its name and arguments as bash runs it (`_run_as`); the words before
+    those (`builtin`, `command`); its redirects and the place of each argument, by `_spot`. Each
+    command's kept: `_held_as` asks for each word in it, and tree-sitter lists a field anew each time."""
+    if _key(p) not in tree.parts:
+        head, args = _run_as(p)
+        words = p.children_by_field_name("argument")
+        tree.parts[_key(p)] = (p.child_by_field_name("name"), head, args, words[:len(words) - len(args)],
+                               {_spot(r) for r in p.children_by_field_name("redirect")},
+                               {_spot(a): i for i, a in enumerate(args)})
+    return tree.parts[_key(p)]
+
+
 def _held_step(child, p, spelled: str, functions: set, tree: _Tree):
     """Where a word in `child` ends up as `_held_as` reads it at `p`, its parent; `_PASSES` when it
     passes on above `p`."""
@@ -785,18 +803,16 @@ def _held_step(child, p, spelled: str, functions: set, tree: _Tree):
         name = next((c for c in p.children if c.type == "variable_name"), None)
         return frozenset({name.text.decode()}) if name is not None else None
     if kind == "command":
-        head_node = p.child_by_field_name("name")
-        head, args = _run_as(p)  # `builtin printf -v …`: past `builtin` and `command`
-        words = p.children_by_field_name("argument")
-        if _same(child, head_node) or any(_same(child, w) for w in words[:len(words) - len(args)]):
+        head_node, head, args, before, redirects, places = _command_parts(p, tree)
+        if _same(child, head_node) or any(_same(child, w) for w in before):
             return None
-        if any(_same(child, r) for r in p.children_by_field_name("redirect")):
+        if _spot(child) in redirects:
             if head in _READERS:
                 return _read_into(p, tree)
             if head != b"cat":
                 return None
         elif head == b"printf":
-            at = next((i for i, a in enumerate(args) if _same(a, child)), None)  # the argument it is in
+            at = places.get(_spot(child))  # the argument it is in
             if at is not None and (spelled.startswith("-v") or (at and args[at - 1].text == b"-v")):
                 return "name" if _names_a_subscript(spelled.removeprefix("-v")) else None
             given = next(((args[i + 1].text, _spelled(args[i + 1])) if a.text == b"-v" and i + 1 < len(args)
