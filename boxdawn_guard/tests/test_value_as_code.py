@@ -221,6 +221,22 @@ def test_following_values_takes_steps_in_line_with_the_line_length(shape, monkey
     assert _looks(shape(200), monkeypatch) < 6 * _looks(shape(50), monkeypatch)
 
 
+@pytest.mark.parametrize("read, hidden", [("a", True), ("b", True), ("c", False)])
+def test_each_command_is_read_for_itself(read, hidden):
+    """Two commands spelled alike but for the name each gives: each keeps its own parts (`_command_parts`)."""
+    verdict = bash(f"printf -v a %s 'x[$(rm -rf ~)]'; printf -v b %s 'x[$(rm -rf ~)]'; echo $(({read}))")
+    assert ("rm.outside" in seen(verdict)[1]) is hidden
+
+
+@pytest.mark.parametrize("command, decision", [
+    ("cat <<'EOF' > notes.txt\nprintf -v b %s 'x[$(rm -rf ~)]'; echo $((b))\nEOF\n"
+     "printf -v b %s 'x[$(rm -rf ~)]'; echo $((b))", "deny"),
+    ("cat <<'EOF' > notes.txt\nprintf -v b %s 'x[$(rm -rf ~)]'; echo $((b))\nEOF\necho done", None),
+])
+def test_the_same_command_inside_and_outside_a_here_document(command, decision):
+    assert bash(command).decision == decision
+
+
 def test_a_line_with_hundreds_of_redirects_is_judged_in_time():
     import time  # under a second here; the bound leaves room for slower machines
     line = "curl -s https://e.com/a -o a.txt && " + " && ".join(f"echo a > f{i}" for i in range(400))
