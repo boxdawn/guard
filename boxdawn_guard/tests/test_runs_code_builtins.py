@@ -75,6 +75,11 @@ def test_code_a_builtin_is_given_is_judged(command, alone):
     ("ENV=./evil.sh exec sh -i", "source.script"),
     ("ENV=./evil.sh env sh -i", "source.script"),
     ("env 'BASH_FUNC_ls%%=() { rm -rf ~; }' bash -c ls", "eval.runtime"),
+    # a name split by quotes is the name the shell hands on
+    ("printf -v BASH_''ENV %s /work/proj/e.sh; export BASH_''ENV; bash -c :", "source.script"),
+    ("printf -v BASH_ENV %s /work/proj/e.sh; export BASH_ENV; bash -c :", "source.script"),
+    ("read BASH_''ENV <<< /work/proj/e.sh; export BASH_''ENV; bash -c :", "source.script"),
+    ("B=BASH_FUNC''_; env \"${B}ls%%=() { rm -rf ~; }\" bash -c ls", "eval.runtime"),
 ])
 def test_code_from_elsewhere_is_asked_about(command, rule):
     verdict = bash(command)
@@ -91,6 +96,8 @@ def test_code_from_elsewhere_is_asked_about(command, rule):
     "BASH_ENV= bash -c 'echo hi'",
     "printf '%s\\n' 'history -s x' > notes.txt",
     "c=compgen; f() { \"$@\"; }; f \"$c\" -C 'rm -rf ~' x",
+    "B=BASH_FUNC''_; env \"${B}ls%%=() { rm -rf ~; }\" bash -c ls",
+    "systemctl enable -f a.service; enable -f x.so y",
 ])
 def test_a_line_naming_one_of_these_anywhere_is_asked_about(command):
     verdict = bash(command)
@@ -112,9 +119,30 @@ def test_a_line_naming_one_of_these_anywhere_is_asked_about(command):
     "git commit -m 'enable caching/logging for the history page'",
     "fc-list | head",
     "fc-cache -fv",
+    "systemctl --user enable ~/.config/systemd/user/app.service",
+    "systemctl -q enable /etc/systemd/system/app.service",
+    "systemctl enable -f app.service",
+    "for d in .worktrees/user-enable /tmp/other; do git -C \"$d\" status --short; done",
 ])
 def test_ordinary_lines_are_not_asked_about(command):
     assert bash(command).decision is None
+
+
+@pytest.mark.parametrize("text, asked", [
+    ("systemctl enable -f a.service; enable -f x.so y", True),  # each `enable` on its own
+    ("sudo systemctl --user enable ~/.config/systemd/user/app.service", False),
+    ("systemctl -q enable /etc/systemd/system/app.service", False),
+    ("ls .worktrees/user-enable /Users/me", False),
+    ("BASH_''ENV=./e.sh", True),
+    ("en\\able -f ./x.so ls", True),
+])
+def test_the_floor_reads_each_enable_and_the_text_without_quotes(text, asked):
+    assert command_guard._rare(text) is asked
+
+
+def test_a_privileged_systemctl_enable_is_not_asked_about_as_a_builtin():
+    verdict = bash("sudo systemctl --user enable ~/.config/systemd/user/app.service")
+    assert command_guard._RARE_FLOOR not in verdict.reasons
 
 
 def _looks(command, monkeypatch) -> int:
@@ -140,7 +168,7 @@ def test_reading_these_takes_steps_in_line_with_the_line_length(shape, monkeypat
 
 @pytest.mark.parametrize("piece", [
     "sh -a ", "bash -o x ", "enable -x ", "enable x", "history -a ", "set -e ", "fc", "fc=", " ENV=x",
-    "compgen_", "BASH_EN", "sh\t",
+    "compgen_", "BASH_EN", "sh\t", "systemctl enable -f", "systemctl -q enable ./", "BASH_''EN", "'",
 ])
 def test_the_floor_reads_a_long_line_in_time(piece):
     text = piece * 50_000

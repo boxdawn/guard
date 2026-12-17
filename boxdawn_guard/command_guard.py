@@ -696,19 +696,24 @@ _SH = r"(?:(?<![\w.-])|/)(?:ba|da|z|k|mk)?sh"
 _RARE = re.compile(
     r"(?<![\w/.-])compgen(?![\w/.-])"
     r"|(?<![\w/.$-])fc(?:[ \t]+-[a-zA-Z]|[ \t]*(?:$|[;&|)]))"
-    r"|\benable\s+(?:-\w+\s+)*(?:-\w*f|(?:--\s+)?(?:\.{0,2}/|~/)|[^\s;|&]*\.so\b)"
     r"|\bhistory\s+(?:-\w+\s+)*-\w*s"
     r"|\bBASH_ENV\b|BASH_FUNC_|\bSHELLOPTS\b|\bhistexpand\b"
     r"|\bset\s+(?:-\w+\s+)*-[a-zA-Z]*H"
     r"|" + _SH + r"(?:\s+-\w+)*\s+-[a-zA-Z]*H", re.M)
+_ENABLE = re.compile(  # each `enable` on its own: one after `systemctl` (a unit, not the builtin) is passed over
+    r"(?<![\w.-])systemctl(?:\s+-\S*)*\s+enable\b"
+    r"|(?<![\w/.-])(enable)\s+(?:-\w+\s+)*(?:-\w*f|(?:--\s+)?(?:\.{0,2}/|~/)|[^\s;|&]*\.so\b)")
 _ENV_SET = re.compile(r"(?<![\w$])ENV=")
 _SHELL_I = re.compile(_SH + r"(?:\s+-\w+)*\s+-[a-zA-Z]*i")
 _RARE_FLOOR = "this line names a builtin or setting through which the shell runs code it is given"
 
 
 def _rare(text: str) -> bool:
-    return _RARE.search(text) is not None or (_ENV_SET.search(text) is not None
-                                              and _SHELL_I.search(text) is not None)
+    """The floor, on the text as written and with quotes and backslashes taken off (`BASH_''ENV`)."""
+    bare = re.sub(r"[\"'\\]", "", text)
+    return any(_RARE.search(t) is not None or any(m.group(1) for m in _ENABLE.finditer(t))
+               or (_ENV_SET.search(t) is not None and _SHELL_I.search(t) is not None)
+               for t in ((text,) if bare == text else (text, bare)))
 
 
 def _names_a_subscript(spelled: str) -> bool:
@@ -794,10 +799,11 @@ def _held_step(child, p, spelled: str, functions: set, tree: _Tree):
             at = next((i for i, a in enumerate(args) if _same(a, child)), None)  # the argument it is in
             if at is not None and (spelled.startswith("-v") or (at and args[at - 1].text == b"-v")):
                 return "name" if _names_a_subscript(spelled.removeprefix("-v")) else None
-            given = next((args[i + 1].text if a.text == b"-v" and i + 1 < len(args) else a.text[2:]
-                          for i, a in enumerate(args) if a.text.startswith(b"-v")), None)
-            if given is not None:
-                return frozenset(_names_in(given))
+            given = next(((args[i + 1].text, _spelled(args[i + 1])) if a.text == b"-v" and i + 1 < len(args)
+                          else (a.text[2:], _spelled(a)[2:]) for i, a in enumerate(args) if a.text.startswith(b"-v")),
+                         None)
+            if given is not None:  # as written and as the shell hands it on (`-v BASH_''ENV`)
+                return frozenset(_names_in(given[0]) | _names_in(given[1]))
         elif head == b"getopts" and sum(a.end_byte <= child.start_byte for a in args) >= 2:
             return frozenset({"OPTARG"})  # `getopts spec name args…`: OPTARG takes from args
         elif head in _NAME_TAKERS:
