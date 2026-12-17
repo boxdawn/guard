@@ -45,8 +45,8 @@ from boxdawn_guard import grep_walk, hook_time, secret_files
 from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apart to load fast
     _CLAUDE_SETTINGS, _DEVICE_DRIVE, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS,
     _path_text, _posix_text, _text_where, _turns_guard_off, changes_droid_off, changes_gemini_off,
-    changes_guard_off, gemini_host, gemini_settings, opencode_dirs, opencode_host, writes_droid_off,
-    writes_guard_off, writes_opencode_off)
+    changes_guard_data, changes_guard_off, data_host, gemini_host, gemini_settings, opencode_dirs, opencode_host,
+    writes_droid_off, writes_guard_off, writes_opencode_off)
 
 Value = Optional[str]  # None: only known at run time
 
@@ -1020,7 +1020,7 @@ RULE_IDS = frozenset({
     "db.reset", "git.discard_changes", "git.stash_drop", "git.stash", "git.alias", "git.config_command", "rm.history", "iac.auto_approve",
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused", "script.too_slow",
     "claude.plugin_off", "claude.settings", "droid.settings", "opencode.settings", "code.encoded", "disk.erase",
-    "backup.delete", "cron.change", "gemini.settings", "ln.hard_outside",
+    "backup.delete", "cron.change", "gemini.settings", "ln.hard_outside", "copilot.settings",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -3221,6 +3221,32 @@ class _Judge:
             self.flag("ask", "gemini.settings",
                       f"`{named}` is a Gemini CLI settings or extension file: a change there can turn hooks, "
                       "extensions and this guard off", where)
+        if (host := data_host()) and not any(f.rule == f"{host}.settings" for f in self.findings) \
+                and (self._data_change(named, glob, looked)
+                     or written and self._from_one_folder(self._data_change, named, False, looked)):
+            self.flag("ask", f"{host}.settings", _DATA_SAYS.format(named), where)
+
+    def _made_in_data(self, target: Value) -> None:
+        """A file or folder that `touch`, `mkdir` or `New-Item` makes (or a file whose times `touch` changes):
+        judged in this guard's data folder only (`settings_paths.data_host`), where a file being there turns
+        snapshots off. Anywhere else it gets no decision, as before."""
+        host = data_host()
+        if host is None or target is None or any(f.rule == f"{host}.settings" for f in self.findings):
+            return
+        named = target.replace("\\", "/") if self._windows else target
+        if named.startswith("~") and not (named == "~" or named.startswith("~/")):
+            return  # ~user
+        glob = bool(re.search(r"[*?\[]", named))
+        written = glob and self._windows and _glob_only_in_device_prefix(named)
+        if self._data_change(named, glob) or written and self._from_one_folder(self._data_change, named, False):
+            base = self.workdirs[0] if self.workdirs and self.workdirs[0] is not None else self.cwd
+            self.flag("ask", f"{host}.settings", _DATA_SAYS.format(named),
+                      self._relation(self._absolute(named, base)))
+
+    def _data_change(self, named: str, glob: bool, looked: Optional[tuple] = None) -> bool:
+        """As `_claude_change`, for this guard's data folder (`settings_paths.changes_guard_data`). From a
+        folder known only at run time a path is not that folder by its name."""
+        return self._turns_off(named, glob, looked, changes_guard_data, lambda n: False)
 
     def _from_one_folder(self, change: Callable[..., bool], *args) -> bool:
         """`change(*args)` for a path whole from its drive: the same file from every folder the command
@@ -4570,6 +4596,11 @@ class _Judge:
                 else:
                     self.flag("ask", "dd.overwrite", "`dd` overwrites a file", where)
 
+    def _makes(self, name: str, args: list[Value], depth: int) -> None:
+        """`touch`, `mkdir` (and PowerShell's and cmd's `mkdir` and `md`): what they make (`_made_in_data`)."""
+        for target in _operands(args, takes_value=_MAKES_TAKE[name]):
+            self._made_in_data(target)
+
     def _truncate(self, name: str, args: list[Value], depth: int) -> None:
         for target in _operands(args, takes_value={"-s", "-r", "--size", "--reference"}):
             where = self._where(target)
@@ -5608,7 +5639,14 @@ def _multicall_rest(name: str, args: list[Value]) -> list[Value]:
         return []
     return rest
 
+# The reason for a change to this guard's data folder (`_Judge._made_in_data`, `_Judge._settings_change`).
+_DATA_SAYS = "`{}` is in this guard's data folder: a change there can turn its snapshots off or spoil them"
+# The options of `touch` and `mkdir` that take the next word (`_Judge._makes`).
+_MAKES_TAKE = {"touch": frozenset({"-d", "-t", "-r", "--date", "--reference"}),
+               "mkdir": frozenset({"-m", "--mode"}), "md": frozenset()}
+
 _HANDLERS = {
+    "touch": _Judge._makes, "mkdir": _Judge._makes, "md": _Judge._makes,
     "rm": _Judge._rm, "rmdir": _Judge._rm, "unlink": _Judge._rm, "ln": _Judge._ln, "gln": _Judge._ln,
     "link": _Judge._ln,
     "find": _Judge._find, "dd": _Judge._dd, "truncate": _Judge._truncate,

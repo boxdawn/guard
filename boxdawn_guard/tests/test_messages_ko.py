@@ -54,6 +54,7 @@ def test_every_reason_has_a_korean_line(reason):
     "nobody is present to approve it",
     "`bash` opens a session Codex can type into later, out of the guard's sight",
     command_guard._FLOOR,  # the reasons `_value_as_code` gives
+    command_guard._DATA_SAYS.format("x"),
     "a value read as a number or a name runs the command in it",
     "a name given to the shell runs the command in its subscript",
     "a subscript the shell expands again runs the command in it",

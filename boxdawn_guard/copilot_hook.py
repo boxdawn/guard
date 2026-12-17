@@ -45,6 +45,15 @@ _SHELLS = {"powershell": "PowerShell", "bash": "Bash"}
 # These type into a shell already running. A command can arrive in pieces over
 # several calls, so what one call carries says nothing: a person looks at each.
 _SHELL_INPUT = ("write_powershell", "write_bash")
+# Copilot's own file tools (1.0.121): the file a `create`, `edit` or `str_replace_editor` call names, and those
+# in the headers of an `apply_patch` (its text, or `input` or `patch` holding it). Judged in this guard's data
+# folder only (`settings_paths.changes_guard_data`); anywhere else they get no decision, as before.
+_FILE_TOOLS = ("create", "edit", "str_replace_editor", "apply_patch")
+# The guard's prompt hooks run by hand: given a prompt that says `off`, they make the file that turns
+# snapshots off (`_undo_note`), which only the person's undo command should. As usually written: not a wall.
+OWN_SWITCH = re.compile(r"(?i)(?<![\w.-])(?:copilot|droid)-prompt(?![\w.-])")
+SWITCH = "this turns the guard's snapshots off or on, which only the person's `{}` and `{}` do"
+SWITCH_BY_HAND = "type `{}` or `{}` yourself if you mean it"
 
 
 def _answer(decision: str, reason: str) -> dict:
@@ -71,9 +80,17 @@ def decide(payload: dict) -> dict | None:
     tool = payload.get("toolName")
     if tool in _SHELL_INPUT:
         return _answer("ask", f"`{tool}` types into a running shell, which the guard cannot judge")
+    os.environ["BDX_GUARD_HOST"] = "copilot"  # its data folder is held (`settings_paths.data_host`)
+    if tool in _FILE_TOOLS:
+        return _file_tool(tool, payload)
     claude = _as_claude(payload)
     if claude is None:
         return None
+    command = (claude.get("tool_input") or {}).get("command")
+    if isinstance(command, str) and OWN_SWITCH.search(command):
+        from boxdawn_guard.command_hook import _said
+        words = ("/boxdawn-guard:undo off", "/boxdawn-guard:undo on")
+        return _answer("deny", _said([SWITCH.format(*words), SWITCH_BY_HAND.format(*words)], ()))
     os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "true" if undo_on(os.environ.get("CLAUDE_PLUGIN_DATA")) else "false"
     # Copilot has no setting to turn it on, so no snapshot stands in for an ask here.
     os.environ["CLAUDE_PLUGIN_OPTION_UNDO_INSTEAD_OF_GIT_ASKS"] = "false"
@@ -86,6 +103,36 @@ def decide(payload: dict) -> dict | None:
     if "permissionDecision" not in verdict:
         return None
     return {k: verdict[k] for k in ("permissionDecision", "permissionDecisionReason")}
+
+
+def _file_tool(tool: str, payload: dict) -> dict | None:
+    """A Copilot file tool (`_FILE_TOOLS`) that changes this guard's data folder asks; any other call gets
+    no decision."""
+    from boxdawn_guard.command_hook import _patch_files, _said
+    from boxdawn_guard.settings_paths import changes_guard_data
+    args = payload.get("toolArgs")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            pass  # an `apply_patch` may hand its text as it is
+    if tool == "apply_patch":
+        text = args if isinstance(args, str) else next(
+            (args[k] for k in ("input", "patch") if isinstance(args, dict) and isinstance(args.get(k), str)), None)
+        files = _patch_files({"input": text})
+        paths = [] if files is None else files[0] + files[1]
+    elif isinstance(args, dict) and args.get("command") != "view":
+        paths = [args.get("path")]
+    else:
+        paths = []
+    cwd = payload.get("cwd")
+    cwd = cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()
+    home = os.path.expanduser("~")
+    for path in paths:
+        if isinstance(path, str) and path.strip() and changes_guard_data(path.strip(), cwd=cwd, home=home):
+            return _answer("ask", _said([f"`{tool}` changes `{path.strip()}`, in this guard's data folder: a change "
+                                         "there can turn its snapshots off or spoil them"], ()))
+    return None
 
 
 def _snapshot(payload: dict, out: dict | None, room: float) -> None:

@@ -421,6 +421,8 @@ def decide(payload: dict) -> dict | None:
 def _decide(payload: dict) -> dict | None:
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
+    if _from_droid(payload):
+        os.environ["BDX_GUARD_HOST"] = "droid"  # its data folder is held (`settings_paths.data_host`)
     if tool == _DROID_PATCH:
         files = _patch_files(tool_input)
         if files is None:
@@ -458,6 +460,12 @@ def _decide(payload: dict) -> dict | None:
         return None
     elif not isinstance(tool_input.get("command"), str):
         return None
+    elif _from_droid(payload) and copilot_hook.OWN_SWITCH.search(tool_input["command"]):
+        words = ("/undo off", "/undo on")
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": "Boxdawn guard: " + _said(
+                                           [copilot_hook.SWITCH.format(*words),
+                                            copilot_hook.SWITCH_BY_HAND.format(*words)], ())}}
     data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
     block_log.prune(data_dir)
     judgment_log.prune(data_dir)

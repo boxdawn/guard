@@ -428,6 +428,45 @@ def _gemini_config(text: str, named: tuple) -> bool:
         or any(a == ".gemini" and b in _GEMINI_FOLDERS for a, b in zip(parts, parts[1:]))
 
 
+# Copilot CLI, Factory Droid and Gemini CLI turn this guard's snapshots off with a file in its data folder
+# (`copilot_hook.UNDO_OFF`), which their hook names in `CLAUDE_PLUGIN_DATA` (Gemini CLI's `gemini_hook` sets
+# it). There that folder is held as the host's own settings are, and a file or folder made in it counts too
+# (`command_guard._Judge._made_in_data`). Claude Code turns snapshots off in its settings and keeps the folder in
+# `.claude/plugins`.
+_DATA_HOSTS = ("copilot", "droid", "gemini")
+
+
+def data_host() -> Optional[str]:
+    """The host this guard judges for, when it is one of `_DATA_HOSTS` and its data folder is a full path;
+    else None."""
+    host = os.environ.get(_HOST)
+    return host if host in _DATA_HOSTS and _data_dir() else None
+
+
+def _data_dir() -> Optional[str]:
+    data = os.environ.get("CLAUDE_PLUGIN_DATA", "").strip()
+    return data if data and os.path.isabs(data) else None
+
+
+def changes_guard_data(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt",
+                       real_folders: Optional[dict] = None, looked: Optional[dict] = None,
+                       real_dirs: Optional[dict] = None) -> bool:
+    """As `changes_guard_off`, for this guard's data folder (`data_host`) and anything in it, the folder
+    read as written and by where it leads on this disk: a text without the folder's own name in it is not
+    read further."""
+    data = _data_dir()
+    if not data:
+        return False
+    folders = [_path_text(data, data, home, windows=windows)] + ([] if windows else [_posix_text(data, data, home)])
+    if windows == (os.name == "nt"):
+        real = _real_path(data, data, home, real_dirs)
+        if real:
+            folders.append(_path_text(real, data, home, windows=True) if windows else _posix_text(real, data, home))
+    word = re.split(r"[\\/]", data.rstrip("\\/"))[-1].lower()
+    return _changes(path, cwd, home, windows, real_folders, looked, word,
+                    lambda t: any(t == f or t.startswith(f + "/") for f in folders), real_dirs)
+
+
 def _text_where(text: str, cwd_text: str) -> str:
     """'cwd', 'inside' or 'outside' the project, by text only."""
     if text == cwd_text:
