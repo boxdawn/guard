@@ -2339,7 +2339,10 @@ class _Judge:
         for reason in dict.fromkeys(found.asks):
             self.flag("ask", "eval.runtime", reason)
         for rule, reason in _startup_files(root, found.given):  # `BASH_ENV=f bash -c …`: the shell runs f first
-            self.flag("ask", rule, reason)
+            if rule == "source.script":  # each flag names its rule as written (`test_guard_findings`)
+                self.flag("ask", "source.script", reason)
+            else:
+                self.flag("ask", "eval.runtime", reason)
         if depth == 0 and _rare(found.plain):  # what judging these misses is asked about
             self.flag("ask", "eval.runtime", _RARE_FLOOR)
         for pattern in found.patterns:  # `${x%$(…)}`: the command in the pattern runs
