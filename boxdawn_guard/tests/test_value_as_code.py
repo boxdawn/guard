@@ -195,3 +195,32 @@ def test_a_line_that_reads_values_as_code_and_holds_a_command_is_asked_about(com
     assert verdict.decision in ("ask", "deny")
     assert "eval.runtime" in seen(verdict)[1]
     assert bash(command, unattended=True).decision == "deny"
+
+
+def _looks(command, monkeypatch) -> int:
+    """How often following the values of `command` looks at the line's time: once a step."""
+    from boxdawn_guard import command_guard
+    looks = []
+    monkeypatch.setattr(command_guard, "_on_time", lambda: looks.append(1))
+    command_guard._value_as_code(command_guard._parse(command).root_node)
+    return len(looks)
+
+
+@pytest.mark.parametrize("shape", [
+    # each redirect nests over all before it
+    lambda n: "curl -s https://e.com/a -o a.txt && " + " && ".join(f"echo a > f{i}" for i in range(n)),
+    lambda n: "x0=1; " + "; ".join(f"x{i + 1}=$x{i}" for i in range(n)) + f"; echo $((x{n}))",
+    lambda n: " | ".join(["echo a"] * n) + " | read x",
+    lambda n: "x=$(" + " && ".join(f"echo a{i}" for i in range(n)) + "); ((x))",
+    lambda n: " && ".join(f"cat > f{i} <<'E'" for i in range(n)) + "\n" + "x $(y)\nE\n" * n,
+])
+def test_following_values_takes_steps_in_line_with_the_line_length(shape, monkeypatch):
+    assert _looks(shape(200), monkeypatch) < 6 * _looks(shape(50), monkeypatch)
+
+
+def test_a_line_with_hundreds_of_redirects_is_judged_in_time():
+    import time  # under a second here; the bound leaves room for slower machines
+    line = "curl -s https://e.com/a -o a.txt && " + " && ".join(f"echo a > f{i}" for i in range(400))
+    started = time.perf_counter()
+    verdict = bash(line)
+    assert time.perf_counter() - started < 6 and verdict.decision is None
