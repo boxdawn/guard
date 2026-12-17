@@ -60,6 +60,10 @@ def test_every_reason_has_a_korean_line(reason):
     "a prompt holds a command the shell runs as it shows the prompt",
     "`${…@P}` runs what a value holds, as a prompt does",
     "a callback given at run time runs as code",
+    command_guard._STARTUP,  # the reasons `_startup_files` and the floor for builtins give
+    command_guard._ENV_FUNCTION,
+    command_guard._HISTEXPAND,
+    command_guard._RARE_FLOOR,
 ])
 def test_the_reasons_built_elsewhere_have_a_korean_line(reason):
     assert re.search("[가-힣]", messages_ko.translate(reason))

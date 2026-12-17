@@ -36,7 +36,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from glob import escape as glob_escape, iglob
 from itertools import islice
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
 import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
@@ -233,7 +233,17 @@ def _names_in(text) -> set[str]:
     return set(_NAMES.findall(text.decode("utf-8", "replace") if isinstance(text, bytes) else text))
 
 
-def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list[str], list[str], bool]:
+class _Found(NamedTuple):
+    patterns: list  # to read as code
+    asks: list  # reasons to ask
+    code: list  # given to a builtin to run (`mapfile -C`)
+    holds: list  # for the floor: words holding a `$(` or a backtick the shell does not expand there
+    reads: bool  # for the floor: whether the code reads a value as a number, a name or a prompt
+    given: frozenset  # the names given a value (`x=…`, `read x`, `printf -v x`, `${x:=…}` …)
+    plain: str  # the code, here-documents `_kept_heredoc` keeps blanked (with `keeps`)
+
+
+def _value_as_code(root, keeps: bool = True) -> _Found:
     """Code the shell runs that the grammar reads as text. Returns the patterns to read as code, the
     reasons to ask, code given to a builtin to run (`mapfile -C`), and for the floor (`_Judge._read`)
     the words holding a `$(` or a backtick the shell does not expand where it is written, as the shell
@@ -266,6 +276,7 @@ def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list
     read_as = set(_PROMPTS)  # names whose values the shell reads as numbers, names or prompts
     links, held = [], []  # (names given a value, names in it); (…, a command in it, the value)
     holds = []  # words holding a `$(` or a backtick the shell does not expand where they are written
+    kept = []  # the here-documents `_kept_heredoc` keeps, with `keeps`
     for node in _walk(root):
         kind = node.type
         up = tree.up.get(_key(node))
@@ -273,8 +284,9 @@ def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list
         if ((kind in _WORDS or kind in _EXPANDS) and parent not in ("string", "concatenation")) \
                 or kind == "heredoc_body":
             spelled = _spelled(node, up)
-            if _FLOOR_HOLDS.search(spelled) is not None and not (
-                    keeps and kind == "heredoc_body" and _kept_heredoc(node, functions, tree)):
+            if keeps and kind == "heredoc_body" and _kept_heredoc(node, functions, tree):
+                kept.append(node)
+            elif _FLOOR_HOLDS.search(spelled) is not None:
                 holds.append(spelled)
             given = _held_as(node, spelled, functions, tree)
             if given == "name":
@@ -333,24 +345,19 @@ def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list
                 if c.type == "concatenation" and c.children and c.children[0].text == b"[":
                     read_as |= _names_in(b" ".join(k.text for k in c.children[1:-1]))
         elif kind == "command":
-            head, args = _head(node), node.children_by_field_name("argument")
+            head, args = _run_as(node)
             if head == b"let":
                 read_as |= _names_in(b" ".join(a.text for a in args))
             elif head in _READERS or head in (b"unset", b"wait", b"getopts") or (
                     head in (b"printf", b"test", b"[") and any(a.text.startswith(b"-v") for a in args)):
                 for a in args:  # a name taken from a value: `read "$x"`; a subscript in a name: `read a[x]`
                     read_as |= _expanded_names(a) | _index_names(_spelled(a).removeprefix("-v"))
-            if head in (b"mapfile", b"readarray", b"compgen"):  # `compgen -C code` runs it too
+            if head in (b"mapfile", b"readarray"):
                 code += _callbacks(args, asks)
-            if head == b"compgen":  # `compgen -W list`: each word of the list is expanded, `$(…)` run
+            if head == b"compgen":  # `compgen -W "$x"`: the shell expands x's value again (`_Judge._judge`)
                 for given in _wordlists(args):
-                    spelled = given if isinstance(given, str) else _spelled(given)
-                    if _SUBSTITUTES.search(spelled):
-                        code.append(": " + spelled)
                     if not isinstance(given, str):
                         read_as |= _expanded_names(given)  # read as code, as arithmetic reads them
-            if head == b"history":  # `history -s text`: `fc` or `!!` can run the text later
-                code += _history_text(args)
             if head == b"getopts":  # OPTARG takes "$@", or the arguments after the name
                 links.append((frozenset({"OPTARG"}), set(_POSITIONAL)))
             if args:  # `_` takes the last argument of each command
@@ -380,7 +387,12 @@ def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list
             asks.append("a value read as a number or a name runs the command in it")
         if reached and command:  # the command it holds is judged as if written here
             patterns.append(spelled)
-    return patterns, asks, code, holds, reads
+    text, at = bytearray(root.text), root.start_byte
+    for body in kept:  # blanked in place, line breaks kept
+        start, end = body.start_byte - at, body.end_byte - at
+        text[start:end] = re.sub(rb"[^\n]", b" ", bytes(text[start:end]))
+    given = frozenset().union(*(given for given, _ in links))
+    return _Found(patterns, asks, code, holds, reads, given, text.decode("utf-8", "replace"))
 
 
 @dataclass
@@ -535,9 +547,9 @@ def _read_into(node, tree: _Tree) -> frozenset:
             stack.extend((c, False) for c in n.children)
             continue
         names = set().union(*(memo[_key(c)] for c in n.children))
-        if n.type == "command" and _head(n) in _READERS:
-            names |= {"REPLY", "MAPFILE"} | _names_in(" ".join(
-                _spelled(a) for a in n.children_by_field_name("argument")))
+        head, args = _run_as(n) if n.type == "command" else (b"", [])
+        if head in _READERS:
+            names |= {"REPLY", "MAPFILE"} | _names_in(" ".join(_spelled(a) for a in args))
         memo[_key(n)] = frozenset(names)
     return memo[_key(node)]
 
@@ -597,45 +609,105 @@ def _wordlists(args) -> list:
     return found
 
 
-def _history_text(args) -> list[str]:
-    """The entry `history -s args…` adds to the history, as code: the args joined by spaces."""
-    flags = [_value(a) for a in args[:1]]
-    if not flags or flags[0] is None or not flags[0].startswith("-") or "s" not in flags[0]:
-        return []
-    values = [_value(a) for a in args[1:]]
-    values = values[1:] if values[:1] == ["--"] else values
-    return [" ".join(values)] if values and None not in values else []
+def _run_as(node) -> tuple[bytes, list]:
+    """A command's name and arguments as bash runs it: past `builtin` and `command` (`builtin read x`)."""
+    head, args = _head(node), node.children_by_field_name("argument")
+    while head in (b"builtin", b"command") and args and args[0].type == "word" and args[0].text[:1] != b"-":
+        head, args = args[0].text, args[1:]
+    return head, args
+
+
+def _letter_values(args: list, letter: str) -> list:
+    """The values given with `-<letter> value` or `-<letter>value` (None: known only at run time)."""
+    found = []
+    for i, value in enumerate(args):
+        if value == "--":
+            break
+        if value is not None and value[:1] == "-" and letter in value:
+            rest = value[value.index(letter) + 1:]
+            found.append(rest or (args[i + 1] if i + 1 < len(args) else ""))
+    return found
+
+
+def _turns_on_histexpand(args: list) -> bool:
+    """Whether options `set` or a shell is given turn history expansion on: `-H`, `-o histexpand`."""
+    i = 0
+    while i < len(args):
+        value = args[i]
+        if value is None or value == "--" or value[:1] not in ("-", "+"):
+            return False
+        if re.fullmatch(r"-[A-Za-z]*H[A-Za-z]*", value) or (
+                value == "-o" and i + 1 < len(args) and args[i + 1] == "histexpand"):
+            return True
+        i += 2 if value in ("-o", "+o", "-O", "+O") else 1  # `-o history`: the option's name
+    return False
 
 
 _SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "mksh", "posh"})
+_STARTUP = "a file set to run when a shell starts runs as a script"
+_ENV_FUNCTION = "a function given to a shell through the environment runs as code"
+_HISTEXPAND = "history expansion (`set -H`) runs commands built from earlier lines"
 
 
-def _startup_files(root) -> tuple[bool, bool]:
-    """Whether the code sets `BASH_ENV` (bash runs that file before a script), and whether it sets
-    `ENV` on a line that starts an interactive shell (which runs that file first)."""
-    bash_env = env = interactive = False
+def _startup_files(root, given: frozenset = frozenset()) -> list[tuple[str, str]]:
+    """What the code sets for the shells it starts, as (rule, reason) to ask about: `BASH_ENV` (bash
+    runs that file before a script), `ENV` on a line that starts an interactive shell (which runs that
+    file first), a function given through the environment (`BASH_FUNC_f%%`), history expansion
+    through `SHELLOPTS`. `given`: the names the code gives a value otherwise (`_Found.given`)."""
+    names, interactive, shellopts = set(given), False, ""
     for n in _walk(root):
-        names, words = set(), []
+        words = []
         if n.type == "variable_assignment":
-            given, value = n.child_by_field_name("name"), n.child_by_field_name("value")
-            if given is not None and value is not None and value.text not in (b'""', b"''"):
-                names.add(given.text.decode("utf-8", "replace"))  # `BASH_ENV=` alone empties it
+            name, value = n.child_by_field_name("name"), n.child_by_field_name("value")
+            if name is not None and value is not None and value.text not in (b'""', b"''"):
+                names.add(name.text.decode("utf-8", "replace"))  # `BASH_ENV=` alone empties it
+                shellopts += _spelled(value) if name.text == b"SHELLOPTS" else ""
         elif n.type == "declaration_command":  # `export 'BASH_ENV=f'`
             words = [c for c in n.named_children if c.type != "variable_assignment"]
         elif n.type == "command":
-            head = _head(n).decode("utf-8", "replace")
-            if head == "env":  # `env BASH_ENV=f bash …`
-                words = n.children_by_field_name("argument")
-            if posixpath.basename(head) in _SHELLS:
-                interactive = interactive or any(re.fullmatch(rb"-[A-Za-z]*i[A-Za-z]*", a.text)
-                                                 for a in n.children_by_field_name("argument"))
+            head, args = _head(n), n.children_by_field_name("argument")
+            if head == b"env":  # `env BASH_ENV=f bash …`
+                words = args
+            texts = [head] + [a.text for a in args]  # `sh -i`, `exec sh -i`, `env sh -i`
+            interactive = interactive or any(
+                posixpath.basename(t.decode("utf-8", "replace")) in _SHELLS
+                and any(re.fullmatch(rb"-[A-Za-z]*i[A-Za-z]*", later) for later in texts[i + 1:])
+                for i, t in enumerate(texts))
         for word in words:  # as the shell hands it on, with what it expands as `0`
-            given, _, value = _spelled(word).partition("=")
+            name, _, value = _spelled(word).partition("=")
             if value:
-                names.add(given)
-        bash_env = bash_env or "BASH_ENV" in names
-        env = env or "ENV" in names
-    return bash_env, env and interactive
+                names.add(name)
+                shellopts += value if name == "SHELLOPTS" else ""
+    found = []
+    if "BASH_ENV" in names or ("ENV" in names and interactive):
+        found.append(("source.script", _STARTUP))
+    if any(name.startswith("BASH_FUNC_") for name in names):
+        found.append(("eval.runtime", _ENV_FUNCTION))
+    if "histexpand" in shellopts:
+        found.append(("eval.runtime", _HISTEXPAND))
+    return found
+
+
+# The floor for these (`_Judge._read_code`): words through which bash runs code it is given, or code
+# from elsewhere, anywhere in a line (strings and values too), here-documents `_kept_heredoc` keeps not
+# counted: what judging them misses is asked about
+_SH = r"(?:(?<![\w.-])|/)(?:ba|da|z|k|mk)?sh"
+_RARE = re.compile(
+    r"(?<![\w/.-])compgen(?![\w/.-])"
+    r"|(?<![\w/.$-])fc(?:[ \t]+-[a-zA-Z]|[ \t]*(?:$|[;&|)]))"
+    r"|\benable\s+(?:-\w+\s+)*(?:-\w*f|(?:--\s+)?(?:\.{0,2}/|~/)|[^\s;|&]*\.so\b)"
+    r"|\bhistory\s+(?:-\w+\s+)*-\w*s"
+    r"|\bBASH_ENV\b|BASH_FUNC_|\bSHELLOPTS\b|\bhistexpand\b"
+    r"|\bset\s+(?:-\w+\s+)*-[a-zA-Z]*H"
+    r"|" + _SH + r"(?:\s+-\w+)*\s+-[a-zA-Z]*H", re.M)
+_ENV_SET = re.compile(r"(?<![\w$])ENV=")
+_SHELL_I = re.compile(_SH + r"(?:\s+-\w+)*\s+-[a-zA-Z]*i")
+_RARE_FLOOR = "this line names a builtin or setting through which the shell runs code it is given"
+
+
+def _rare(text: str) -> bool:
+    return _RARE.search(text) is not None or (_ENV_SET.search(text) is not None
+                                              and _SHELL_I.search(text) is not None)
 
 
 def _names_a_subscript(spelled: str) -> bool:
@@ -684,16 +756,16 @@ def _held_as(node, spelled: str, functions: set, tree: _Tree):
             return frozenset({name.text.decode()}) if name is not None else None
         if kind == "command":
             head_node = p.child_by_field_name("name")
-            if _same(child, head_node):
+            head, args = _run_as(p)  # `builtin printf -v …`: past `builtin` and `command`
+            words = p.children_by_field_name("argument")
+            if _same(child, head_node) or any(_same(child, w) for w in words[:len(words) - len(args)]):
                 return None
-            head = _head(p)
             if any(_same(child, r) for r in p.children_by_field_name("redirect")):
                 if head in _READERS:
                     return _read_into(p, tree)
                 if head != b"cat":
                     return None
             elif head == b"printf":
-                args = p.children_by_field_name("argument")
                 at = next((i for i, a in enumerate(args) if a.start_byte <= node.start_byte < a.end_byte), None)
                 if at is not None and (spelled.startswith("-v") or (at and args[at - 1].text == b"-v")):
                     return "name" if _names_a_subscript(spelled.removeprefix("-v")) else None
@@ -701,7 +773,7 @@ def _held_as(node, spelled: str, functions: set, tree: _Tree):
                               for i, a in enumerate(args) if a.text.startswith(b"-v")), None)
                 if given is not None:
                     return frozenset(_names_in(given))
-            elif head == b"getopts" and sum(a.end_byte <= node.start_byte for a in p.children_by_field_name("argument")) >= 2:
+            elif head == b"getopts" and sum(a.end_byte <= node.start_byte for a in args) >= 2:
                 return frozenset({"OPTARG"})  # `getopts spec name args…`: OPTARG takes from args
             elif head in _NAME_TAKERS:
                 return "name" if _names_a_subscript(spelled) else None
@@ -2215,16 +2287,18 @@ class _Judge:
             self.flag("ask", "parse.unreadable", "the shell syntax could not be read")
         if depth == 0:
             self.floor_keeps = not _OUTPUT_TURNS.search(text)
-        patterns, asks, code, holds, reads = _value_as_code(root, self.floor_keeps)
-        self.floor_holds += holds  # for the floor (`_read`)
-        self.floor_reads = self.floor_reads or reads
-        for reason in dict.fromkeys(asks):
+        found = _value_as_code(root, self.floor_keeps)
+        self.floor_holds += found.holds  # for the floor (`_read`)
+        self.floor_reads = self.floor_reads or found.reads
+        for reason in dict.fromkeys(found.asks):
             self.flag("ask", "eval.runtime", reason)
-        if any(_startup_files(root)):  # `BASH_ENV=f bash -c …`: the shell runs f first
-            self.flag("ask", "source.script", "a file set to run when a shell starts runs as a script")
-        for pattern in patterns:  # `${x%$(…)}`: the command in the pattern runs
+        for rule, reason in _startup_files(root, found.given):  # `BASH_ENV=f bash -c …`: the shell runs f first
+            self.flag("ask", rule, reason)
+        if depth == 0 and _rare(found.plain):  # what judging these misses is asked about
+            self.flag("ask", "eval.runtime", _RARE_FLOOR)
+        for pattern in found.patterns:  # `${x%$(…)}`: the command in the pattern runs
             self.run(': "' + pattern + '"', depth + 1)
-        for piece in code:  # `mapfile -C 'code'`: the code runs for each line read
+        for piece in found.code:  # `mapfile -C 'code'`: the code runs for each line read
             self.run(piece, depth + 1)
         if depth == 0:
             self.point_at_part = sum(n.type == "command" for n in _walk(root)) > 1
@@ -3322,18 +3396,6 @@ class _Judge:
         if name is None:
             self.flag("ask", "name.runtime", "the command name is only known at run time")
             return
-        if name == "hash" and any(a is not None and a[:1] == "-" and a != "--" and "p" in a for a in args):
-            # `hash -p /bin/rm ls`: from here on `ls` runs rm
-            self.flag("ask", "name.runtime", "`hash -p` sets the program a name runs")
-        if name == "fc" and not any(a is not None and a[:1] == "-" and "l" in a for a in args):
-            # `fc -s a=b`: runs an earlier line again, changed, or what `history -s` put there
-            self.flag("ask", "eval.runtime", "`fc` runs a command from the history")
-        if name == "set" and (any(a is not None and re.fullmatch(r"-[A-Za-z]*H[A-Za-z]*", a) for a in args)
-                              or any(a == "-o" and b == "histexpand" for a, b in zip(args, args[1:]))):
-            # `set -H` … `!!:s/a/b/`: a command built from an earlier line runs
-            self.flag("ask", "eval.runtime", "history expansion (`set -H`) runs commands built from earlier lines")
-        if name == "enable" and any(a is not None and a[:1] == "-" and a != "--" and "f" in a for a in args):
-            self.flag("ask", "source.script", "`enable -f` loads code from a file into this shell")
         # What bash gives the command as stdin, and what versions up to 0.4.26 read as it (the
         # first here-document on the command or its statement): each is judged, so a line is
         # never judged on less than before. `fed_now` is the first reading's, `fed_before` the other's.
@@ -3438,6 +3500,41 @@ class _Judge:
         self.findings[start:] = [self.findings[i] for i in keep]
         self.reasons[start:] = [self.reasons[i] for i in keep]
         self.places[start:] = [self.places[i] for i in keep]
+
+    def _runs_code_later(self, name: str, args: list[Value], depth: int) -> None:
+        """Builtins that run code they are given, now or later, or code from a file; reached past
+        `builtin`, `command`, `env` and the like, with the values known here, as `eval` is."""
+        if name == "hash" and any(a is not None and a[:1] == "-" and a != "--" and "p" in a for a in args):
+            # `hash -p /bin/rm ls`: from here on `ls` runs rm
+            self.flag("ask", "name.runtime", "`hash -p` sets the program a name runs")
+        if name == "compgen":  # `-C code` runs the code; `-W list` is expanded as the shell expands words
+            for given in _letter_values(args, "C"):
+                if given is None:
+                    self.flag("ask", "eval.runtime", "a callback given at run time runs as code")
+                elif given:
+                    self.run(given, depth + 1)
+            for given in _letter_values(args, "W"):
+                if given is not None and re.search(r"[$`]", given):
+                    self.run(": " + given, depth + 1)
+        if name == "history" and args[:1] and args[0] is not None and re.fullmatch(r"-[a-z]*s[a-z]*", args[0]):
+            text = args[2:] if args[1:2] == ["--"] else args[1:]  # `history -s text`: `fc` or `!!` runs it later
+            if None in text:
+                self.flag("ask", "eval.runtime", "`history -s` keeps text known only at run time to run later")
+            elif text:
+                self.run(" ".join(text), depth + 1)
+        if name == "fc" and not any(a is not None and re.fullmatch(r"-[a-zA-Z]*l[a-zA-Z]*", a) for a in args):
+            # `fc -s a=b`: runs an earlier line again, changed, or what `history -s` put there
+            self.flag("ask", "eval.runtime", "`fc` runs a command from the history")
+        options = [a for a in args if a is not None and a[:1] == "-" and a != "--"]
+        if (name == "set" or posixpath.basename(name) in _SHELLS) and _turns_on_histexpand(args) or (
+                name == "shopt" and "histexpand" in args and any("o" in o for o in options)
+                and any("s" in o for o in options) and not any("u" in o for o in options)):
+            # `set -H` … `!!:s/a/b/`: a command built from an earlier line runs
+            self.flag("ask", "eval.runtime", _HISTEXPAND)
+        if name == "enable" and (any("f" in o for o in options) or not options and any(
+                a is None or a not in _BASH_BUILTINS for a in args if a != "--")):
+            # `enable -f x.so name`; `enable x` loads a builtin x from a file when there is none
+            self.flag("ask", "source.script", "`enable` loads code from a file into this shell")
 
     def _judge(self, name: Value, args: list[Value], depth: int, *,
                stdin_fed: bool = False, stdin_text: Value = None) -> None:
@@ -3568,6 +3665,8 @@ class _Judge:
             elif args:
                 self.run(" ".join(args), depth + 1)
             return
+
+        self._runs_code_later(name, args, depth)
 
         if name in r.source:
             self.flag("ask", "source.script", f"`{name}` runs a script file in this shell")
