@@ -213,6 +213,9 @@ def _looks(command, monkeypatch) -> int:
     lambda n: " | ".join(["echo a"] * n) + " | read x",
     lambda n: "x=$(" + " && ".join(f"echo a{i}" for i in range(n)) + "); ((x))",
     lambda n: " && ".join(f"cat > f{i} <<'E'" for i in range(n)) + "\n" + "x $(y)\nE\n" * n,
+    # each word passes on through all the commands around it
+    lambda n: "echo " + "$(echo " * n + "x" + ")" * n,
+    lambda n: "x=" + "$(printf %s " * n + "a" + ")" * n + "; ((x))",
 ])
 def test_following_values_takes_steps_in_line_with_the_line_length(shape, monkeypatch):
     assert _looks(shape(200), monkeypatch) < 6 * _looks(shape(50), monkeypatch)

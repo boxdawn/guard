@@ -402,6 +402,7 @@ class _Tree:
     up: dict = field(default_factory=dict)  # `_key` → parent: tree-sitter finds one from the top each time
     reads: dict = field(default_factory=dict)  # `_read_into`
     climbs: dict = field(default_factory=dict)  # `_climb`
+    held: dict = field(default_factory=dict)  # `_held_as`: where a word passing on from a step stops
     later: dict = field(default_factory=dict)  # `_later_reads`
     gives_out: dict = field(default_factory=dict)  # `_kept_heredoc`
     subshells: dict = field(default_factory=dict)  # `_in_this_shell`
@@ -720,83 +721,106 @@ def _held_as(node, spelled: str, functions: set, tree: _Tree):
     holding a subscript that runs a command (`printf -v`, `read`, `declare`, `declare -n r=…`,
     `[[ -v … ]]`); the names given it as a value (`x=…`, `${x:=…}`, `for x in …`, fed to `read` or
     `mapfile`, `printf -v x …`, `set --` and the arguments of a function), passed on by `echo`,
-    `printf` and `cat` through pipes and substitutions; None when another program takes it."""
-    at = _climb(node, tree)
+    `printf` and `cat` through pipes and substitutions; None when another program takes it.
+    Where a word passing on from a step stops is kept (`_Tree.held`): in `echo $(echo $(echo …))`
+    each word passes on through all the commands around it, so walking each anew squares."""
+    at, path, found = _climb(node, tree), [], _PASSES
+    dash_v = spelled.startswith("-v")  # the one thing besides the step deciding whether a word passes on
     while at is not None:
-        child, p = at
-        kind = p.type
-        if kind == "variable_assignment":
-            if not _same(child, p.child_by_field_name("value")):
+        key = (_key(at[0]), _key(at[1]), dash_v)
+        if key in tree.held:
+            at = tree.held[key]
+            break
+        found = _held_step(*at, spelled, functions, tree)
+        if found is not _PASSES:
+            break
+        path.append(key)
+        at = _climb(at[1], tree)
+    for key in path:
+        tree.held[key] = at
+    if found is _PASSES:
+        found = None if at is None else _held_step(*at, spelled, functions, tree)
+    return found
+
+
+_PASSES = object()  # `_held_step`: the word passes on above the step
+
+
+def _held_step(child, p, spelled: str, functions: set, tree: _Tree):
+    """Where a word in `child` ends up as `_held_as` reads it at `p`, its parent; `_PASSES` when it
+    passes on above `p`."""
+    kind = p.type
+    if kind == "variable_assignment":
+        if not _same(child, p.child_by_field_name("value")):
+            return None
+        declared = tree.up.get(_key(p))
+        if declared is not None and declared.type == "declaration_command" and b"n" in _flags(declared):
+            return "name" if _names_a_subscript(spelled) else None
+        name = p.child_by_field_name("name")
+        return frozenset(_names_in(name.text)) if name is not None else None
+    if kind == "declaration_command":  # `declare 'x=…'` assigns as `declare x=…` does
+        assigned = re.match(r"([A-Za-z_]\w*)\+?=", spelled)
+        if assigned is None:
+            return "name" if _names_a_subscript(spelled) else None
+        if b"n" in _flags(p):
+            return "name" if _names_a_subscript(spelled[assigned.end():]) else None
+        return frozenset({assigned.group(1)})
+    if kind == "binary_expression" and any(c.type == "=~" or c.text == b"=~" for c in p.children):
+        first = p.named_children[0] if p.named_children else None
+        return frozenset({"BASH_REMATCH"}) if _same(child, first) else None
+    if kind == "for_statement":
+        variable = p.child_by_field_name("variable")
+        if any(_same(child, v) for v in p.children_by_field_name("value")):
+            return frozenset({variable.text.decode()}) if variable is not None else None
+        if _same(child, variable):
+            return None
+    if kind == "unary_expression":
+        return "name" if p.children[0].text == b"-v" and _names_a_subscript(spelled) else None
+    if kind == "expansion" and any(c.type in ("=", ":=") for c in p.children):
+        name = next((c for c in p.children if c.type == "variable_name"), None)
+        return frozenset({name.text.decode()}) if name is not None else None
+    if kind == "command":
+        head_node = p.child_by_field_name("name")
+        head, args = _run_as(p)  # `builtin printf -v …`: past `builtin` and `command`
+        words = p.children_by_field_name("argument")
+        if _same(child, head_node) or any(_same(child, w) for w in words[:len(words) - len(args)]):
+            return None
+        if any(_same(child, r) for r in p.children_by_field_name("redirect")):
+            if head in _READERS:
+                return _read_into(p, tree)
+            if head != b"cat":
                 return None
-            declared = tree.up.get(_key(p))
-            if declared is not None and declared.type == "declaration_command" and b"n" in _flags(declared):
-                return "name" if _names_a_subscript(spelled) else None
-            name = p.child_by_field_name("name")
-            return frozenset(_names_in(name.text)) if name is not None else None
-        if kind == "declaration_command":  # `declare 'x=…'` assigns as `declare x=…` does
-            assigned = re.match(r"([A-Za-z_]\w*)\+?=", spelled)
-            if assigned is None:
-                return "name" if _names_a_subscript(spelled) else None
-            if b"n" in _flags(p):
-                return "name" if _names_a_subscript(spelled[assigned.end():]) else None
-            return frozenset({assigned.group(1)})
-        if kind == "binary_expression" and any(c.type == "=~" or c.text == b"=~" for c in p.children):
-            first = p.named_children[0] if p.named_children else None
-            return frozenset({"BASH_REMATCH"}) if _same(child, first) else None
-        if kind == "for_statement":
-            variable = p.child_by_field_name("variable")
-            if any(_same(child, v) for v in p.children_by_field_name("value")):
-                return frozenset({variable.text.decode()}) if variable is not None else None
-            if _same(child, variable):
-                return None
-        if kind == "unary_expression":
-            return "name" if p.children[0].text == b"-v" and _names_a_subscript(spelled) else None
-        if kind == "expansion" and any(c.type in ("=", ":=") for c in p.children):
-            name = next((c for c in p.children if c.type == "variable_name"), None)
-            return frozenset({name.text.decode()}) if name is not None else None
-        if kind == "command":
-            head_node = p.child_by_field_name("name")
-            head, args = _run_as(p)  # `builtin printf -v …`: past `builtin` and `command`
-            words = p.children_by_field_name("argument")
-            if _same(child, head_node) or any(_same(child, w) for w in words[:len(words) - len(args)]):
-                return None
-            if any(_same(child, r) for r in p.children_by_field_name("redirect")):
-                if head in _READERS:
-                    return _read_into(p, tree)
-                if head != b"cat":
-                    return None
-            elif head == b"printf":
-                at = next((i for i, a in enumerate(args) if a.start_byte <= node.start_byte < a.end_byte), None)
-                if at is not None and (spelled.startswith("-v") or (at and args[at - 1].text == b"-v")):
-                    return "name" if _names_a_subscript(spelled.removeprefix("-v")) else None
-                given = next((args[i + 1].text if a.text == b"-v" and i + 1 < len(args) else a.text[2:]
-                              for i, a in enumerate(args) if a.text.startswith(b"-v")), None)
-                if given is not None:
-                    return frozenset(_names_in(given))
-            elif head == b"getopts" and sum(a.end_byte <= node.start_byte for a in args) >= 2:
-                return frozenset({"OPTARG"})  # `getopts spec name args…`: OPTARG takes from args
-            elif head in _NAME_TAKERS:
-                return "name" if _names_a_subscript(spelled) else None
-            elif head == b"set" or head.decode("utf-8", "replace") in functions:
-                return _POSITIONAL
-            elif head != b"echo":
-                return None
-        elif kind == "redirected_statement":
-            body = p.child_by_field_name("body")
-            if body is not None and not _same(child, body):
-                names = _read_into(body, tree)
-                if names:
-                    return names
-                if _head(body) != b"cat":
-                    return None
-        elif kind == "pipeline":
-            names, later = _later_reads(p, child, tree)
+        elif head == b"printf":
+            at = next((i for i, a in enumerate(args) if _same(a, child)), None)  # the argument it is in
+            if at is not None and (spelled.startswith("-v") or (at and args[at - 1].text == b"-v")):
+                return "name" if _names_a_subscript(spelled.removeprefix("-v")) else None
+            given = next((args[i + 1].text if a.text == b"-v" and i + 1 < len(args) else a.text[2:]
+                          for i, a in enumerate(args) if a.text.startswith(b"-v")), None)
+            if given is not None:
+                return frozenset(_names_in(given))
+        elif head == b"getopts" and sum(a.end_byte <= child.start_byte for a in args) >= 2:
+            return frozenset({"OPTARG"})  # `getopts spec name args…`: OPTARG takes from args
+        elif head in _NAME_TAKERS:
+            return "name" if _names_a_subscript(spelled) else None
+        elif head == b"set" or head.decode("utf-8", "replace") in functions:
+            return _POSITIONAL
+        elif head != b"echo":
+            return None
+    elif kind == "redirected_statement":
+        body = p.child_by_field_name("body")
+        if body is not None and not _same(child, body):
+            names = _read_into(body, tree)
             if names:
                 return names
-            if later:  # what a pipeline gives on is what its last stage prints
+            if _head(body) != b"cat":
                 return None
-        at = _climb(p, tree)
-    return None
+    elif kind == "pipeline":
+        names, later = _later_reads(p, child, tree)
+        if names:
+            return names
+        if later:  # what a pipeline gives on is what its last stage prints
+            return None
+    return _PASSES
 
 
 def _same(a, b) -> bool:
