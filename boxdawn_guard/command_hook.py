@@ -30,7 +30,7 @@ from boxdawn_guard.command_guard import Verdict, evaluate, evaluate_file_tool
 from boxdawn_guard.rules_bundle import load_stored
 from boxdawn_guard.powershell_guard import evaluate_powershell
 from boxdawn_guard.settings_paths import (WRITING_TOOLS, claude_dirs as _claude_dirs, writes_copilot_off,
-                                          writes_droid_off, writes_guard_off)
+                                          writes_droid_off, writes_guard_off, writes_own_folder)
 
 
 # Reading with these is no less a read, but they get no `onFailure: block`: a
@@ -302,6 +302,10 @@ _DROID_SAYS = ("at autonomy `{}`, Droid decides by itself whether to ask, so the
 # droid 1.29.0 on Linux, 12-09). A file it adds, changes or moves to is judged as one `Write` writes, a
 # file it deletes or moves away as one `rm` removes. Headers are read more loosely than a patch is.
 _DROID_PATCH = "ApplyPatch"
+# OpenAI Codex's `apply_patch`, handed on by `codex_hook` as `{"input": <the patch>}`: the same patch, judged
+# the same, but not Droid's (an ask stays one, for `codex_hook` to settle) and named as Codex names it.
+_CODEX_PATCH = "apply_patch"
+_PATCH_TOOLS = (_DROID_PATCH, _CODEX_PATCH)
 _PATCH_HEAD = re.compile(r"(?i)^\s*\*{3}\s*(?:(add|update|delete)\s*file|move\s*to)\s*:(.*)$")
 # The names a Droid tool's reasons start with, said as Droid names it.
 _DROID_SPOKEN = {**{named: (tool,) for named, tool in _DROID_TOOLS.items()}, "Execute": ("Bash", "PowerShell"),
@@ -424,34 +428,37 @@ def _decide(payload: dict) -> dict | None:
     tool_input = payload.get("tool_input") or {}
     if _from_droid(payload):
         os.environ["BDX_GUARD_HOST"] = "droid"  # its data folder is held (`settings_paths.data_host`)
-    if tool == _DROID_PATCH:
+    if tool in _PATCH_TOOLS:
         files = _patch_files(tool_input)
         if files is None:
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                           "permissionDecisionReason": "Boxdawn guard: Droid sent an `ApplyPatch` "
-                                                                       "the guard cannot read; refusing"}}
+                                           "permissionDecisionReason": "Boxdawn guard: "
+                                           f"{'Droid' if tool == _DROID_PATCH else 'Codex'} sent an `{tool}` "
+                                           "the guard cannot read; refusing"}}
         written, deleted = files
         cwd = payload.get("cwd")
         cwd = cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()
         home = os.path.expanduser("~")
         if not deleted and not any(writes_guard_off(p, cwd=cwd, home=home, claude_dirs=_claude_dirs())
                                    or writes_droid_off(p, cwd=cwd, home=home)
-                                   or writes_copilot_off(p, cwd=cwd, home=home) for p in written):
+                                   or writes_copilot_off(p, cwd=cwd, home=home)
+                                   or writes_own_folder(p, cwd=cwd, home=home) for p in written):
             return None  # an ordinary change, as for `Write`
     elif tool in _FILE_TOOLS:
         if tool in WRITING_TOOLS and not isinstance(tool_input, dict):
             return None  # no path to judge
         paths = [tool_input.get(k) for k in _FILE_TOOLS[tool]]
         if tool in WRITING_TOOLS:
-            # The path as written only: nothing is looked up on disk or on the network, and an
-            # ordinary change ends here, before the guard's own records or rules are read.
+            # The path as written only (in Factory Droid also where it leads on this disk, for the guard's
+            # data folder: `writes_own_folder`), nothing on the network, and an ordinary change ends here,
+            # before the guard's own records or rules are read.
             paths = [p for p in paths if isinstance(p, str) and p.strip()]
             cwd = payload.get("cwd")
             cwd = cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()
             home = os.path.expanduser("~")
             if not any(writes_guard_off(p, cwd=cwd, home=home, claude_dirs=_claude_dirs())
                        or writes_droid_off(p, cwd=cwd, home=home) or writes_copilot_off(p, cwd=cwd, home=home)
-                       for p in paths):
+                       or writes_own_folder(p, cwd=cwd, home=home) for p in paths):
                 return None
         else:
             paths = [g for p in paths if isinstance(p, str) for g in _globs(p.strip())]
@@ -486,7 +493,7 @@ def _decide(payload: dict) -> dict | None:
     }
     global _last_verdict, _unattended
     _unattended = where["unattended"]
-    if tool == _DROID_PATCH:
+    if tool in _PATCH_TOOLS:
         verdict = _last_verdict = _patch_verdict(written, deleted, known_env, where)
         if verdict is None:
             return None
@@ -539,8 +546,18 @@ def _decide(payload: dict) -> dict | None:
         "hookEventName": "PreToolUse",
         "permissionDecision": verdict.decision,
         "permissionDecisionReason": "Boxdawn guard: " + _said(
-            _for_droid(verdict.reasons, payload) if droid else verdict.reasons, verdict.places),
+            _for_droid(verdict.reasons, payload) if droid else
+            _named_as(verdict.reasons, _CODEX_PATCH) if tool == _CODEX_PATCH else verdict.reasons, verdict.places),
     }}
+
+
+def _named_as(reasons, named: str):
+    """A patch's reasons with the tool named as the host names it, not as `Write` or `rm` (`_patch_verdict`)."""
+    out = []
+    for r in reasons:
+        said = next((t for t in _DROID_SPOKEN[_DROID_PATCH] if r.startswith(f"`{t}` ")), None)
+        out.append(f"`{named}` " + r[len(said) + 3:] if said else r)
+    return out
 
 
 def _for_droid(reasons, payload):

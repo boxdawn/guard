@@ -1,8 +1,32 @@
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${PLUGIN_ROOT}/scripts/codex.sh\" codex-start",
+            "commandWindows": "& \"${PLUGIN_ROOT}\\dist\\windows-x64\\bdxguard.exe\" codex-start",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${PLUGIN_ROOT}/scripts/codex.sh\" codex-prompt",
+            "commandWindows": "& \"${PLUGIN_ROOT}\\dist\\windows-x64\\bdxguard.exe\" codex-prompt",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|apply_patch",
         "hooks": [
           {
             "type": "command",

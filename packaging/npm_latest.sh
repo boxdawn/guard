@@ -1,5 +1,5 @@
 #!/bin/bash
-# Moves @boxdawn/oc's `latest` to the release the marketplace names (npm-latest.yml), from the
+# Moves @boxdawn/oc's `latest`, and its platform packages', to the release the marketplace names (npm-latest.yml), from the
 # repository root. With NPM_TOKEN: a granular token that may move dist-tags (a stage-only one
 # does, and it cannot publish). Write tokens live at most 90 days: an expired one fails here,
 # saying so first.
@@ -38,4 +38,15 @@ if ! out=$(npm dist-tag add "@boxdawn/oc@$v" latest 2>&1); then
   exit 1
 fi
 echo "$out"
+# The platform packages too, so npm's pages and search show this release's version and licence
+# for them as well. @boxdawn/oc names each one at its exact version, so one left behind installs
+# the same: a warning, not a failure.
+for p in $(npm view "@boxdawn/oc@$v" optionalDependencies --json \
+    | python3 -c "import json, sys; print(' '.join(json.load(sys.stdin)))"); do
+  if pout=$(npm dist-tag add "$p@$v" latest 2>&1); then
+    echo "$pout"
+  else
+    echo "::warning::latest of $p stays behind $v: $pout"
+  fi
+done
 npm view @boxdawn/oc dist-tags

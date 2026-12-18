@@ -100,6 +100,7 @@ RULES = {
     "gemini.settings": "a Gemini CLI settings or extension file changed, or an extension turned off",
     "copilot.settings": "a Copilot CLI settings or plugin file changed, a Copilot CLI plugin turned off, or this "
                         "guard's data folder changed in Copilot CLI",
+    "codex.settings": "this guard's data folder or program changed in OpenAI Codex",
     "code.encoded": "code written in Base64 (PowerShell -EncodedCommand)",
     "disk.erase": "a disk or volume erased (diskutil, newfs, zfs, btrfs, lvremove)",
     "backup.delete": "backups or snapshots deleted, or backups turned off (tmutil, vssadmin, wbadmin)",

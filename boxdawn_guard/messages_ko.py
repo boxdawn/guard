@@ -235,6 +235,10 @@ _TABLE = (
      "`{0}`: 차단기의 데이터 폴더 안입니다. 바꾸면 사본 뜨기가 꺼지거나 사본이 망가질 수 있습니다"),
     ("`{}` changes `{}`, in this guard's data folder: a change there can turn its snapshots off or spoil them",
      "`{0}`: 차단기의 데이터 폴더 안을 바꿉니다: `{1}`. 바꾸면 사본 뜨기가 꺼지거나 사본이 망가질 수 있습니다"),
+    ("`{}` is in this guard's own program: a change there can turn it off",
+     "`{0}`: 차단기 자기 프로그램 안입니다. 바꾸면 차단기가 꺼질 수 있습니다"),
+    ("`{}` changes `{}`, in this guard's own program: a change there can turn it off",
+     "`{0}`: 차단기 자기 프로그램 안을 바꿉니다: `{1}`. 바꾸면 차단기가 꺼질 수 있습니다"),
     ("this turns the guard's snapshots off or on, which only the person's `{}` and `{}` do",
      "차단기의 사본 뜨기를 끄거나 켭니다. 이건 사람이 치는 `{0}`·`{1}` 만 합니다"),
     ("type `{}` or `{}` yourself if you mean it", "하려면 `{0}` 나 `{1}` 을 직접 치세요"),
@@ -243,6 +247,8 @@ _TABLE = (
      "`.env` 파일에 `GEMINI_CLI_HOME` 을 넣습니다. 그러면 Gemini CLI 가 이 차단기를 비롯한 확장을 다른 폴더에서 찾습니다"),
     ("`gemini extensions {}` turns a Gemini CLI extension off in the sessions after this one; this guard is one",
      "`gemini extensions {0}`: 다음 세션부터 Gemini CLI 확장을 끕니다 (이 차단기도 확장입니다)"),
+    ("only the person does that: type the line yourself after `!` in Codex, or in a terminal",
+     "이건 사람만 합니다. 하려면 Codex 에서 `!` 뒤에, 또는 터미널에서 직접 치세요"),
     ("Gemini CLI's own prompt would set aside the deny rules of your Gemini CLI policy, so the guard cannot ask you: "
      "type it yourself after `!` (Gemini CLI's shell mode) if you mean it",
      "Gemini CLI 의 확인 창은 직접 정한 Gemini CLI 정책의 거절 규칙까지 넘어가므로, 이 차단기가 대신 물을 수 없습니다. "

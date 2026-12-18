@@ -45,6 +45,10 @@ elif sys.argv[1:2] == ["cursor-hook"]:
     from boxdawn_guard.cursor_hook import main
 elif sys.argv[1:2] == ["codex-hook"]:
     from boxdawn_guard.codex_hook import main
+elif sys.argv[1:2] == ["codex-prompt"]:
+    from boxdawn_guard.codex_hook import prompt_main as main
+elif sys.argv[1:2] == ["codex-start"]:
+    from boxdawn_guard.codex_hook import start_main as main
 elif sys.argv[1:2] == ["agy-hook"]:
     from boxdawn_guard.agy_hook import main
 elif sys.argv[1:2] == ["opencode-hook"]:
