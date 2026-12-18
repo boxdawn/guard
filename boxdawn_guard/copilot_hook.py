@@ -52,8 +52,10 @@ _SHELL_INPUT = ("write_powershell", "write_bash")
 # else they get no decision, as before.
 _FILE_TOOLS = ("create", "edit", "str_replace_editor", "apply_patch")
 # The guard's prompt hooks run by hand: given a prompt that says `off`, they make the file that turns
-# snapshots off (`_undo_note`), which only the person's undo command should. As usually written: not a wall.
-OWN_SWITCH = re.compile(r"(?i)(?<![\w.-])(?:copilot|droid)-prompt(?![\w.-])")
+# snapshots off (`_undo_note`), which only the person's undo command should; and the line of Gemini CLI's
+# `/undo:off` and `/undo:on` (`gemini_hook.undo_main`). One pattern for every host that has the file. As usually
+# written: not a wall.
+OWN_SWITCH = re.compile(r"(?i)(?<![\w.-])(?:copilot|droid)-prompt(?![\w.-])|gemini-undo[\"']?\s+[\"']?(?:off|on)\b")
 SWITCH = "this turns the guard's snapshots off or on, which only the person's `{}` and `{}` do"
 SWITCH_BY_HAND = "type `{}` or `{}` yourself if you mean it"
 

@@ -151,6 +151,7 @@ def test_copilots_file_tools_elsewhere_get_no_decision(place, tool, args):
     "echo '{{\"prompt\": \"x\"}}' | bdxguard copilot-prompt",
     "bdxguard droid-prompt",
     "BDXGUARD COPILOT-PROMPT",
+    "bdxguard gemini-undo off",  # one pattern for every host that has the file
 ])
 def test_copilot_refuses_the_guards_own_prompt_hook(place, command):
     out = copilot("bash", {"command": command.format(**place)}, place)
