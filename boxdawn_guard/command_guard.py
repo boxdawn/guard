@@ -3800,6 +3800,10 @@ class _Judge:
                 self._judge(rest[0], rest[1:], depth, stdin_fed=stdin_fed, stdin_text=stdin_text)
             return
 
+        tool = _tool_name(name)
+        if tool in _DELETE_TOOLS or tool in _DELETE_RUNNERS:  # `rimraf dist`, `npx rimraf dist`
+            self._delete_tools(tool, args, depth)
+
         if name in ("start", "cmd"):  # `start .env`, `cmd //c find /v "" .env`: a secret named there is read
             self._secret_args(name, args)
 
@@ -4635,6 +4639,54 @@ class _Judge:
         return None
 
     # handlers ───────────────────────────────────────────────────────────
+    def _delete_tools(self, tool: str, args: list[Value], depth: int) -> None:
+        """`rimraf`, `del` (del-cli) and `shx rm`, run by name (`rimraf dist`, `node_modules/.bin/rimraf dist`) or
+        through a package runner (`npx rimraf dist`, `pnpm dlx del-cli x`, `npm exec -- rimraf x`), and the shell
+        lines a runner runs (`npx -c 'rimraf x'`): on Windows npm and pnpm hand those to cmd.exe."""
+        if "--%" in args:  # PowerShell passes what follows `--%` as written, `%NAME%` put in; Windows splits it
+            i = args.index("--%")
+            text = args[i + 1] if i + 1 < len(args) else ""
+            args = args[:i] + ([None] if text is None else [
+                w[1:-1] if len(w) > 1 and w[0] == w[-1] == '"' else w
+                for w in re.findall(r'"[^"]*"|[^\s"]+', self._cmd_home(text))]) + args[i + 2:]
+        if tool in _DELETE_TOOLS:
+            self._delete_tool(tool, args, depth, [])
+            return
+        dirs = _runner_dirs(args)
+        for line in _runner_lines(tool, args):
+            self.run(line, depth + 1)
+            for d in dirs:
+                if d is not None:
+                    self.run(f"cd {shlex.quote(d)} && {line}", depth + 1)
+            if self._windows:  # what it deletes; a line with cmd's operators is left to the reading above
+                self._cmd_line(line, depth + 1, scanned=True)
+        for found, rest in _package_commands(tool, args):
+            self._delete_tool(found, rest, depth, dirs)
+
+    def _delete_tool(self, tool: str, args: list[Value], depth: int, dirs: list[Value]) -> None:
+        """`rimraf` and `del` delete the paths they are given as `rm -rf` does, with the patterns they expand
+        themselves (`{a,b}`); `shx rm` is `rm`. A relative path is also read from each folder in `dirs`."""
+        flags = ["-rf"]
+        if tool == "shx":
+            while args and args[0] is not None and args[0].startswith("-"):
+                args = args[1:]  # `shx --silent rm …`
+            if not args or args[0] is None or args[0].lower() != "rm":
+                return
+            args = args[1:]
+        given = args[:args.index("--")] if "--" in args else args
+        if tool == "shx":
+            flags = [a for a in given if a is not None and a.startswith("-") and a != "-"]
+        paths = _operands(args)
+        if tool == "rimraf":  # rimraf 3 takes a word it has no option for as a path (`-/../x`)
+            paths += [a for a in given if a is not None and a.startswith("-") and re.search(r"[/\\]", a)]
+        if tool == "del" and self._windows:  # cmd's own `del /q x`, read here when a runner's line is
+            paths = [p for p in paths if p is None or not re.fullmatch(r"/[A-Za-z?](:\S*)?", p)]
+        paths = list(dict.fromkeys(e for p in paths for e in ([None] if p is None else [p, *_braces(p)])))
+        paths += [None if d is None or p is None else d.rstrip("/\\") + "/" + p
+                  for d in dirs for p in paths if p is None or not re.match(r"[~/\\]|[A-Za-z]:", p)]
+        if paths:
+            self._judge("rm", flags + ["--"] + paths, depth + 1)
+
     def _rm(self, name: str, args: list[Value], depth: int) -> None:
         flags = _short_flags(args)
         recursive = bool(flags & {"r", "R"}) or "--recursive" in args
@@ -6934,6 +6986,90 @@ def _task_name(name: str) -> Optional[str]:
     if name in ("make", "gmake", "mingw32-make"):
         return "make"
     return name if name in _PACKAGE_RUNNERS else None
+
+
+# npm packages whose command deletes the paths it is given (`del-cli` installs `del` as well), and `shx`, whose
+# `rm` is `rm`: run by name (`rimraf dist`, `node_modules/.bin/rimraf dist`) or through a package runner.
+_DELETE_TOOLS = frozenset({"rimraf", "del", "del-cli", "shx"})
+_DELETE_RUNNERS = frozenset({"npx", "pnpx", "bunx", "npm", "pnpm", "yarn", "bun", "corepack"})
+_RUNS_A_PACKAGE = frozenset({"exec", "exe", "x", "dlx", "run", "run-script", "rum", "urn"})
+# A runner's own commands that name packages without running them (`npm i rimraf`, `yarn add del-cli`)
+_NAMES_PACKAGES = (_NPM_INSTALLS | _NPM_INSTALL_TESTS | frozenset().union(*_RUNNER_OWN.values()) | frozenset("""
+    uninstall unlink remove rm r un update up upgrade udpate link ln outdated ls list ll la why explain view v info
+    show audit dedupe ddp prune pack publish unpublish search s se find fund docs home repo bugs owner dist-tag
+    deprecate access team cache config get set init create help pkg query star unstar""".split())) \
+    - _RUNS_A_PACKAGE - {"workspace", "workspaces"}
+_MOVES_TO = frozenset({"-C", "--dir", "--cwd", "--prefix"})  # the folder a runner runs in
+# One of them where a shell line starts a command (`concurrently 'tsc && rimraf x'`), not a word inside other code
+_DELETE_WORD = re.compile(r"(?:^|[;&|(){}\n`!]|\b(?:then|do|else|time|env|exec|nohup|command|xargs|sudo))\s*"
+                          r"(?:\w+=\S*\s+)*(?:\S*/)?(rimraf|del|del-cli|shx)(@\S*)?(?=\s|$)", re.I)
+
+
+def _tool_name(word: Value) -> Value:
+    """A package's command as it is named: `rimraf@5`, `rimraf.cmd`, `node_modules/.bin/RIMRAF`, and a package
+    given by its address (`isaacs/rimraf#v5`, `git+https://…/rimraf.git`, `…/rimraf-5.0.10.tgz`) are `rimraf`."""
+    if word is None:
+        return None
+    name = posixpath.basename(re.sub(r"#.*", "", word.replace("\\", "/")).rstrip("/")).lower()
+    name = re.sub(r"^[a-z+]+:", "", name)  # `npm:rimraf@5`, `file:rimraf`
+    name = re.sub(r"(\.git|-\d[\w.+-]*\.(tgz|tar\.gz)|\.tgz|\.tar\.gz|\.cmd|\.ps1|\.bat|\.exe)$", "", name)
+    return name if name.startswith("@") else name.split("@", 1)[0]
+
+
+def _package_commands(runner: str, args: list[Value]) -> list[tuple[str, list[Value]]]:
+    """Each delete tool a package runner may run, with the words it gets (`npx -y rimraf x`, `pnpm dlx del-cli x`,
+    `npm exec -- rimraf x`, `yarn rimraf x`, `corepack pnpm dlx rimraf x`). Every word that names one counts, so an
+    option of the runner taking a value does not hide it (`npx -p shx shx rm x`, `npm --color always exec …`)."""
+    if runner in ("npx", "pnpx", "bunx"):
+        return [(_tool_name(w), args[i + 1:]) for i, w in enumerate(args)
+                if w is not None and not w.startswith("-") and _tool_name(w) in _DELETE_TOOLS]
+    found: list[tuple[str, list[Value]]] = []
+    at = 0
+    while at < len(args):
+        w, at = args[at], at + 1
+        if w is None or w.startswith("-"):
+            at += w in _RUNNER_VALUE_OPTIONS
+            continue
+        sub = w.lower()
+        if runner == "corepack" and _tool_name(sub) in _DELETE_RUNNERS - {"corepack"}:
+            return _package_commands(_tool_name(sub), args[at:])
+        if sub in _NAMES_PACKAGES:
+            break  # `npm i rimraf`, `yarn workspace web add rimraf`
+        if sub in _RUNS_A_PACKAGE:
+            return found + _package_commands("npx", args[at:])
+        if sub == "workspace":
+            at += 1  # `yarn workspace NAME …`
+        elif runner != "npm" and _tool_name(sub) in _DELETE_TOOLS:  # `yarn rimraf x`: its bin
+            found.append((_tool_name(sub), args[at:]))
+    return found
+
+
+def _runner_dirs(args: list[Value]) -> list[Value]:
+    """The folders a package runner is told to run in (`pnpm -C ..`, `yarn --cwd=x`, `npm --prefix x`)."""
+    out: list[Value] = []
+    for i, a in enumerate(args):
+        if a in _MOVES_TO:
+            out.append(args[i + 1] if i + 1 < len(args) else None)
+        elif a is not None and "=" in a and a.split("=", 1)[0] in _MOVES_TO:
+            out.append(a.split("=", 1)[1])
+    return out
+
+
+def _runner_lines(runner: str, args: list[Value]) -> list[str]:
+    """Shell lines a package runner runs: `npx -c LINE`, `npm exec --call=LINE`, `pnpm exec -c LINE`,
+    `yarn exec LINE`, and a word where one of the delete tools starts a command (`concurrently 'rimraf x'`)."""
+    lines: list[Value] = []
+    for i, a in enumerate(args):
+        if a in ("-c", "--call", "--shell-mode"):
+            lines.append(args[i + 1] if i + 1 < len(args) else None)
+        elif a is not None and a.startswith("--call="):
+            lines.append(a[len("--call="):])
+        elif a is not None and re.search(r"\s", a) and _DELETE_WORD.search(a):
+            lines.append(a)
+    lowered = [None if a is None else a.lower() for a in args]
+    if runner == "yarn" and "exec" in lowered and None not in args[lowered.index("exec") + 1:]:
+        lines.append(" ".join(args[lowered.index("exec") + 1:]))
+    return [line for line in dict.fromkeys(lines) if line]
 
 
 class _MakeBudget:
