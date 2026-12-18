@@ -36,7 +36,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from glob import escape as glob_escape, iglob
 from itertools import islice
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
 import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
@@ -233,7 +233,17 @@ def _names_in(text) -> set[str]:
     return set(_NAMES.findall(text.decode("utf-8", "replace") if isinstance(text, bytes) else text))
 
 
-def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list[str], list[str], bool]:
+class _Found(NamedTuple):
+    patterns: list  # to read as code
+    asks: list  # reasons to ask
+    code: list  # given to a builtin to run (`mapfile -C`)
+    holds: list  # for the floor: words holding a `$(` or a backtick the shell does not expand there
+    reads: bool  # for the floor: whether the code reads a value as a number, a name or a prompt
+    given: frozenset  # the names given a value (`x=…`, `read x`, `printf -v x`, `${x:=…}` …)
+    plain: str  # the code, here-documents `_kept_heredoc` keeps blanked (with `keeps`)
+
+
+def _value_as_code(root, keeps: bool = True) -> _Found:
     """Code the shell runs that the grammar reads as text. Returns the patterns to read as code, the
     reasons to ask, code given to a builtin to run (`mapfile -C`), and for the floor (`_Judge._read`)
     the words holding a `$(` or a backtick the shell does not expand where it is written, as the shell
@@ -266,6 +276,7 @@ def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list
     read_as = set(_PROMPTS)  # names whose values the shell reads as numbers, names or prompts
     links, held = [], []  # (names given a value, names in it); (…, a command in it, the value)
     holds = []  # words holding a `$(` or a backtick the shell does not expand where they are written
+    kept = []  # the here-documents `_kept_heredoc` keeps, with `keeps`
     for node in _walk(root):
         kind = node.type
         up = tree.up.get(_key(node))
@@ -273,8 +284,9 @@ def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list
         if ((kind in _WORDS or kind in _EXPANDS) and parent not in ("string", "concatenation")) \
                 or kind == "heredoc_body":
             spelled = _spelled(node, up)
-            if _FLOOR_HOLDS.search(spelled) is not None and not (
-                    keeps and kind == "heredoc_body" and _kept_heredoc(node, functions, tree)):
+            if keeps and kind == "heredoc_body" and _kept_heredoc(node, functions, tree):
+                kept.append(node)
+            elif _FLOOR_HOLDS.search(spelled) is not None:
                 holds.append(spelled)
             given = _held_as(node, spelled, functions, tree)
             if given == "name":
@@ -333,7 +345,7 @@ def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list
                 if c.type == "concatenation" and c.children and c.children[0].text == b"[":
                     read_as |= _names_in(b" ".join(k.text for k in c.children[1:-1]))
         elif kind == "command":
-            head, args = _head(node), node.children_by_field_name("argument")
+            head, args = _run_as(node)
             if head == b"let":
                 read_as |= _names_in(b" ".join(a.text for a in args))
             elif head in _READERS or head in (b"unset", b"wait", b"getopts") or (
@@ -342,6 +354,10 @@ def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list
                     read_as |= _expanded_names(a) | _index_names(_spelled(a).removeprefix("-v"))
             if head in (b"mapfile", b"readarray"):
                 code += _callbacks(args, asks)
+            if head == b"compgen":  # `compgen -W "$x"`: the shell expands x's value again (`_Judge._judge`)
+                for given in _wordlists(args):
+                    if not isinstance(given, str):
+                        read_as |= _expanded_names(given)  # read as code, as arithmetic reads them
             if head == b"getopts":  # OPTARG takes "$@", or the arguments after the name
                 links.append((frozenset({"OPTARG"}), set(_POSITIONAL)))
             if args:  # `_` takes the last argument of each command
@@ -371,7 +387,12 @@ def _value_as_code(root, keeps: bool = True) -> tuple[list[str], list[str], list
             asks.append("a value read as a number or a name runs the command in it")
         if reached and command:  # the command it holds is judged as if written here
             patterns.append(spelled)
-    return patterns, asks, code, holds, reads
+    text, at = bytearray(root.text), root.start_byte
+    for body in kept:  # blanked in place, line breaks kept
+        start, end = body.start_byte - at, body.end_byte - at
+        text[start:end] = re.sub(rb"[^\n]", b" ", bytes(text[start:end]))
+    given = frozenset().union(*(given for given, _ in links))
+    return _Found(patterns, asks, code, holds, reads, given, text.decode("utf-8", "replace"))
 
 
 @dataclass
@@ -381,6 +402,8 @@ class _Tree:
     up: dict = field(default_factory=dict)  # `_key` → parent: tree-sitter finds one from the top each time
     reads: dict = field(default_factory=dict)  # `_read_into`
     climbs: dict = field(default_factory=dict)  # `_climb`
+    held: dict = field(default_factory=dict)  # `_held_as`: where a word passing on from a step stops
+    parts: dict = field(default_factory=dict)  # `_command_parts`
     later: dict = field(default_factory=dict)  # `_later_reads`
     gives_out: dict = field(default_factory=dict)  # `_kept_heredoc`
     subshells: dict = field(default_factory=dict)  # `_in_this_shell`
@@ -526,9 +549,9 @@ def _read_into(node, tree: _Tree) -> frozenset:
             stack.extend((c, False) for c in n.children)
             continue
         names = set().union(*(memo[_key(c)] for c in n.children))
-        if n.type == "command" and _head(n) in _READERS:
-            names |= {"REPLY", "MAPFILE"} | _names_in(" ".join(
-                _spelled(a) for a in n.children_by_field_name("argument")))
+        head, args = _run_as(n) if n.type == "command" else (b"", [])
+        if head in _READERS:
+            names |= {"REPLY", "MAPFILE"} | _names_in(" ".join(_spelled(a) for a in args))
         memo[_key(n)] = frozenset(names)
     return memo[_key(node)]
 
@@ -572,6 +595,128 @@ def _climb(node, tree: _Tree):
     return found
 
 
+def _wordlists(args) -> list:
+    """The word lists of `compgen -W list` (the argument), or of `-Wlist` (the text after W)."""
+    found = []
+    for i, arg in enumerate(args):
+        value = _value(arg)
+        if value == "--":
+            break
+        if value is not None and value.startswith("-") and "W" in value:
+            rest = value[value.index("W") + 1:]
+            if rest:
+                found.append(rest)
+            elif i + 1 < len(args):
+                found.append(args[i + 1])
+    return found
+
+
+def _run_as(node) -> tuple[bytes, list]:
+    """A command's name and arguments as bash runs it: past `builtin` and `command` (`builtin read x`)."""
+    head, args = _head(node), node.children_by_field_name("argument")
+    while head in (b"builtin", b"command") and args and args[0].type == "word" and args[0].text[:1] != b"-":
+        head, args = args[0].text, args[1:]
+    return head, args
+
+
+def _letter_values(args: list, letter: str) -> list:
+    """The values given with `-<letter> value` or `-<letter>value` (None: known only at run time)."""
+    found = []
+    for i, value in enumerate(args):
+        if value == "--":
+            break
+        if value is not None and value[:1] == "-" and letter in value:
+            rest = value[value.index(letter) + 1:]
+            found.append(rest or (args[i + 1] if i + 1 < len(args) else ""))
+    return found
+
+
+def _turns_on_histexpand(args: list) -> bool:
+    """Whether options `set` or a shell is given turn history expansion on: `-H`, `-o histexpand`."""
+    i = 0
+    while i < len(args):
+        value = args[i]
+        if value is None or value == "--" or value[:1] not in ("-", "+"):
+            return False
+        if re.fullmatch(r"-[A-Za-z]*H[A-Za-z]*", value) or (
+                value == "-o" and i + 1 < len(args) and args[i + 1] == "histexpand"):
+            return True
+        i += 2 if value in ("-o", "+o", "-O", "+O") else 1  # `-o history`: the option's name
+    return False
+
+
+_SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "mksh", "posh"})
+_STARTUP = "a file set to run when a shell starts runs as a script"
+_ENV_FUNCTION = "a function given to a shell through the environment runs as code"
+_HISTEXPAND = "history expansion (`set -H`) runs commands built from earlier lines"
+
+
+def _startup_files(root, given: frozenset = frozenset()) -> list[tuple[str, str]]:
+    """What the code sets for the shells it starts, as (rule, reason) to ask about: `BASH_ENV` (bash
+    runs that file before a script), `ENV` on a line that starts an interactive shell (which runs that
+    file first), a function given through the environment (`BASH_FUNC_f%%`), history expansion
+    through `SHELLOPTS`. `given`: the names the code gives a value otherwise (`_Found.given`)."""
+    names, interactive, shellopts = set(given), False, ""
+    for n in _walk(root):
+        words = []
+        if n.type == "variable_assignment":
+            name, value = n.child_by_field_name("name"), n.child_by_field_name("value")
+            if name is not None and value is not None and value.text not in (b'""', b"''"):
+                names.add(name.text.decode("utf-8", "replace"))  # `BASH_ENV=` alone empties it
+                shellopts += _spelled(value) if name.text == b"SHELLOPTS" else ""
+        elif n.type == "declaration_command":  # `export 'BASH_ENV=f'`
+            words = [c for c in n.named_children if c.type != "variable_assignment"]
+        elif n.type == "command":
+            head, args = _head(n), n.children_by_field_name("argument")
+            if head == b"env":  # `env BASH_ENV=f bash …`
+                words = args
+            texts = [head] + [a.text for a in args]  # `sh -i`, `exec sh -i`, `env sh -i`
+            interactive = interactive or any(
+                posixpath.basename(t.decode("utf-8", "replace")) in _SHELLS
+                and any(re.fullmatch(rb"-[A-Za-z]*i[A-Za-z]*", later) for later in texts[i + 1:])
+                for i, t in enumerate(texts))
+        for word in words:  # as the shell hands it on, with what it expands as `0`
+            name, _, value = _spelled(word).partition("=")
+            if value:
+                names.add(name)
+                shellopts += value if name == "SHELLOPTS" else ""
+    found = []
+    if "BASH_ENV" in names or ("ENV" in names and interactive):
+        found.append(("source.script", _STARTUP))
+    if any(name.startswith("BASH_FUNC_") for name in names):
+        found.append(("eval.runtime", _ENV_FUNCTION))
+    if "histexpand" in shellopts:
+        found.append(("eval.runtime", _HISTEXPAND))
+    return found
+
+
+# The floor for these (`_Judge._read_code`): words through which bash runs code it is given, or code
+# from elsewhere, anywhere in a line (strings and values too), here-documents `_kept_heredoc` keeps not
+# counted: what judging them misses is asked about
+_SH = r"(?:(?<![\w.-])|/)(?:ba|da|z|k|mk)?sh"
+_RARE = re.compile(
+    r"(?<![\w/.-])compgen(?![\w/.-])"
+    r"|(?<![\w/.$-])fc(?:[ \t]+-[a-zA-Z]|[ \t]*(?:$|[;&|)]))"
+    r"|\bhistory\s+(?:-\w+\s+)*-\w*s"
+    r"|\bBASH_ENV\b|BASH_FUNC_|\bSHELLOPTS\b|\bhistexpand\b"
+    r"|\bset\s+(?:-\w+\s+)*-[a-zA-Z]*H"
+    r"|" + _SH + r"(?:\s+-\w+)*\s+-[a-zA-Z]*H", re.M)
+_ENABLE = re.compile(  # each `enable` on its own: one after `systemctl` (a unit, not the builtin) is passed over
+    r"(?<![\w.-])systemctl(?:\s+-\S*)*\s+enable\b"
+    r"|(?<![\w/.-])(enable)\s+(?:-\w+\s+)*(?:-\w*f|(?:--\s+)?(?:\.{0,2}/|~/)|[^\s;|&]*\.so\b)")
+_ENV_SET = re.compile(r"(?<![\w$])ENV=")
+_SHELL_I = re.compile(_SH + r"(?:\s+-\w+)*\s+-[a-zA-Z]*i")
+_RARE_FLOOR = "this line names a builtin or setting through which the shell runs code it is given"
+
+
+def _rare(text: str) -> bool:
+    """The floor, on the text as written and with quotes and backslashes taken off (`BASH_''ENV`)."""
+    bare = re.sub(r"[\"'\\]", "", text)
+    return any(_RARE.search(t) is not None or any(m.group(1) for m in _ENABLE.finditer(t))
+               or (_ENV_SET.search(t) is not None and _SHELL_I.search(t) is not None)
+               for t in ((text,) if bare == text else (text, bare)))
+
+
 def _names_a_subscript(spelled: str) -> bool:
     opens = _SUBSCRIPT_OPENS.match(spelled)
     return opens is not None and _SUBSTITUTES.search(spelled, opens.end()) is not None
@@ -582,83 +727,122 @@ def _held_as(node, spelled: str, functions: set, tree: _Tree):
     holding a subscript that runs a command (`printf -v`, `read`, `declare`, `declare -n r=…`,
     `[[ -v … ]]`); the names given it as a value (`x=…`, `${x:=…}`, `for x in …`, fed to `read` or
     `mapfile`, `printf -v x …`, `set --` and the arguments of a function), passed on by `echo`,
-    `printf` and `cat` through pipes and substitutions; None when another program takes it."""
-    at = _climb(node, tree)
+    `printf` and `cat` through pipes and substitutions; None when another program takes it.
+    Where a word passing on from a step stops is kept (`_Tree.held`): in `echo $(echo $(echo …))`
+    each word passes on through all the commands around it, so walking each anew squares."""
+    at, path, found = _climb(node, tree), [], _PASSES
+    dash_v = spelled.startswith("-v")  # the one thing besides the step deciding whether a word passes on
     while at is not None:
-        child, p = at
-        kind = p.type
-        if kind == "variable_assignment":
-            if not _same(child, p.child_by_field_name("value")):
+        key = (_key(at[0]), _key(at[1]), dash_v)
+        if key in tree.held:
+            at = tree.held[key]
+            break
+        found = _held_step(*at, spelled, functions, tree)
+        if found is not _PASSES:
+            break
+        path.append(key)
+        at = _climb(at[1], tree)
+    for key in path:
+        tree.held[key] = at
+    if found is _PASSES:
+        found = None if at is None else _held_step(*at, spelled, functions, tree)
+    return found
+
+
+_PASSES = object()  # `_held_step`: the word passes on above the step
+
+
+def _spot(node) -> tuple:
+    return node.type, node.start_byte, node.end_byte  # as `_same` compares nodes
+
+
+def _command_parts(p, tree: _Tree) -> tuple:
+    """A command's name node; its name and arguments as bash runs it (`_run_as`); the words before
+    those (`builtin`, `command`); its redirects and the place of each argument, by `_spot`. Each
+    command's kept: `_held_as` asks for each word in it, and tree-sitter lists a field anew each time."""
+    if _key(p) not in tree.parts:
+        head, args = _run_as(p)
+        words = p.children_by_field_name("argument")
+        tree.parts[_key(p)] = (p.child_by_field_name("name"), head, args, words[:len(words) - len(args)],
+                               {_spot(r) for r in p.children_by_field_name("redirect")},
+                               {_spot(a): i for i, a in enumerate(args)})
+    return tree.parts[_key(p)]
+
+
+def _held_step(child, p, spelled: str, functions: set, tree: _Tree):
+    """Where a word in `child` ends up as `_held_as` reads it at `p`, its parent; `_PASSES` when it
+    passes on above `p`."""
+    kind = p.type
+    if kind == "variable_assignment":
+        if not _same(child, p.child_by_field_name("value")):
+            return None
+        declared = tree.up.get(_key(p))
+        if declared is not None and declared.type == "declaration_command" and b"n" in _flags(declared):
+            return "name" if _names_a_subscript(spelled) else None
+        name = p.child_by_field_name("name")
+        return frozenset(_names_in(name.text)) if name is not None else None
+    if kind == "declaration_command":  # `declare 'x=…'` assigns as `declare x=…` does
+        assigned = re.match(r"([A-Za-z_]\w*)\+?=", spelled)
+        if assigned is None:
+            return "name" if _names_a_subscript(spelled) else None
+        if b"n" in _flags(p):
+            return "name" if _names_a_subscript(spelled[assigned.end():]) else None
+        return frozenset({assigned.group(1)})
+    if kind == "binary_expression" and any(c.type == "=~" or c.text == b"=~" for c in p.children):
+        first = p.named_children[0] if p.named_children else None
+        return frozenset({"BASH_REMATCH"}) if _same(child, first) else None
+    if kind == "for_statement":
+        variable = p.child_by_field_name("variable")
+        if any(_same(child, v) for v in p.children_by_field_name("value")):
+            return frozenset({variable.text.decode()}) if variable is not None else None
+        if _same(child, variable):
+            return None
+    if kind == "unary_expression":
+        return "name" if p.children[0].text == b"-v" and _names_a_subscript(spelled) else None
+    if kind == "expansion" and any(c.type in ("=", ":=") for c in p.children):
+        name = next((c for c in p.children if c.type == "variable_name"), None)
+        return frozenset({name.text.decode()}) if name is not None else None
+    if kind == "command":
+        head_node, head, args, before, redirects, places = _command_parts(p, tree)
+        if _same(child, head_node) or any(_same(child, w) for w in before):
+            return None
+        if _spot(child) in redirects:
+            if head in _READERS:
+                return _read_into(p, tree)
+            if head != b"cat":
                 return None
-            declared = tree.up.get(_key(p))
-            if declared is not None and declared.type == "declaration_command" and b"n" in _flags(declared):
-                return "name" if _names_a_subscript(spelled) else None
-            name = p.child_by_field_name("name")
-            return frozenset(_names_in(name.text)) if name is not None else None
-        if kind == "declaration_command":  # `declare 'x=…'` assigns as `declare x=…` does
-            assigned = re.match(r"([A-Za-z_]\w*)\+?=", spelled)
-            if assigned is None:
-                return "name" if _names_a_subscript(spelled) else None
-            if b"n" in _flags(p):
-                return "name" if _names_a_subscript(spelled[assigned.end():]) else None
-            return frozenset({assigned.group(1)})
-        if kind == "binary_expression" and any(c.type == "=~" or c.text == b"=~" for c in p.children):
-            first = p.named_children[0] if p.named_children else None
-            return frozenset({"BASH_REMATCH"}) if _same(child, first) else None
-        if kind == "for_statement":
-            variable = p.child_by_field_name("variable")
-            if any(_same(child, v) for v in p.children_by_field_name("value")):
-                return frozenset({variable.text.decode()}) if variable is not None else None
-            if _same(child, variable):
-                return None
-        if kind == "unary_expression":
-            return "name" if p.children[0].text == b"-v" and _names_a_subscript(spelled) else None
-        if kind == "expansion" and any(c.type in ("=", ":=") for c in p.children):
-            name = next((c for c in p.children if c.type == "variable_name"), None)
-            return frozenset({name.text.decode()}) if name is not None else None
-        if kind == "command":
-            head_node = p.child_by_field_name("name")
-            if _same(child, head_node):
-                return None
-            head = _head(p)
-            if any(_same(child, r) for r in p.children_by_field_name("redirect")):
-                if head in _READERS:
-                    return _read_into(p, tree)
-                if head != b"cat":
-                    return None
-            elif head == b"printf":
-                args = p.children_by_field_name("argument")
-                at = next((i for i, a in enumerate(args) if a.start_byte <= node.start_byte < a.end_byte), None)
-                if at is not None and (spelled.startswith("-v") or (at and args[at - 1].text == b"-v")):
-                    return "name" if _names_a_subscript(spelled.removeprefix("-v")) else None
-                given = next((args[i + 1].text if a.text == b"-v" and i + 1 < len(args) else a.text[2:]
-                              for i, a in enumerate(args) if a.text.startswith(b"-v")), None)
-                if given is not None:
-                    return frozenset(_names_in(given))
-            elif head == b"getopts" and sum(a.end_byte <= node.start_byte for a in p.children_by_field_name("argument")) >= 2:
-                return frozenset({"OPTARG"})  # `getopts spec name args…`: OPTARG takes from args
-            elif head in _NAME_TAKERS:
-                return "name" if _names_a_subscript(spelled) else None
-            elif head == b"set" or head.decode("utf-8", "replace") in functions:
-                return _POSITIONAL
-            elif head != b"echo":
-                return None
-        elif kind == "redirected_statement":
-            body = p.child_by_field_name("body")
-            if body is not None and not _same(child, body):
-                names = _read_into(body, tree)
-                if names:
-                    return names
-                if _head(body) != b"cat":
-                    return None
-        elif kind == "pipeline":
-            names, later = _later_reads(p, child, tree)
+        elif head == b"printf":
+            at = places.get(_spot(child))  # the argument it is in
+            if at is not None and (spelled.startswith("-v") or (at and args[at - 1].text == b"-v")):
+                return "name" if _names_a_subscript(spelled.removeprefix("-v")) else None
+            given = next(((args[i + 1].text, _spelled(args[i + 1])) if a.text == b"-v" and i + 1 < len(args)
+                          else (a.text[2:], _spelled(a)[2:]) for i, a in enumerate(args) if a.text.startswith(b"-v")),
+                         None)
+            if given is not None:  # as written and as the shell hands it on (`-v BASH_''ENV`)
+                return frozenset(_names_in(given[0]) | _names_in(given[1]))
+        elif head == b"getopts" and sum(a.end_byte <= child.start_byte for a in args) >= 2:
+            return frozenset({"OPTARG"})  # `getopts spec name args…`: OPTARG takes from args
+        elif head in _NAME_TAKERS:
+            return "name" if _names_a_subscript(spelled) else None
+        elif head == b"set" or head.decode("utf-8", "replace") in functions:
+            return _POSITIONAL
+        elif head != b"echo":
+            return None
+    elif kind == "redirected_statement":
+        body = p.child_by_field_name("body")
+        if body is not None and not _same(child, body):
+            names = _read_into(body, tree)
             if names:
                 return names
-            if later:  # what a pipeline gives on is what its last stage prints
+            if _head(body) != b"cat":
                 return None
-        at = _climb(p, tree)
-    return None
+    elif kind == "pipeline":
+        names, later = _later_reads(p, child, tree)
+        if names:
+            return names
+        if later:  # what a pipeline gives on is what its last stage prints
+            return None
+    return _PASSES
 
 
 def _same(a, b) -> bool:
@@ -2149,14 +2333,21 @@ class _Judge:
             self.flag("ask", "parse.unreadable", "the shell syntax could not be read")
         if depth == 0:
             self.floor_keeps = not _OUTPUT_TURNS.search(text)
-        patterns, asks, code, holds, reads = _value_as_code(root, self.floor_keeps)
-        self.floor_holds += holds  # for the floor (`_read`)
-        self.floor_reads = self.floor_reads or reads
-        for reason in dict.fromkeys(asks):
+        found = _value_as_code(root, self.floor_keeps)
+        self.floor_holds += found.holds  # for the floor (`_read`)
+        self.floor_reads = self.floor_reads or found.reads
+        for reason in dict.fromkeys(found.asks):
             self.flag("ask", "eval.runtime", reason)
-        for pattern in patterns:  # `${x%$(…)}`: the command in the pattern runs
+        for rule, reason in _startup_files(root, found.given):  # `BASH_ENV=f bash -c …`: the shell runs f first
+            if rule == "source.script":  # each flag names its rule as written (`test_guard_findings`)
+                self.flag("ask", "source.script", reason)
+            else:
+                self.flag("ask", "eval.runtime", reason)
+        if depth == 0 and _rare(found.plain):  # what judging these misses is asked about
+            self.flag("ask", "eval.runtime", _RARE_FLOOR)
+        for pattern in found.patterns:  # `${x%$(…)}`: the command in the pattern runs
             self.run(': "' + pattern + '"', depth + 1)
-        for piece in code:  # `mapfile -C 'code'`: the code runs for each line read
+        for piece in found.code:  # `mapfile -C 'code'`: the code runs for each line read
             self.run(piece, depth + 1)
         if depth == 0:
             self.point_at_part = sum(n.type == "command" for n in _walk(root)) > 1
@@ -3254,9 +3445,6 @@ class _Judge:
         if name is None:
             self.flag("ask", "name.runtime", "the command name is only known at run time")
             return
-        if name == "hash" and any(a is not None and a[:1] == "-" and a != "--" and "p" in a for a in args):
-            # `hash -p /bin/rm ls`: from here on `ls` runs rm
-            self.flag("ask", "name.runtime", "`hash -p` sets the program a name runs")
         # What bash gives the command as stdin, and what versions up to 0.4.26 read as it (the
         # first here-document on the command or its statement): each is judged, so a line is
         # never judged on less than before. `fed_now` is the first reading's, `fed_before` the other's.
@@ -3361,6 +3549,41 @@ class _Judge:
         self.findings[start:] = [self.findings[i] for i in keep]
         self.reasons[start:] = [self.reasons[i] for i in keep]
         self.places[start:] = [self.places[i] for i in keep]
+
+    def _runs_code_later(self, name: str, args: list[Value], depth: int) -> None:
+        """Builtins that run code they are given, now or later, or code from a file; reached past
+        `builtin`, `command`, `env` and the like, with the values known here, as `eval` is."""
+        if name == "hash" and any(a is not None and a[:1] == "-" and a != "--" and "p" in a for a in args):
+            # `hash -p /bin/rm ls`: from here on `ls` runs rm
+            self.flag("ask", "name.runtime", "`hash -p` sets the program a name runs")
+        if name == "compgen":  # `-C code` runs the code; `-W list` is expanded as the shell expands words
+            for given in _letter_values(args, "C"):
+                if given is None:
+                    self.flag("ask", "eval.runtime", "a callback given at run time runs as code")
+                elif given:
+                    self.run(given, depth + 1)
+            for given in _letter_values(args, "W"):
+                if given is not None and re.search(r"[$`]", given):
+                    self.run(": " + given, depth + 1)
+        if name == "history" and args[:1] and args[0] is not None and re.fullmatch(r"-[a-z]*s[a-z]*", args[0]):
+            text = args[2:] if args[1:2] == ["--"] else args[1:]  # `history -s text`: `fc` or `!!` runs it later
+            if None in text:
+                self.flag("ask", "eval.runtime", "`history -s` keeps text known only at run time to run later")
+            elif text:
+                self.run(" ".join(text), depth + 1)
+        if name == "fc" and not any(a is not None and re.fullmatch(r"-[a-zA-Z]*l[a-zA-Z]*", a) for a in args):
+            # `fc -s a=b`: runs an earlier line again, changed, or what `history -s` put there
+            self.flag("ask", "eval.runtime", "`fc` runs a command from the history")
+        options = [a for a in args if a is not None and a[:1] == "-" and a != "--"]
+        if (name == "set" or posixpath.basename(name) in _SHELLS) and _turns_on_histexpand(args) or (
+                name == "shopt" and "histexpand" in args and any("o" in o for o in options)
+                and any("s" in o for o in options) and not any("u" in o for o in options)):
+            # `set -H` … `!!:s/a/b/`: a command built from an earlier line runs
+            self.flag("ask", "eval.runtime", _HISTEXPAND)
+        if name == "enable" and (any("f" in o for o in options) or not options and any(
+                a is None or a not in _BASH_BUILTINS for a in args if a != "--")):
+            # `enable -f x.so name`; `enable x` loads a builtin x from a file when there is none
+            self.flag("ask", "source.script", "`enable` loads code from a file into this shell")
 
     def _judge(self, name: Value, args: list[Value], depth: int, *,
                stdin_fed: bool = False, stdin_text: Value = None) -> None:
@@ -3491,6 +3714,8 @@ class _Judge:
             elif args:
                 self.run(" ".join(args), depth + 1)
             return
+
+        self._runs_code_later(name, args, depth)
 
         if name in r.source:
             self.flag("ask", "source.script", f"`{name}` runs a script file in this shell")
