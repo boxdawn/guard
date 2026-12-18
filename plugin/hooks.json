@@ -1,5 +1,19 @@
 {
   "boxdawn-guard": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "sh scripts/agy-hook agy-start || \"scripts/agy-hook.cmd\" agy-start",
+        "timeout": 30
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "sh scripts/agy-hook agy-prompt || \"scripts/agy-hook.cmd\" agy-prompt",
+        "timeout": 30
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "run_command|run_workflow|read_file|write_file|edit_file",

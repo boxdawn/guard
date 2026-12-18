@@ -17,11 +17,15 @@ _CWD = "C:\\work\\proj" if os.name == "nt" else "/work/proj"
 
 
 @pytest.fixture(autouse=True)
-def _english(monkeypatch):
+def _english(monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "English")
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_UNDO", "false")
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG", "false")
-    monkeypatch.delenv("CLAUDE_PLUGIN_DATA", raising=False)
+    # Recorded, not only taken away: the hook sets it (`agy_hook._as_guard`), and the next test must not get it.
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", "")
+    monkeypatch.delenv("CLAUDE_PLUGIN_DATA")
+    # The hook names its data folder itself: not this machine's.
+    monkeypatch.setattr(agy_hook, "data_dir", lambda: str(tmp_path / "agy-data"))
 
 
 @pytest.fixture
@@ -247,7 +251,11 @@ def test_main_refuses_when_the_guard_fails(monkeypatch, capsys):
 
 
 def test_main_prints_nothing_for_no_decision(monkeypatch, capsys, nobody):
-    assert _run(monkeypatch, capsys, "\ufeff" + json.dumps(_command("echo hi"))) is None
+    # Nothing at all: after an answer of `{}` agy did not run the command (1.6.0, measured 12-18).
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(("\ufeff" + json.dumps(_command("echo hi"))).encode()),
+                                                      encoding="utf-8"))
+    assert agy_hook.main() == 0
+    assert capsys.readouterr().out == ""
 
 
 # --- who is there to approve ------------------------------------------------------------------
@@ -393,8 +401,9 @@ def test_the_launchers_deny_when_the_guard_does_not_answer():
     with open(os.path.join(_PLUGIN, "scripts", "agy-hook.cmd"), "rb") as f:
         cmd = f.read()
     assert b"\r" not in sh  # sh reads it
-    # Any exit code but 0: a crash on Windows is a negative one, which `if errorlevel 1` misses.
-    assert b'if not "%errorlevel%"=="0"' in cmd and b"errorlevel 1" not in cmd
+    # Any exit code but 0 (a crash on Windows is a negative one, which `if errorlevel 1` misses) and a redirect
+    # that fails: `||` counts both (test_agy_undo runs it).
+    assert b'> "%bdxdir%\\out.json" || set "bdxfail=1"' in cmd and b"errorlevel 1" not in cmd
     for text in (sh, cmd):
         assert max(text) < 128
         assert text.count(b" agy-hook") >= 1

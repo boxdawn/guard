@@ -51,6 +51,10 @@ elif sys.argv[1:2] == ["codex-start"]:
     from boxdawn_guard.codex_hook import start_main as main
 elif sys.argv[1:2] == ["agy-hook"]:
     from boxdawn_guard.agy_hook import main
+elif sys.argv[1:2] == ["agy-start"]:
+    from boxdawn_guard.agy_hook import start_main as main
+elif sys.argv[1:2] == ["agy-prompt"]:
+    from boxdawn_guard.agy_hook import prompt_main as main
 elif sys.argv[1:2] == ["opencode-hook"]:
     from boxdawn_guard.opencode_hook import main
 elif sys.argv[1:2] == ["gemini-hook"]:
