@@ -90,9 +90,97 @@ def _parse(text: str):
     # the next pass. Only blanked: the line break before the comment may be a `;` by then, and `;` ⏎
     # `;` does not read. Same length, as above. Not in a tree with an ERROR: a `;` there changes how
     # the grammar recovers from it, and what it finds.
+    if tree.root_node.has_error and len(data) <= _DRIVE_FIX_BYTES_MOST:
+        data, tree = _quiet_heredocs(data, tree)
     if len(data) > _DRIVE_FIX_BYTES_MOST or tree.root_node.has_error:
         return tree
     return _unfold(data, tree)
+
+
+def _quiet_heredocs(data: bytes, tree):
+    """`python - <<'EOF' 2>&1 | tail` ⏎ … ⏎ `EOF`: the grammar cannot read a redirect right after a quoted
+    here-document mark. Such a ` 2>&1` or ` 2>/dev/null` writes no file; it is read as blanks of the same
+    length when the line has nothing else the grammar cannot read and each one sits right after the mark of a
+    here-document it then reads. Only the plain form: one blank before it, then `|`, `||`, `&&`, `;` or the
+    end of the line; no file number or `\\` before `<<`."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data, tree
+    spans = _heredoc_stderr(text)
+    if not spans:
+        return data, tree
+    fixed = bytearray(data)
+    marks = set()
+    for s, e in spans:
+        bs = len(text[:s].encode("utf-8"))
+        fixed[bs:bs + e - s] = b" " * (e - s)
+        marks.add(bs)
+    other = _PARSER.parse(bytes(fixed))
+    if other.root_node.has_error:
+        return data, tree
+    ends = {c.end_byte for n in _walk(other.root_node) if n.type == "heredoc_redirect"
+            for c in n.children if c.type == "heredoc_start"}
+    if not marks <= ends:  # each blanked redirect sits right after a mark the grammar reads as one
+        return data, tree
+    return bytes(fixed), other
+
+
+_HEREDOC_MARK = re.compile(r"<<(-?)[ \t]*(?:(['\"])(\w+)\2|\\?(\w+))")
+_STDERR_AFTER = re.compile(r"(['\"])\w+\1( 2>&1| 2>/dev/null)[ \t]*(?:\|\||\|(?!&)|&&|;(?![;&])|\n|$)")
+
+
+def _heredoc_stderr(text: str) -> list[tuple[int, int]]:
+    """Where ` 2>&1` / ` 2>/dev/null` follows a quoted here-document mark (`_quiet_heredocs`): outside
+    quotes, backticks, comments and other here-documents. [] when a `<<` cannot be followed."""
+    spans, i, q, pending, n = [], 0, None, [], len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\n" and q is None and pending:  # the documents start on the next line, in order
+            i += 1
+            for dash, tag in pending:
+                while True:
+                    end = text.find("\n", i)
+                    line = text[i:] if end < 0 else text[i:end]
+                    i = n if end < 0 else end + 1
+                    if (line.lstrip("\t") if dash else line) == tag:
+                        break
+                    if end < 0:
+                        return []
+            pending = []
+            continue
+        if q == "'":
+            q = None if ch == "'" else q
+        elif q in ('"', "`"):
+            if ch == "\\":
+                i += 2
+                continue
+            q = None if ch == q else q
+        elif ch == "\\":
+            i += 2
+            continue
+        elif ch in "'\"`":
+            q = ch
+        elif ch == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        elif text.startswith("<<<", i):
+            i += 3
+            continue
+        elif text.startswith("<<", i):
+            m = _HEREDOC_MARK.match(text, i)
+            if not m:
+                return []
+            pending.append((m.group(1) == "-", m.group(3) or m.group(4)))
+            before = text[i - 1] if i else " "
+            t = _STDERR_AFTER.match(text, m.start(2)) if m.group(2) else None
+            if t and not before.isdigit() and before != "\\":
+                spans.append(t.span(2))
+            i = m.end()
+            continue
+        i += 1
+    return spans
 
 
 def _unfold(data: bytes, tree):

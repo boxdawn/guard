@@ -142,3 +142,35 @@ def test_a_file_of_its_own_on_stdin_is_not_the_outer_stdin(command):
 ])
 def test_harmless_chains_stay_without_a_decision(command):
     assert seen(bash(command)) == (None, [])
+
+
+@pytest.mark.parametrize("command", [
+    "python3 - <<'PY' 2>&1 | tail -5\nprint(1)\nPY",
+    "python - <<\"EOF\" 2>/dev/null | head -3\nprint(1)\nEOF",
+    "cd sub && python3 - <<'PY' 2>&1 | tail -20 && echo done\nprint(1)\nPY",
+    "node - <<-'JS' 2>&1 | grep -v warn\n\tconsole.log(1)\n\tJS",
+])
+def test_errors_sent_on_after_a_quoted_heredoc_mark_are_read(command):
+    assert seen(bash(command)) == (None, [])
+
+
+@pytest.mark.parametrize("command", [
+    "bash <<'EOF' 2>&1 | tail\nrm -rf ~\nEOF",
+    "cd sub && bash <<'EOF' 2>&1 | tee log\ngit push --force\nEOF",
+    "python3 - <<'PY' 2>&1 | tail\nimport shutil; shutil.rmtree('/home/me')\nPY",
+    "cat <<'EOF' 2>&1 | sh\nrm -rf ~\nEOF",
+])
+def test_a_heredoc_read_past_such_a_redirect_is_judged_as_without_it(command):
+    plain = command.replace(" 2>&1", "", 1)
+    assert seen(bash(plain))[0] is not None
+    assert seen(bash(command))[0] == seen(bash(plain))[0]
+
+
+@pytest.mark.parametrize("command", [
+    "python3 - <<'PY'  2>&1 | tail\nprint(1)\nPY",  # two blanks
+    "python3 - 0<<'PY' 2>&1 | tail\nprint(1)\nPY",  # a file number before the mark
+    "python3 - <<'PY' 2>&1 |& tail\nprint(1)\nPY",
+    "python3 - <<PY 2>&1 | tail\nprint(1)\nPY",  # an unquoted mark
+])
+def test_other_forms_of_it_stay_unreadable(command):
+    assert "parse.unreadable" in seen(bash(command))[1]
