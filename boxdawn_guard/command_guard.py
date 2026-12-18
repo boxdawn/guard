@@ -3239,7 +3239,17 @@ class _Judge:
         if (host := data_host()) and not any(f.rule == f"{host}.settings" for f in self.findings) \
                 and (self._data_change(named, glob, looked)
                      or written and self._from_one_folder(self._data_change, named, False, looked)):
-            self.flag("ask", f"{host}.settings", _DATA_SAYS.format(named), where)
+            self._flag_data(host, _DATA_SAYS.format(named), where)
+
+    def _flag_data(self, host: str, reason: str, target: Optional[str]) -> None:
+        """An ask in this guard's data folder, by the host's settings rule (`settings_paths.data_host`), each
+        rule written out: every rule a flag raises is a name in this file (test_guard_findings)."""
+        if host == "copilot":
+            self.flag("ask", "copilot.settings", reason, target)
+        elif host == "droid":
+            self.flag("ask", "droid.settings", reason, target)
+        elif host == "gemini":
+            self.flag("ask", "gemini.settings", reason, target)
 
     def _made_in_data(self, target: Value) -> None:
         """A file or folder that `touch`, `mkdir` or `New-Item` makes (or a file whose times `touch` changes):
@@ -3255,8 +3265,7 @@ class _Judge:
         written = glob and self._windows and _glob_only_in_device_prefix(named)
         if self._data_change(named, glob) or written and self._from_one_folder(self._data_change, named, False):
             base = self.workdirs[0] if self.workdirs and self.workdirs[0] is not None else self.cwd
-            self.flag("ask", f"{host}.settings", _DATA_SAYS.format(named),
-                      self._relation(self._absolute(named, base)))
+            self._flag_data(host, _DATA_SAYS.format(named), self._relation(self._absolute(named, base)))
 
     def _data_change(self, named: str, glob: bool, looked: Optional[tuple] = None) -> bool:
         """As `_claude_change`, for this guard's data folder (`settings_paths.changes_guard_data`). From a
