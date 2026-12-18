@@ -8,7 +8,7 @@ import re
 
 import pytest
 
-from boxdawn_guard import command_guard, command_hook, messages_ko, powershell_guard
+from boxdawn_guard import codex_hook, command_guard, command_hook, copilot_hook, messages_ko, powershell_guard
 
 SAID = ("a path known only at run time", "`x` outside the project")
 
@@ -53,6 +53,9 @@ def test_every_reason_has_a_korean_line(reason):
     "team rule r12 on `psql` (a value is known only at run time)",
     "nobody is present to approve it",
     "`bash` opens a session Codex can type into later, out of the guard's sight",
+    codex_hook._RESTORE_BY_HAND,  # Codex's refusals of the agent's undo lines
+    copilot_hook.SWITCH.format(*codex_hook._SWITCH_WORDS),
+    copilot_hook.SWITCH_BY_HAND.format(*codex_hook._SWITCH_WORDS),
     command_guard._FLOOR,  # the reasons `_value_as_code` gives
     command_guard._DATA_SAYS.format("x"),
     "a value read as a number or a name runs the command in it",

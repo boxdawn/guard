@@ -34,8 +34,21 @@ it would run comes later, out of the guard's sight. With someone there it is no 
 for an ask: the person may want that session, and Codex's sandbox holds what is typed into it.
 The programs looked for are a list: one not on it is not found.
 
-Only the shell tool is judged. Nothing in Codex lists or puts back snapshots, nor shows the
-judgment record, so neither is kept here (as for Copilot and Grok Build desktop).
+Only the shell tool is judged. Nothing in Codex shows the judgment record, so none is kept.
+
+Undo (as for Copilot): on unless the plugin's data folder holds `copilot_hook.UNDO_OFF`. Codex gives
+its hooks that folder as `PLUGIN_DATA` and `CLAUDE_PLUGIN_DATA` (`<CODEX_HOME>/plugins/data/
+<plugin>-<marketplace>`, kept through an update or an uninstall; 0.174.0). Codex runs the command
+only after this hook has ended, so the snapshot is taken here after the decision, in the time left
+(`copilot_hook.snapshot_in_time`). `start_main` is the `SessionStart` hook (the first snapshot and the
+clean-up, in the background) and `prompt_main` the `UserPromptSubmit` hook: Codex's screen refuses a
+`/undo` it does not know, so the person asks with the plugin's skill, `$boxdawn-guard:undo` (`codex
+exec` hands on `/undo` as typed too), and the hook puts the list and the restore line in the prompt.
+The restore line, and a line that runs a prompt hook, as usually written, are refused in every
+mode: with someone there Codex runs what the guard would ask about. The person types the restore
+line after `!` in Codex's screen, which runs it without this hook, or in a terminal (`undo._cli`
+finds the data folder). Not refused here: what is typed into a session the agent started (see
+above), and a script that holds such a line.
 """
 from __future__ import annotations
 
@@ -50,6 +63,13 @@ _SHELLS = ("PowerShell", "Bash") if os.name == "nt" else ("Bash",)
 # Asks that are a deny here even with someone there: a secret file's contents read or sent.
 _SECRET_RULES = frozenset({"secret.read", "secret.send"})
 _NOBODY = "nobody is present to approve it"
+# The undo skill, and Codex's own `/undo` as `codex exec` hands it on, with the person's words.
+_UNDO_SKILL = "$boxdawn-guard:undo"
+_UNDO_PROMPT = re.compile(r"(?:\$boxdawn-guard:undo|/undo)(?:\s+(.*))?", re.S)
+_RESTORE = "this puts the project's files back from a snapshot"
+_RESTORE_BY_HAND = "only the person does that: type the line yourself after `!` in Codex, or in a terminal"
+# The words that turn snapshots off and on, for the reason of a refused switch line (`copilot_hook.OWN_SWITCH`).
+_SWITCH_WORDS = (f"{_UNDO_SKILL} off", f"{_UNDO_SKILL} on")
 # cmd's `%VAR%`, `%VAR:~start,length%` and `%VAR:old=new%` / `%VAR:*old=new%` (see `set /?`).
 _CMD_VAR = re.compile(r"%([A-Za-z_][A-Za-z0-9_()]*)(?::(~-?\d+(?:,-?\d+)?|\*?[^=%]*=[^%]*))?%")
 # Asking a program what it is, not opening it: no session. `-v` is the version for some, verbose for
@@ -656,6 +676,27 @@ def _deny(reason: str) -> dict:
                                    "permissionDecisionReason": reason}}
 
 
+def _as_guard() -> str | None:
+    """The guard's settings for Codex, as Claude Code hands its plugin's: the data folder, returned."""
+    from boxdawn_guard.copilot_hook import undo_on
+    data = os.environ.get("CLAUDE_PLUGIN_DATA")
+    os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "true" if undo_on(data) else "false"
+    # Codex takes no ask, so no snapshot stands in for one here (as for Copilot).
+    os.environ["CLAUDE_PLUGIN_OPTION_UNDO_INSTEAD_OF_GIT_ASKS"] = "false"
+    os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
+    return data
+
+
+def plugin_data(root: str) -> str:
+    """The data folder Codex gives the plugin kept in `root` (`<CODEX_HOME>/plugins/cache/<marketplace>/
+    <plugin>/<version>`): `<CODEX_HOME>/plugins/data/<plugin>-<marketplace>` (`core-plugins/src/store.rs`,
+    0.174.0)."""
+    plugin = os.path.dirname(os.path.normpath(root))
+    market = os.path.dirname(plugin)
+    return os.path.join(os.path.dirname(os.path.dirname(market)), "data",
+                        f"{os.path.basename(plugin)}-{os.path.basename(market)}")
+
+
 def decide(payload: dict) -> dict | None:
     event = payload.get("hook_event_name")
     if event is None:
@@ -670,10 +711,9 @@ def decide(payload: dict) -> dict | None:
     cwd = payload.get("cwd")
     if not isinstance(cwd, str) or not cwd.strip():
         return _deny("Boxdawn guard: Codex did not say which folder the command runs in; refusing")
-    os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "false"
-    os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
+    _as_guard()
     # Here, not at the top: `main` has to answer for a failure to load the rules code.
-    from boxdawn_guard import command_hook
+    from boxdawn_guard import command_hook, copilot_hook
     unattended = payload.get("permission_mode") in _unattended_modes()
 
     def judge(text: str, shell: str, mode="default") -> tuple[dict, frozenset]:
@@ -692,6 +732,12 @@ def decide(payload: dict) -> dict | None:
     for _, _, said, _ in found:
         if said.get("permissionDecision") == "deny":
             return _deny(said.get("permissionDecisionReason"))
+    for text in texts:
+        if command_hook._UNDO_RESTORE.search(text):
+            return _deny("Boxdawn guard: " + command_hook._said([_RESTORE, _RESTORE_BY_HAND], ()))
+        if copilot_hook.OWN_SWITCH.search(text):
+            return _deny("Boxdawn guard: " + command_hook._said(
+                [copilot_hook.SWITCH.format(*_SWITCH_WORDS), copilot_hook.SWITCH_BY_HAND.format(*_SWITCH_WORDS)], ()))
     asked = [row for text in texts for row in counted_asks([r[1:] for r in found if r[0] == text], text)]
     for _, _, said, rules in asked:
         if rules & _SECRET_RULES or hook_time.CUT_SHORT in rules:
@@ -721,9 +767,28 @@ def decide(payload: dict) -> dict | None:
     return None
 
 
-def main() -> int:
+def _snapshot(payload: dict, out: dict | None, room: float) -> None:
+    """Undo on: a snapshot before a shell command not denied, in the `room` seconds left
+    (`copilot_hook.snapshot_in_time`). As the line runs in PowerShell on Windows unless the model
+    names another shell, it goes on as a PowerShell call there."""
+    if (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny" \
+            or payload.get("hook_event_name") != "PreToolUse" or payload.get("tool_name") != "Bash":
+        return
+    tool_input = payload.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if not isinstance(command, str):
+        return
+    from boxdawn_guard.copilot_hook import snapshot_in_time
+    snapshot_in_time({"tool_name": "PowerShell" if os.name == "nt" else "Bash", "tool_input": {"command": command},
+                      "cwd": payload.get("cwd"), "session_id": payload.get("session_id")}, None, room)
+
+
+def main(deadline: float | None = None) -> int:
+    """`deadline`: seconds from the hook's start (`hook_time.Answer`; its own by default). The decision
+    once made: past the deadline, during the snapshot, that one is given, not a deny."""
     # Not done in time (`hook_time.Answer`): a deny, as for a guard that fails. Codex takes no ask.
-    answer = hook_time.Answer(lambda: _deny("Boxdawn guard: the check took too long; refusing"))
+    answer = hook_time.Answer(lambda: _deny("Boxdawn guard: the check took too long; refusing"), deadline)
+    payload = None
     try:
         # Bytes: see `command_hook.main`. `-sig`: a shell that pipes the input on may put a BOM first.
         stdin = sys.stdin
@@ -733,5 +798,75 @@ def main() -> int:
             "Boxdawn guard: Codex sent an input the guard cannot read; refusing")
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a command through
         out = _deny(f"Boxdawn guard: failed ({type(exc).__name__}); refusing")
+        payload = None
+    answer.decided(out or None)
+    if isinstance(payload, dict):
+        try:
+            _snapshot(payload, out, answer.left())
+        except Exception:  # noqa: BLE001 - a snapshot that fails must not stop or change a command
+            pass
     answer.say(out or None)
+    return 0
+
+
+def start_main() -> int:
+    """The `SessionStart` hook: with undo on, the project's first snapshot; with snapshots kept, the
+    clean-up of projects not used for a while. Both in the background (`gemini_hook.start_main`): Codex
+    waits for this process, not for them. Prints nothing."""
+    try:
+        stdin = sys.stdin
+        raw = stdin.buffer.read().decode("utf-8-sig") if hasattr(stdin, "buffer") else stdin.read()
+        payload = json.loads(raw or "{}")
+        cwd = payload.get("cwd") if isinstance(payload, dict) else None
+        data = _as_guard()
+        if not data:
+            return 0
+        from boxdawn_guard import undo
+        from boxdawn_guard.copilot_hook import undo_on
+        if isinstance(cwd, str) and cwd.strip() and undo_on(data):
+            undo.in_background("undo-start", undo.project_of({"cwd": cwd}))
+        if os.path.isdir(os.path.join(data, "undo")):
+            undo.in_background("undo-clean")
+    except Exception:  # noqa: BLE001 - a session must open whatever happens here
+        pass
+    return 0
+
+
+def _program() -> str:
+    """This program, which the restore line runs: the plugin's `dist/<build>/bdxguard` (from source,
+    Python). Codex keeps each version in a folder of its own: the note is made anew each time."""
+    return os.path.abspath(sys.executable)
+
+
+def prompt_context(payload: dict) -> str | None:
+    """What the model gets when the person ran the undo skill: Codex hands its `UserPromptSubmit` hook
+    the prompt as typed (`$boxdawn-guard:undo 2`, not the skill's text; 0.174.0), and `codex exec` a
+    `/undo` too. Every prompt comes here: any other ends at the first look, with no file read. A prompt
+    with an `agent_id` is one the model gave an agent it started (`spawn_agent`, `send_input`; measured
+    with 0.174.0): it gets nothing, or the model could turn snapshots off that way."""
+    prompt = payload.get("prompt")
+    if payload.get("agent_id") or payload.get("agent_type"):
+        return None
+    if not isinstance(prompt, str) or not prompt.lstrip().startswith((_UNDO_SKILL, "/undo")):
+        return None
+    asked = _UNDO_PROMPT.fullmatch(prompt.strip())
+    if asked is None:
+        return None  # `/undone`
+    from boxdawn_guard.copilot_hook import _undo_note
+    return _undo_note(payload, (asked.group(1) or "").strip().lower(), "OpenAI Codex", _UNDO_SKILL,
+                      program=_program())
+
+
+def prompt_main() -> int:
+    """The `UserPromptSubmit` hook: prints nothing for any prompt but the undo skill's."""
+    try:
+        stdin = sys.stdin
+        raw = stdin.buffer.read().decode("utf-8-sig") if hasattr(stdin, "buffer") else stdin.read()
+        payload = json.loads(raw or "{}")
+        context = prompt_context(payload) if isinstance(payload, dict) else None
+    except Exception:  # noqa: BLE001 - a prompt that cannot be read is not the skill's
+        context = None
+    if context:
+        sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                            "additionalContext": context}}))
     return 0

@@ -398,11 +398,19 @@ def test_another_event_gets_no_decision():
     assert codex_hook.decide({**_call("rm -rf /"), "hook_event_name": "PostToolUse"}) is None
 
 
-def test_no_snapshot_and_no_record(monkeypatch):
+def test_snapshots_on_unless_turned_off_and_no_record(monkeypatch, tmp_path):
     monkeypatch.setattr(command_hook, "decide", lambda p: None)
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path))
+    codex_hook.decide(_call("echo hi"))
+    assert os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] == "true"
+    assert os.environ["CLAUDE_PLUGIN_OPTION_UNDO_INSTEAD_OF_GIT_ASKS"] == "false"
+    assert os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] == "false"
+    (tmp_path / "undo-off").write_text("off\n", encoding="utf-8")
     codex_hook.decide(_call("echo hi"))
     assert os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] == "false"
-    assert os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] == "false"
+    monkeypatch.delenv("CLAUDE_PLUGIN_DATA")  # no data folder: nowhere to keep one
+    codex_hook.decide(_call("echo hi"))
+    assert os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] == "false"
 
 
 def test_a_bom_is_read(monkeypatch, capsys):
@@ -444,7 +452,13 @@ def test_the_codex_plugin_reads_its_own_manifest_and_hooks():
     assert manifest["name"] == "boxdawn-guard"
     with open(os.path.join(_CODEX, manifest["hooks"]), encoding="utf-8") as f:
         hooks = json.load(f)["hooks"]
-    assert list(hooks) == ["PreToolUse"]
+    assert list(hooks) == ["SessionStart", "UserPromptSubmit", "PreToolUse"]
+    for event, part in (("SessionStart", "codex-start"), ("UserPromptSubmit", "codex-prompt")):
+        ((entry,),) = [g["hooks"] for g in hooks[event]]
+        # No `onFailure`: a session or a prompt goes on when these fail.
+        assert entry == {"type": "command", "command": f'sh "${{PLUGIN_ROOT}}/scripts/codex.sh" {part}',
+                         "commandWindows": f'& "${{PLUGIN_ROOT}}\\dist\\windows-x64\\bdxguard.exe" {part}',
+                         "timeout": 15}
     (group,) = hooks["PreToolUse"]
     assert group["matcher"] == "Bash"
     (entry,) = group["hooks"]
@@ -454,9 +468,10 @@ def test_the_codex_plugin_reads_its_own_manifest_and_hooks():
     # Codex runs a hook in the session's shell, PowerShell on Windows (measured with 0.174.0): a line
     # that starts with a quoted path is a syntax error there, and `call` is not a command.
     assert entry["commandWindows"] == '& "${PLUGIN_ROOT}\\dist\\windows-x64\\bdxguard.exe" codex-hook'
-    # The skills call Claude Code's data folder, which Codex does not fill: with no skills folder
-    # Codex loads none (it falls back to `skills/` when the manifest names none).
-    assert not os.path.exists(os.path.join(_CODEX, "skills"))
+    # Codex loads `skills/` when the manifest names none: only the undo skill, not Claude Code's.
+    assert os.listdir(os.path.join(_CODEX, "skills")) == ["undo"]
+    assert os.listdir(os.path.join(_CODEX, "skills", "undo")) == ["SKILL.md"]
+    assert "skills" not in manifest
 
 
 def test_the_codex_plugin_carries_the_same_version():
@@ -472,6 +487,7 @@ def test_the_launcher_runs_a_build_the_plugin_carries():
         text = f.read()
     assert b"\r" not in text and max(text) < 128
     assert text.startswith(b"#!/bin/sh\n")
-    assert b'exec "$r/dist/$b/bdxguard" codex-hook' in text
+    assert b'exec "$r/dist/$b/bdxguard" "$s"' in text
+    assert b"  codex-start|codex-prompt) s=$1 ;;\n  *) s=codex-hook ;;\n" in text
     for build in (b"macos-arm64", b"macos-x64", b"linux-arm64", b"linux-x64"):
         assert b"b=" + build in text

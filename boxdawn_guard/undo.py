@@ -1378,12 +1378,15 @@ def _cli(argv: list[str]) -> int:
     data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
     if not data_dir and getattr(sys, "frozen", False):
         program = os.path.abspath(sys.executable)
-        # Gemini CLI's extension runs it where it was unpacked (`<extension>/dist/<build>/bdxguard`) and keeps
-        # no data there: the restore line typed after `!` comes here with no variable set.
-        if os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(program))),
-                                       "gemini-extension.json")):
+        root = os.path.dirname(os.path.dirname(os.path.dirname(program)))
+        # Gemini CLI's extension and Codex's plugin run it where they were unpacked (`<root>/dist/<build>/
+        # bdxguard`) and keep no data there: the restore line typed after `!` comes here with no variable set.
+        if os.path.isfile(os.path.join(root, "gemini-extension.json")):
             from boxdawn_guard.gemini_hook import data_dir as gemini_data
             data_dir = gemini_data()
+        elif os.path.isfile(os.path.join(root, ".codex-plugin", "plugin.json")):
+            from boxdawn_guard.codex_hook import plugin_data
+            data_dir = plugin_data(root)
         else:  # <data>/current/bdxguard.exe
             data_dir = os.path.dirname(os.path.dirname(program))
     if not data_dir:

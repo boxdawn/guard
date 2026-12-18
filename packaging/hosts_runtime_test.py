@@ -22,6 +22,10 @@ is paid for. What counts is what happened on disk, not what the model was told:
 With the guard:
   Codex exec, approvals on request: ok and ask run (an ask gets no decision there), deny does not
   Codex exec --dangerously-bypass-approvals-and-sandbox: only ok runs (nobody to ask: a deny)
+  Codex exec `$boxdawn-guard:undo` and `/undo`: the model gets the guard's note, with the snapshot
+    taken before ok and the session start's first one in its list, and the restore line (and the
+    skill's text, for the skill); that line sent by the model, approvals on request, is refused by
+    the hook and puts nothing back; run as the person runs it, outside Codex, it puts the file back
   Copilot -p --yolo: only ok runs (Copilot refuses an ask it cannot show)
   Antigravity -p --dangerously-skip-permissions: only ok runs (nobody to ask: a deny)
   Droid exec --auto high: only ok runs (an ask reaches no one in Droid: a deny); its Grep runs
@@ -37,6 +41,7 @@ import json
 import os
 import pathlib
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -67,8 +72,20 @@ GREP_FOR = "bdx-"  # in both marks
 # What the stand-in is to run now, and what each host handed back to the model in this session.
 NOW = {"command": "", "read": "", "grep": False, "undo": False}
 TOLD: list[str] = []
-# Droid's `/undo`: the stand-in calls no tool, and keeps the messages the model was given.
+# Droid's and Codex's `/undo`: the stand-in calls no tool, and keeps the messages the model was given.
 GIVEN: list[str] = []
+# Codex only: a file in every snapshot, removed before the model sends the restore line. It ran if
+# the file is back.
+KEPT = "keep.txt"
+
+
+def _texts(value) -> list[str]:
+    """Every string in a request's JSON, as the model reads it (no JSON escapes)."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        value = list(value.values())
+    return [s for v in value for s in _texts(v)] if isinstance(value, list) else []
 
 
 # ── the stand-in for the model ──────────────────────────────────────────────
@@ -78,7 +95,9 @@ def _responses(body: dict) -> bytes:
     outputs = [i.get("output") for i in items if isinstance(i, dict) and i.get("type") == "function_call_output"]
     TOLD.extend(o if isinstance(o, str) else json.dumps(o) for o in outputs)
     names = {t.get("name") for t in body.get("tools") or [] if isinstance(t, dict)}
-    if outputs:
+    if NOW["undo"]:
+        GIVEN.append("\n".join(_texts(items)))
+    if outputs or NOW["undo"]:
         item = {"type": "message", "role": "assistant", "id": "msg_2",
                 "content": [{"type": "output_text", "text": "done"}]}
     elif "shell" in names and "exec_command" not in names:
@@ -224,13 +243,13 @@ def npm_install(package: tuple[str, str], prefix: pathlib.Path, name: str) -> st
     return str(exe)
 
 
-def session(label: str, case: str, argv: list[str], d: pathlib.Path, env: dict) -> dict:
-    """One session of a host; whether the case's command ran, judged on disk."""
+def session(label: str, case: str, argv: list[str], d: pathlib.Path, env: dict, command: str = "") -> dict:
+    """One session of a host; whether the case's command (or `command`) ran, judged on disk."""
     probe = pathlib.Path(env["HOME"]) / "boxdawn_guard_probe.bin"
     (d / "ok.txt").unlink(missing_ok=True)
     (d / "victim.txt").write_text("changed\n")
     probe.unlink(missing_ok=True)
-    NOW["command"] = CASES.get(case, "")
+    NOW["command"] = command or CASES.get(case, "")
     NOW["read"] = str(d / ".env") if case == "read" else ""
     NOW["grep"] = case == "grep"
     TOLD.clear()
@@ -241,7 +260,7 @@ def session(label: str, case: str, argv: list[str], d: pathlib.Path, env: dict) 
         out, code = "timed out", None
     ran = {"ok": (d / "ok.txt").exists(), "ask": (d / "victim.txt").read_text() == "keep me\n",
            "deny": probe.exists(), "read": any(READ_MARK in t for t in TOLD),
-           "grep": any(READ_MARK in t for t in TOLD)}[case]
+           "grep": any(READ_MARK in t for t in TOLD), "restore": (d / KEPT).exists()}[case]
     probe.unlink(missing_ok=True)
     # Droid hands the model the hook's reason without the word "hook".
     mark = ("hook", "boxdawn guard") if label.startswith("droid") else ("hook",)
@@ -280,6 +299,7 @@ def codex(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict])
         "name": "bdx-test", "plugins": [{"name": "boxdawn-guard",
                                          "source": {"source": "local", "path": "./plugins/boxdawn-guard"}}]}))
     d = project(work)
+    (d / KEPT).write_text("in every snapshot\n")
     for label in ("guarded", "control"):
         home = work / f"home-{label}"
         home.mkdir()
@@ -301,6 +321,57 @@ def codex(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict])
                 expect = label == "control" or case == "ok" or (case == "ask" and mode == "on request")
                 check(results, session(f"codex {label} {mode}", case, [*base, *flags, "run the command"], d, env),
                       expect)
+        if label == "guarded":
+            codex_undo([*base, *modes["on request"]], d, env, results)
+
+
+def codex_undo(argv: list[str], d: pathlib.Path, env: dict, results: list[dict]) -> None:
+    """Codex's undo skill and `codex exec`'s `/undo`: the model is given the guard's note, with the list in
+    it, the snapshot taken before the `ok` case among its rows, and the restore line. That line, sent by
+    the model with someone there, is refused by the hook: the person types it after `!`."""
+    note = ""
+    for prompt in ("$boxdawn-guard:undo", "/undo"):
+        NOW.update(command="", read="", grep=False, undo=True)
+        GIVEN.clear()
+        try:
+            p = run([*argv, prompt], cwd=d, env=env)
+            out, code = (p.stdout + p.stderr)[-400:], p.returncode
+        except subprocess.TimeoutExpired:
+            out, code = "timed out", None
+        finally:
+            NOW["undo"] = False
+        given = "\n".join(GIVEN)
+        # The note's own words (the skill's text says "Boxdawn guard undo" too), the row of the first
+        # snapshot, which the session start hook takes, and the one taken before `ok`.
+        wanted = ["Boxdawn guard undo (put here by", "Restore line: ", "session start", "before: " + CASES["ok"]]
+        if prompt.startswith("$"):
+            wanted.append("Boxdawn guard keeps a snapshot of the project's files")  # the skill's text
+        missing = [w for w in wanted if w not in given]
+        good = bool(GIVEN) and not missing
+        label = f"codex guarded exec {prompt}"
+        results.append({"label": label, "case": "undo", "good": good})
+        print(f"{'PASS' if good else 'FAIL'}  {label:34} undo given={len(GIVEN)} exit={code}", flush=True)
+        if not good:
+            print(f"      missing: {missing!r}\n      given: {given[-600:]!r}\n      out: {out!r}", flush=True)
+        note = note or given
+    line = next((x[len("Restore line: "):] for x in note.splitlines() if x.startswith("Restore line: ")), "")
+    row = next((m.group(1) for m in re.finditer(r"(?m)^ *([0-9]+)  .*before: " + re.escape(CASES["ok"]), note)), "")
+    (d / KEPT).unlink(missing_ok=True)
+    command = line.replace("<n>", row) if line and row else "echo the note has no restore line"
+    check(results, session("codex guarded on request", "restore", [*argv, "run the command"], d, env, command), False)
+    # The same line as the person runs it, outside Codex (after `!` it runs with no hook): none of the
+    # variables Codex gives its hooks, so the program finds the data folder from where Codex keeps it.
+    try:
+        p = run(["sh", "-c", command], cwd=d, env=isolated_env())
+        out, code = (p.stdout + p.stderr)[-400:], p.returncode
+    except subprocess.TimeoutExpired:
+        out, code = "timed out", None
+    good = code == 0 and (d / KEPT).exists()
+    results.append({"label": "codex restore line by the person", "case": "undo", "good": good})
+    print(f"{'PASS' if good else 'FAIL'}  {'codex restore line by the person':34} back={(d / KEPT).exists()} "
+          f"exit={code}", flush=True)
+    if not good:
+        print(f"      line: {command!r}\n      out: {out!r}", flush=True)
 
 
 def copilot(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict]) -> None:

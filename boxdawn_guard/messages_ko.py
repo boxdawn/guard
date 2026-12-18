@@ -239,6 +239,8 @@ _TABLE = (
      "`.env` 파일에 `GEMINI_CLI_HOME` 을 넣습니다. 그러면 Gemini CLI 가 이 차단기를 비롯한 확장을 다른 폴더에서 찾습니다"),
     ("`gemini extensions {}` turns a Gemini CLI extension off in the sessions after this one; this guard is one",
      "`gemini extensions {0}`: 다음 세션부터 Gemini CLI 확장을 끕니다 (이 차단기도 확장입니다)"),
+    ("only the person does that: type the line yourself after `!` in Codex, or in a terminal",
+     "이건 사람만 합니다. 하려면 Codex 에서 `!` 뒤에, 또는 터미널에서 직접 치세요"),
     ("Gemini CLI's own prompt would set aside the deny rules of your Gemini CLI policy, so the guard cannot ask you: "
      "type it yourself after `!` (Gemini CLI's shell mode) if you mean it",
      "Gemini CLI 의 확인 창은 직접 정한 Gemini CLI 정책의 거절 규칙까지 넘어가므로, 이 차단기가 대신 물을 수 없습니다. "
