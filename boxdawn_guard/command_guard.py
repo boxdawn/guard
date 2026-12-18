@@ -153,12 +153,16 @@ def _grammar_misreads(root) -> bool:
     - a `$'…'` it ends at another `'`: they read a backslash in it with the character after it and
       end it at the first `'` left; the grammar does not always.
     - backticks holding a backslash before a backslash, `$` or a backtick (or `"`, inside "…"):
-      they take that backslash off before reading the text; the grammar reads it as written."""
+      they take that backslash off before reading the text; the grammar reads it as written.
+    - a here-document it ends at a line they do not end it at (`EOF;`, `EOF # x`, `  EOF` for `<<EOF`),
+      or past one they end it at (`_heredoc_ends_elsewhere`)."""
     data, base = root.text, root.start_byte
     stack = [(root, False)]
     while stack:
         node, quoted = stack.pop()
         _on_time()
+        if node.type == "heredoc_redirect" and _heredoc_ends_elsewhere(node, data, base):
+            return True
         if node.type == "ansi_c_string":
             i = node.start_byte - base + 2
             while i < len(data) and data[i:i + 1] != b"'":
@@ -172,6 +176,60 @@ def _grammar_misreads(root) -> bool:
             quoted = node.type == "string"
         stack.extend((c, quoted) for c in node.children)
     return False
+
+
+def _heredoc_ends_elsewhere(node, data: bytes, base: int) -> bool:
+    """Whether bash and zsh end the here-document `node` elsewhere than the grammar: at the first line that is
+    its mark (with the quotes taken off), whole, or for `<<-` once leading tabs are taken off. A mark holding
+    `$` or a backtick is not followed: asked about."""
+    start = end = body = None
+    dash = False
+    for c in node.children:
+        if c.type == "heredoc_start":
+            start = c
+        elif c.type == "heredoc_end":
+            end = c
+        elif c.type == "heredoc_body":
+            body = c
+        elif c.type == "<<-":
+            dash = True
+    if start is None or end is None:
+        return False
+    if re.search(rb"[$`]", start.text):
+        return True
+    mark = _mark_text(start.text)
+
+    def ends(line: bytes) -> bool:
+        return (line.lstrip(b"\t") if dash else line) == mark
+
+    at = data.rfind(b"\n", 0, end.start_byte - base) + 1  # the line the grammar ends it at
+    stop = data.find(b"\n", end.end_byte - base)
+    if not ends(data[at:] if stop < 0 else data[at:stop]):
+        return True
+    lines = data[body.start_byte - base:at].split(b"\n")[:-1] if body is not None else []
+    return any(ends(line) for line in lines)
+
+
+def _mark_text(word: bytes) -> bytes:
+    """A here-document mark with its quotes and escaping backslashes taken off, as bash takes them off."""
+    out, q, i = bytearray(), None, 0
+    while i < len(word):
+        ch = word[i:i + 1]
+        if q == b"'":
+            if ch == b"'":
+                q = None
+            else:
+                out += ch
+        elif ch == b"\\" and i + 1 < len(word) and (q is None or word[i + 1:i + 2] in b'$`"\\\n'):
+            out += word[i + 1:i + 2]
+            i += 2
+            continue
+        elif ch in (b"'", b'"') and q in (None, ch):
+            q = None if q else ch
+        else:
+            out += ch
+        i += 1
+    return bytes(out)
 
 
 _RUNS_A_COMMAND = re.compile(rb"\$\(|[<>]\(|`")
