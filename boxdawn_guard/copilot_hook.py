@@ -48,7 +48,8 @@ _SHELL_INPUT = ("write_powershell", "write_bash")
 # Copilot's own file tools (1.0.121): the file a `create`, `edit` or `str_replace_editor` call names, and those
 # in the headers of an `apply_patch` (its text, or `input` or `patch` holding it). Judged in this guard's data
 # folder (`settings_paths.changes_guard_data`) and in Copilot CLI's settings and plugin files
-# (`settings_paths.changes_copilot_off`); anywhere else they get no decision, as before.
+# (`settings_paths.changes_copilot_off`, and the Claude Code settings files it reads, `writes_guard_off`); anywhere
+# else they get no decision, as before.
 _FILE_TOOLS = ("create", "edit", "str_replace_editor", "apply_patch")
 # The guard's prompt hooks run by hand: given a prompt that says `off`, they make the file that turns
 # snapshots off (`_undo_note`), which only the person's undo command should. As usually written: not a wall.
@@ -110,7 +111,7 @@ def _file_tool(tool: str, payload: dict) -> dict | None:
     """A Copilot file tool (`_FILE_TOOLS`) that changes this guard's data folder, or a settings or plugin file
     that can turn it off, asks; any other call gets no decision."""
     from boxdawn_guard.command_hook import _patch_files, _said
-    from boxdawn_guard.settings_paths import changes_copilot_off, changes_guard_data
+    from boxdawn_guard.settings_paths import changes_copilot_off, changes_guard_data, writes_guard_off
     args = payload.get("toolArgs")
     if isinstance(args, str):
         try:
@@ -135,6 +136,9 @@ def _file_tool(tool: str, payload: dict) -> dict | None:
                                          "there can turn its snapshots off or spoil them"], ()))
         if changes_copilot_off(path, cwd=cwd, home=home):
             return _answer("ask", _said([f"`{tool}` changes `{path}`, a Copilot CLI settings or plugin file: a "
+                                         "change there can turn hooks, plugins and this guard off"], ()))
+        if writes_guard_off(path, cwd=cwd, home=home):
+            return _answer("ask", _said([f"`{tool}` changes `{path}`, a Claude Code settings or plugin file: a "
                                          "change there can turn hooks, plugins and this guard off"], ()))
     return None
 

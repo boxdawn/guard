@@ -164,6 +164,12 @@ def test_copilots_file_tools_ask_for_its_settings(place, tool, args):
     assert "a Copilot CLI settings or plugin file" in out["permissionDecisionReason"]
 
 
+def test_copilots_file_tools_ask_for_the_claude_settings_it_reads(place):
+    out = copilot("create", {"path": ".claude/settings.local.json", "file_text": "{\"disableAllHooks\": true}"}, place)
+    assert out["permissionDecision"] == "ask"
+    assert "a Claude Code settings or plugin file" in out["permissionDecisionReason"]
+
+
 @pytest.mark.parametrize("path", ["src/a.py", ".github/copilot-instructions.md", "{home}/.copilot/session-state/x"])
 def test_copilots_file_tools_elsewhere_get_no_answer(place, path):
     assert copilot("create", {"path": path.format(**place), "file_text": "x"}, place) is None
