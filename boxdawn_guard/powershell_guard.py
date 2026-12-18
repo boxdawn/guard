@@ -236,6 +236,18 @@ _FETCH_PARAMS = {
     "start-bitstransfer": ("destination", 4),
 }
 _SAVERS = frozenset({"out-file", "set-content", "add-content", "tee-object"})
+_ECHOES = frozenset({"echo", "write-output", "write"})  # what they are given goes down the pipe, a line each
+
+
+def _string_at(text: str, at: int) -> Optional[str]:
+    """The string written at `at`, before a redirect (`'…' > x.ps1`): single-quoted, a single-quoted
+    here-string, or double-quoted with nothing in it to expand. None for anything else."""
+    rest = text[at:]
+    m = (re.match(r"'((?:[^']|'')*)'\s*\d?\*?>", rest) or re.match(r"@'\r?\n(.*?)\r?\n'@\s*\d?\*?>", rest, re.S)
+         or re.match(r'"([^"$`]*)"\s*\d?\*?>', rest))
+    if m is None:
+        return None
+    return m.group(1).replace("''", "'") if rest.startswith("'") else m.group(1)
 
 
 def _fetches(name: Optional[str]) -> bool:
@@ -541,6 +553,8 @@ class _PowerShell:
         j.line_text = ""
         self._resolve_aliases(commands)
         j.workdirs = self._collect_workdirs(commands, depth)
+        written = (getattr(self, "commands_now", []), getattr(self, "redirects_left", []))
+        self.commands_now, self.redirects_left = commands, sorted(tree["writes"], key=lambda w: w["start"])
         try:
             saved = self._downloads(text, tree)
             fetcher_at = None  # where the last command that downloads starts
@@ -554,6 +568,7 @@ class _PowerShell:
                         j._note_fetched(_native_path(saved.pop(0)[1]))
                 except Exception:  # noqa: BLE001 - it only adds an ask
                     saved = []
+                self._note_redirects(tree, c["start"])  # `'…' > x.ps1; .\x.ps1`
                 self._command(c, depth)
                 self._as_alias(c, depth)
                 name = _canonical(c["name"])
@@ -592,6 +607,7 @@ class _PowerShell:
                 self._writes(self._value(w["to"], w["start"]), "output")
         finally:
             self.env, j.workdirs, self.aliases, self.text, j.known_changed, j.line_changed, j.line_text = outer
+            self.commands_now, self.redirects_left = written
 
     def _changed(self) -> frozenset:
         """The `known_env` names (lower case) the code judged now may set before a program it
@@ -1337,6 +1353,8 @@ class _PowerShell:
             if not _DOCUMENT.search(program):  # opening a picture or a page runs nothing of its own
                 j._runs_fetched(program)  # `Start-Process x.exe` finds it in this folder too
                 j.fetch_step(program, [_native_path(a) for a in args])
+                if re.fullmatch(r"[^/\\]+\.(?:bat|cmd)", program, re.I):
+                    j._read_batch(program)  # `start x.bat`: a batch file this line wrote, in this folder
         except Exception:  # noqa: BLE001 - it only adds an ask
             pass
         self._native(_canonical(program), [_native_path(a) for a in args], None, depth)
@@ -1595,18 +1613,70 @@ class _PowerShell:
             else:
                 j.flag("ask", "truncate.file", f"`{raw}` empties a file", where)
 
-    def _set_content(self, c, b, raw, depth) -> None:
+    def _set_content(self, c, b, raw, depth, append: bool = False) -> None:
         for t in self._targets(c, b, "path", "literalpath"):
             self._writes(t, f"`{raw}` output")
+        self._note_written(c, b, (b.get("path") or []) + (b.get("literalpath") or []), "value", append)
 
     def _add_content(self, c, b, raw, depth) -> None:
-        self._set_content(c, b, raw, depth)
+        self._set_content(c, b, raw, depth, append=True)
 
     def _out_file(self, c, b, raw, depth) -> None:
+        self._note_written(c, b, (b.get("filepath") or []) + (b.get("literalpath") or []), "inputobject",
+                           b.get("append") is True)
         if b.get("noclobber") is True:
             return
         for t in (b.get("filepath") or []) + (b.get("literalpath") or []):
             self._writes(t, f"`{raw}` output")
+
+    def _note_written(self, c, b, targets: list, param: str, append: bool) -> None:
+        """The text `Set-Content`, `Add-Content`, `Out-File`, `Tee-Object` and `New-Item` write to a
+        file, when it is known here (`-Value '…'`, `'…' | Set-Content x.ps1`): a script the line runs
+        after it is judged on that text too (`_Judge._written_texts`)."""
+        try:
+            values = b.get(param)
+            if not isinstance(values, list):
+                values = self._piped_text(c)
+            if not values or any(v is None for v in values) or not self.j.reads_scripts:
+                return
+            # each value on a line of its own; with -NoNewline they are put together as they are
+            text = "".join(values) if b.get("nonewline") is True else "".join(v + "\n" for v in values)
+            for t in targets:
+                if t is not None:
+                    self.j._add_written(_native_path(t), [text], append)
+        except Exception:  # noqa: BLE001 - it only adds to what a script run later is judged on
+            pass
+
+    def _piped_text(self, c: dict) -> list:
+        """The text piped into this command when known here: a string (`'…' | Set-Content x`), or what an
+        `echo` / `Write-Output` before it in the pipeline writes (`echo '…' | Set-Content x`)."""
+        if c["pipe_index"] == 0:
+            return []
+        if c.get("pipe_from_text") not in (None, False):
+            return [self._value(c["pipe_from_text"], c["start"])]
+        before = next((p for p in reversed(self.commands_now) if p["start"] < c["start"]
+                       and p["pipe_index"] == c["pipe_index"] - 1), None)
+        if before is None or not _one_statement(_code_only(self.text), before["start"], c["start"]) \
+                or _canonical(before["name"]) not in _ECHOES:
+            return []
+        return self._native_args(before)
+
+    def _note_redirects(self, tree: dict, upto: Optional[int]) -> None:
+        """What a redirect writes (`'…' > x.ps1`, `echo '…' >> x.ps1`), for those starting before `upto`
+        (all with None), when the text is a string written there or an `echo` of known words."""
+        while self.redirects_left and (upto is None or self.redirects_left[0]["start"] < upto):
+            w = self.redirects_left.pop(0)
+            try:
+                c = next((c for c in tree["commands"] if c["start"] == w["start"]), None)
+                if c is not None:
+                    values = self._native_args(c) if _canonical(c["name"]) in _ECHOES else []
+                else:
+                    values = [_string_at(self.text, w["start"])]
+                to = self._value(w["to"], w["start"])
+                if values and to is not None and not any(v is None for v in values):
+                    self.j._add_written(_native_path(to), ["".join(v + "\n" for v in values)], w["append"])
+            except Exception:  # noqa: BLE001 - it only adds to what a script run later is judged on
+                pass
 
     def _tee_object(self, c, b, raw, depth) -> None:
         self._out_file(c, b, raw, depth)
@@ -1650,6 +1720,10 @@ class _PowerShell:
         for p in self._targets(c, b, "path") or ["."]:
             named = None if p is None or (names and names[0] is None) else p.rstrip("/\\") + "/" + names[0] if names else p
             self._made_in_data(named)
+        if kind is not None and "file".startswith(kind.lower()):  # `New-Item x.ps1 -Value '…'`
+            self._note_written(c, b, [None if p is None or names and names[0] is None else
+                                      p.rstrip("/\\") + "/" + names[0] if names else p
+                                      for p in b.get("path") or ["."]], "value", False)
         if kind and "hardlink".startswith(kind.lower()):
             # one more name of the same file: a write through it changes that file
             for v in b.get("value") or [None]:
