@@ -29,8 +29,8 @@ from boxdawn_guard import block_log, copilot_hook, hook_time, judgment_log, mess
 from boxdawn_guard.command_guard import Verdict, evaluate, evaluate_file_tool
 from boxdawn_guard.rules_bundle import load_stored
 from boxdawn_guard.powershell_guard import evaluate_powershell
-from boxdawn_guard.settings_paths import (WRITING_TOOLS, claude_dirs as _claude_dirs, writes_codex_guard,
-                                          writes_copilot_off, writes_droid_off, writes_guard_off)
+from boxdawn_guard.settings_paths import (WRITING_TOOLS, claude_dirs as _claude_dirs, writes_copilot_off,
+                                          writes_droid_off, writes_guard_off, writes_own_folder)
 
 
 # Reading with these is no less a read, but they get no `onFailure: block`: a
@@ -442,22 +442,23 @@ def _decide(payload: dict) -> dict | None:
         if not deleted and not any(writes_guard_off(p, cwd=cwd, home=home, claude_dirs=_claude_dirs())
                                    or writes_droid_off(p, cwd=cwd, home=home)
                                    or writes_copilot_off(p, cwd=cwd, home=home)
-                                   or writes_codex_guard(p, cwd=cwd, home=home) for p in written):
+                                   or writes_own_folder(p, cwd=cwd, home=home) for p in written):
             return None  # an ordinary change, as for `Write`
     elif tool in _FILE_TOOLS:
         if tool in WRITING_TOOLS and not isinstance(tool_input, dict):
             return None  # no path to judge
         paths = [tool_input.get(k) for k in _FILE_TOOLS[tool]]
         if tool in WRITING_TOOLS:
-            # The path as written only: nothing is looked up on disk or on the network, and an
-            # ordinary change ends here, before the guard's own records or rules are read.
+            # The path as written only (in Factory Droid also where it leads on this disk, for the guard's
+            # data folder: `writes_own_folder`), nothing on the network, and an ordinary change ends here,
+            # before the guard's own records or rules are read.
             paths = [p for p in paths if isinstance(p, str) and p.strip()]
             cwd = payload.get("cwd")
             cwd = cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()
             home = os.path.expanduser("~")
             if not any(writes_guard_off(p, cwd=cwd, home=home, claude_dirs=_claude_dirs())
                        or writes_droid_off(p, cwd=cwd, home=home) or writes_copilot_off(p, cwd=cwd, home=home)
-                       for p in paths):
+                       or writes_own_folder(p, cwd=cwd, home=home) for p in paths):
                 return None
         else:
             paths = [g for p in paths if isinstance(p, str) for g in _globs(p.strip())]

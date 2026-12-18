@@ -226,11 +226,11 @@ def test_the_program_is_held_in_codex_only(codex, monkeypatch):
     path = os.path.join(codex["program"], "x.json")
     kw = {"cwd": codex["project"], "home": codex["home"]}
     monkeypatch.setenv("BDX_GUARD_HOST", "codex")
-    assert settings_paths.writes_codex_guard(path, **kw) == "program"
+    assert settings_paths.writes_own_folder(path, **kw) == "program"
     assert settings_paths.changes_guard_program(path, **kw)
     for host in ("droid", "copilot", "gemini"):
         monkeypatch.setenv("BDX_GUARD_HOST", host)
-        assert settings_paths.writes_codex_guard(path, **kw) is None
+        assert settings_paths.writes_own_folder(path, **kw) is None
         assert not settings_paths.changes_guard_program(path, **kw)
     monkeypatch.delenv("BDX_GUARD_HOST")
     assert not settings_paths.changes_guard_program(path, **kw)

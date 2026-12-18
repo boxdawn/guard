@@ -189,6 +189,56 @@ def test_droid_refuses_the_guards_own_prompt_hook(droid_place):
     assert droid("Execute", droid_place, command="touch notes.txt", summary="x") is None
 
 
+@pytest.fixture
+def data_link(droid_place):
+    """`lnk` in the project, a link to the data folder (a junction on Windows)."""
+    link = os.path.join(droid_place["cwd"], "lnk")
+    try:
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(droid_place["data"].replace("/", "\\"), link)
+        else:
+            os.symlink(droid_place["data"], link)
+    except OSError as exc:  # pragma: no cover - a system that makes neither
+        pytest.skip(f"no link: {exc}")
+    return droid_place
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("Create", {"file_path": "lnk/undo-off", "content": "off"}),
+    ("Edit", {"file_path": "lnk/undo-off", "old_str": "", "new_str": "off"}),
+    ("ApplyPatch", {"input": "*** Begin Patch\n*** Add File: lnk/undo-off\n+off\n*** End Patch\n"}),
+    ("Create", {"file_path": "{data}/undo-off", "content": "off"}),
+])
+def test_droids_file_tools_are_refused_in_the_data_folder_through_a_link_too(data_link, tool, args):
+    out = droid(tool, data_link, **{k: v.format(**data_link) for k, v in args.items()})
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny", tool
+    assert "in this guard's data folder" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "droid.settings" in command_hook.last_rules()
+
+
+@pytest.mark.parametrize("mode", sorted(command_hook._DROID_MODES))
+@pytest.mark.parametrize("tool,args", [
+    ("Create", {"file_path": "{data}/undo-off", "content": "off"}),
+    ("Edit", {"file_path": "{data}/undo-off", "old_str": "", "new_str": "off"}),
+    ("ApplyPatch", {"input": "*** Begin Patch\n*** Add File: {data}/undo-off\n+off\n*** End Patch\n"}),
+])
+def test_droids_file_tools_in_the_data_folder_are_refused_at_every_autonomy(droid_place, mode, tool, args):
+    # By the host's rule now (`droid.settings`, once `claude.settings`): Droid cannot ask, so the ask is a deny
+    # whatever the rule, and no snapshot stands in for it there.
+    out = command_hook.decide({"session_id": "s", "cwd": droid_place["cwd"], "permission_mode": mode,
+                               "hook_event_name": "PreToolUse", "tool_name": tool,
+                               "tool_input": {k: v.format(**droid_place) for k, v in args.items()}})
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny", (mode, tool)
+    assert command_hook.last_rules() == {"droid.settings"}
+
+
+def test_droids_file_tools_elsewhere_get_no_decision(data_link):
+    assert droid("Create", data_link, file_path="notes.txt", content="x") is None
+    assert droid("Edit", data_link, file_path="src/a.py", old_str="a", new_str="b") is None
+    assert droid("Read", data_link, file_path="lnk/undo-off") is None
+
+
 def test_claude_code_runs_the_prompt_hook_line_as_before(place):
     out = command_hook.decide({"tool_name": "Bash", "cwd": place["cwd"], "permission_mode": "default",
                                "tool_input": {"command": "bdxguard droid-prompt < p.json"}})

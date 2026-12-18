@@ -566,12 +566,17 @@ def changes_guard_program(path: str, *, cwd: str, home: str, windows: bool = os.
                                      lambda t: _in_program(t, caches), real_dirs)
 
 
-def writes_codex_guard(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> Optional[str]:
-    """For a file tool in OpenAI Codex: `"data"` for a path in the guard's data folder, `"program"` for one in
-    its program (`_codex_caches`), read as `writes_guard_off` reads a path and, unlike it, also by where it leads on
-    this disk (a link in the project to either folder), with the folders read the same two ways; else, and in any
-    other host, None."""
-    data = _data_dir() if data_host() == "codex" else None
+# The hosts whose file tools `command_guard.evaluate_file_tool` judges for the guard's data folder: Copilot CLI's
+# and Gemini CLI's own hooks read that folder themselves (`copilot_hook`, `gemini_hook`).
+_OWN_FOLDER_HOSTS = ("codex", "droid")
+
+
+def writes_own_folder(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> Optional[str]:
+    """For a file tool in OpenAI Codex or Factory Droid: `"data"` for a path in the guard's data folder; in Codex
+    `"program"` for one in its program (`_codex_caches`). Read as `writes_guard_off` reads a path and, unlike it,
+    also by where it leads on this disk (a link in the project to either folder), with the folders read the same
+    two ways; else, and in any other host, None."""
+    data = _data_dir() if data_host() in _OWN_FOLDER_HOSTS else None
     if not data:
         return None
     folders = [_path_text(data, data, home, windows=windows)] + ([] if windows else [_posix_text(data, data, home)])

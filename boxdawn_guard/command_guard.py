@@ -46,7 +46,7 @@ from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apa
     _CLAUDE_SETTINGS, _DEVICE_DRIVE, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS,
     _path_text, _posix_text, _text_where, _turns_guard_off, changes_copilot_off, changes_droid_off, changes_gemini_off,
     changes_guard_data, changes_guard_off, changes_guard_program, copilot_settings, data_host, gemini_host,
-    gemini_settings, opencode_dirs, opencode_host, writes_codex_guard, writes_copilot_off, writes_droid_off,
+    gemini_settings, opencode_dirs, opencode_host, writes_copilot_off, writes_droid_off, writes_own_folder,
     writes_guard_off, writes_opencode_off)
 
 Value = Optional[str]  # None: only known at run time
@@ -2012,24 +2012,25 @@ def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rule
     """Claude Code's file tools: no shell to read, only the paths they were given. A reading
     tool asks for a secret file; a writing tool asks for a file whose change can turn this
     guard off (`_turns_guard_off`, Factory Droid's `settings_paths._droid_config` and Copilot CLI's
-    `settings_paths._copilot_config`; in OpenAI Codex also this guard's data folder and program,
-    `settings_paths.writes_codex_guard`), judged on
-    the path as written: nothing is looked up but a Windows short (8.3) name (`writes_guard_off`).
+    `settings_paths._copilot_config`; in OpenAI Codex and Factory Droid also this guard's data folder, and in
+    Codex its program, `settings_paths.writes_own_folder`), judged on
+    the path as written: nothing is looked up but a Windows short (8.3) name (`writes_guard_off`), and, for
+    those folders, where the path leads on this disk.
     `claude_dirs`: the session's `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_PLUGIN_CACHE_DIR`,
     `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA`, those that are set."""
     judge = _Judge(cwd=cwd, home=home, rules=rules)
     judge.workdirs = [judge.cwd]
     for path in paths:
-        # In OpenAI Codex this guard's own folders are that and nothing else: `CLAUDE_PLUGIN_DATA` there is
-        # Codex's, not a Claude Code plugin's (`claude_dirs`).
-        place = writes_codex_guard(path, cwd=cwd, home=home) if tool in WRITING_TOOLS else None
+        # In OpenAI Codex and Factory Droid this guard's own folders are that and nothing else:
+        # `CLAUDE_PLUGIN_DATA` there is the host's, not a Claude Code plugin's (`claude_dirs`).
+        place = writes_own_folder(path, cwd=cwd, home=home) if tool in WRITING_TOOLS else None
         if place:
-            if not any(f.rule == "codex.settings" for f in judge.findings):
-                judge.flag("ask", "codex.settings",
-                           f"`{tool}` changes `{path}`, " + (
-                               "in this guard's data folder: a change there can turn its snapshots off or spoil them"
-                               if place == "data" else "in this guard's own program: a change there can turn it off"),
-                           _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
+            host = data_host()
+            if not any(f.rule == f"{host}.settings" for f in judge.findings):
+                judge._flag_data(host, f"`{tool}` changes `{path}`, " + (
+                    "in this guard's data folder: a change there can turn its snapshots off or spoil them"
+                    if place == "data" else "in this guard's own program: a change there can turn it off"),
+                    _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
         elif tool in WRITING_TOOLS:
             if writes_guard_off(path, cwd=cwd, home=home, claude_dirs=claude_dirs) and \
                     not any(f.rule == "claude.settings" for f in judge.findings):
