@@ -1799,6 +1799,62 @@ def _with_unescaped(texts: list[Value], redirects: list, *, both: bool) -> list[
     return texts + [u for u in given if u not in texts]
 
 
+def _escapes_put_in(text: str) -> str:
+    """`\\n`, `\\t`, `\\x72`, `\\u007e`, `\\0162`, `\\162` and `\\\\` as `echo -e` and `printf` give them."""
+    named = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b", "\\": "\\"}
+
+    def one(m: re.Match) -> str:
+        if m.group(1) is not None:
+            return chr(int(m.group(1), 16))
+        if m.group(2) is not None:
+            return chr(min(int(m.group(2), 16), 0x10FFFF))
+        if m.group(3) is not None:
+            return chr(int(m.group(3), 8) & 0xFF)
+        return named.get(m.group(4), "\\" + m.group(4))
+    return re.sub(r"\\(?:x([0-9a-fA-F]{1,2})|[uU]([0-9a-fA-F]{1,8})|0?([0-7]{1,3})|(.))", one, text, flags=re.S)
+
+
+def _printed(name: str, words: list[Value]) -> list[str]:
+    """What `echo` or `printf` writes, line ends included. `echo` without `-e` or `-E` is given both
+    ways: bash writes a `\\n` as it is, sh and zsh put the escapes in. Empty when a word is known only
+    at run time, or `printf -v` sets a variable."""
+    words = list(words)
+    if name == "echo":
+        flags = ""
+        while words and words[0] is not None and re.fullmatch(r"-[neE]+", words[0]):
+            flags += words[0][1:]
+            words = words[1:]
+        if any(w is None for w in words):
+            return []
+        text, end, last = " ".join(words), "" if "n" in flags else "\n", flags.replace("n", "")[-1:]
+        forms = [_escapes_put_in(text)] if last == "e" else [text] if last == "E" else [text, _escapes_put_in(text)]
+        return list(dict.fromkeys(f + end for f in forms))
+    if words[:1] == ["--"]:
+        words = words[1:]
+    if not words or any(w is None for w in words) or words[0].startswith("-v"):
+        return []
+    form, rest, out = _escapes_put_in(words[0]), words[1:], []
+    while len(out) < 64:  # the format is used again while arguments are left
+        used = len(rest)
+
+        def fill(m: re.Match) -> str:
+            if m.group(0) == "%%":
+                return "%"
+            word = rest.pop(0) if rest else ""
+            word = _escapes_put_in(word) if m.group(2) == "b" else word
+            if m.group(1) is not None and m.group(2) in "bsc":  # `%.2s`
+                word = word[:int(m.group(1) or 0)]
+            return word[:1] if m.group(2) == "c" else word
+        out.append(re.sub(r"%%|%[-+ #0]*\d*(?:\.(\d*))?([a-zA-Z])", fill, form))
+        if not rest or len(rest) == used:
+            break
+    return ["".join(out)]
+
+
+def _redirect_op(r: Node) -> str:
+    return "".join(c.text.decode() for c in r.children if not c.is_named)
+
+
 def _single_quoted(value: bytes) -> bytes:
     return b"'" + value.replace(b"'", b"'\\''") + b"'"
 
@@ -2280,6 +2336,10 @@ class _Judge:
     fetched: list = field(default_factory=list)  # [(keys of a file this line downloaded, the name shown)]
     fetch_said: set = field(default_factory=set)
     fetch_looks: int = 0
+    # [(keys of a file this line writes, what it writes there: a text, or {package script: its text})]
+    written: list = field(default_factory=list)
+    written_seen: set = field(default_factory=set)
+    written_full: bool = False  # more was written than is kept (`_WRITTEN_MOST`)
     # What the command being judged reads on stdin, for `_remote`: (how, the text if known),
     # how = "pipe" (another command's output) or "fed" (heredoc / herestring), or None.
     stdin_now: tuple = (None, None)
@@ -2938,6 +2998,9 @@ class _Judge:
                      for w in re.findall(r'"[^"]*"|[^\s"]+', line)]
             first = (self._program(words[0].lstrip("@")) or "").lower() if words else ""
             if _CMD_META.search(line) or first in ("call", "for", "if", "goto") or first.endswith((".bat", ".cmd")):
+                batch = words[1] if first == "call" and len(words) > 1 else words[0].lstrip("@") if words else None
+                if batch is not None and batch.lower().endswith((".bat", ".cmd")):
+                    self._read_batch(batch)  # one this line wrote (`… > x.bat & x.bat`)
                 if not scanned:  # operators, loops, a batch file: not read here
                     self._scan_code("cmd", code)
                 return
@@ -3694,6 +3757,11 @@ class _Judge:
                 if first in self.rules.interpreters and not _code_or_file(first, rest, self.rules):
                     self.flag("ask", "pipe.into_interpreter", f"output of another command is run as `{first}` code")
         self.stdin_now = ("fed", text) if fed else ("pipe", self.pipe_text.get(node.id)) if piped else self.stdin_base
+        if self.reads_scripts:
+            try:
+                self._note_written(node, name, args, redirects, texts if fed_now or fed_before else [])
+            except Exception:  # noqa: BLE001 - it only adds to what a script run later is judged on
+                pass
         outer_raw = self.raw_args
         self.raw_args = [a.text.decode("utf-8", "replace") for a in _arguments(node)]
         try:
@@ -4074,9 +4142,10 @@ class _Judge:
         return [self._final(*self._name_args(n))[0] for n in _walk(body) if n.type == "command"]
 
     # a file this line downloads, then runs ─────────────────────────────────
-    def _file_keys(self, value: Value, raw: Optional[str] = None) -> set:
+    def _file_keys(self, value: Value, raw: Optional[str] = None, folders: Optional[list] = None) -> set:
         """What two words must share to be the same file. A value known only at
-        run time is the same file only when it is written the same way (`"$f"`)."""
+        run time is the same file only when it is written the same way (`"$f"`).
+        `folders`: the ones to take a relative path from, in place of the line's."""
         if value is None:
             raw = re.sub(r"\$\{(\w+)\}", r"$\1", (raw or "").strip().strip('"'))  # `"${F}"` is `"$F"`
             return {("as written", raw)} if "$" in raw or "`" in raw else set()
@@ -4085,7 +4154,7 @@ class _Judge:
         if value in ("", "-") or value in self.rules.harmless_devices or re.search(r"[*?\[]", value):
             return set()
         keys: set = set()
-        for base in islice(dict.fromkeys(self.workdirs or [self.cwd]), _FOLDERS_MOST):
+        for base in islice(dict.fromkeys(folders if folders is not None else self.workdirs or [self.cwd]), _FOLDERS_MOST):
             if base is None and not (value.startswith(("/", "~")) or _posix(value) != value):
                 keys.add(("relative", self._fold(posixpath.normpath(value))))
             else:
@@ -4195,6 +4264,8 @@ class _Judge:
         name = {"py": "python", "nodejs": "node", "pypy": "python"}.get(name, name)
         if self.reads_scripts:
             try:
+                if name == "npm":
+                    self._note_package_set(args)
                 self._read_script(word, name, args)
             except Exception:  # noqa: BLE001 - reading a script only ever adds an ask
                 pass
@@ -4240,6 +4311,8 @@ class _Judge:
             self._read_task(name, args)  # and read as a script too, below: `./make` may be the project's own
         except Exception:  # noqa: BLE001 - reading what it runs only ever adds an ask; the script is read still
             pass
+        if re.search(r"[/\\]", word) and word.lower().endswith((".bat", ".cmd")):
+            self._read_batch(word)  # `.\x.bat`: one this line wrote; read on below as before
         path, direct = None, False
         ps1 = None
         if name in ("pwsh", "powershell"):
@@ -4387,7 +4460,8 @@ class _Judge:
             if all(native != seen for seen, _, _ in found):  # one file reached from two folders
                 found.append((native, base, text))
                 self.scripts_seen.add(native)  # and once only on the line (`powershell .\x.ps1` reaches it twice)
-        return [(base, text) for _, base, text in found]
+        # and what this line wrote to it before (`cat > c.sh <<'EOF' … bash c.sh`)
+        return [(base, text) for _, base, text in found] + self._written_texts(path, shebang)
 
     # what `make x` and `npm run x` run ─────────────────────────────────────
     def _read_task(self, name: str, args: list[Value]) -> None:
@@ -4511,23 +4585,69 @@ class _Judge:
         for base in list(dict.fromkeys(self.workdirs or [self.cwd]))[:_SCRIPT_FOLDERS_MOST]:
             if base is None:
                 continue
-            got = self._task_file(self._absolute(folder, base) if folder else base, ["package.json"],
-                                  up=_PACKAGE_UP_MOST)
-            if got is None:
+            start = self._absolute(folder, base) if folder else base
+            got = self._task_file(start, ["package.json"], up=_PACKAGE_UP_MOST)
+            found += self._disk_scripts(got, wanted)
+            found += self._written_scripts(start, got, wanted)  # and the ones this line wrote there
+        return found
+
+    def _disk_scripts(self, got: Optional[tuple], wanted: list[tuple[str, bool]]) -> list[tuple[str, str]]:
+        if got is None:
+            return []
+        where, native, text = got
+        try:
+            scripts = json.loads(text).get("scripts")
+        except (ValueError, AttributeError, RecursionError):  # `[[[…`: too deep for the reader
+            return []
+        if not isinstance(scripts, dict):
+            return []
+        found = []
+        for script in _package_scripts(scripts, wanted, self.script_deadline):
+            key = native + "\0" + script
+            if key in self.scripts_seen:
                 continue
-            where, native, text = got
+            self.scripts_seen.add(key)
+            found.append((where, scripts[script]))
+        return found
+
+    def _written_scripts(self, start: str, got: Optional[tuple], wanted: list[tuple[str, bool]]) -> list[tuple[str, str]]:
+        """The package scripts `npm run x` runs as this line wrote them (`cat > package.json <<'EOF'`,
+        `npm pkg set scripts.x=…`), on top of the ones on disk, in the folder it starts in or
+        the one its `package.json` is in. A script as it is on disk is left to `_disk_scripts`."""
+        if not self.written:
+            return []
+        if self.written_full:
+            self.flag("ask", "script.too_slow", "a package script may hold text this line wrote, past what is followed")
+        folders = list(dict.fromkeys([start] + ([got[0]] if got is not None else [])))
+        keys = {self._fold(self._absolute("package.json", f)) for f in folders}
+        disk: dict = {}
+        if got is not None:
             try:
-                scripts = json.loads(text).get("scripts")
-            except (ValueError, AttributeError, RecursionError):  # `[[[…`: too deep for the reader
+                disk = json.loads(got[2]).get("scripts")
+            except (ValueError, AttributeError, RecursionError):
+                disk = {}
+            disk = disk if isinstance(disk, dict) else {}
+        merged, wrote = dict(disk), False
+        for k, what in self.written:
+            if not k & keys:
                 continue
-            if not isinstance(scripts, dict):
-                continue
-            for script in _package_scripts(scripts, wanted, self.script_deadline):
-                key = native + "\0" + script
-                if key in self.scripts_seen:
+            if isinstance(what, str):
+                try:
+                    # npm reads one with a BOM (`printf '\xef\xbb\xbf…'` gives its three bytes)
+                    what = json.loads(re.sub(r"^(?:﻿|\xef\xbb\xbf)", "", what)).get("scripts")
+                except (ValueError, AttributeError, RecursionError):
                     continue
-                self.scripts_seen.add(key)
-                found.append((where, scripts[script]))
+            if isinstance(what, dict):
+                merged.update(what)
+                wrote = True
+        found = []
+        for script in _package_scripts(merged, wanted, self.script_deadline) if wrote else []:
+            text = merged[script]
+            key = "\0written\0" + folders[-1] + "\0" + script + "\0" + str(text)
+            if disk.get(script) == text or key in self.scripts_seen:
+                continue
+            self.scripts_seen.add(key)
+            found.append((folders[-1], text))
         return found
 
     def _output(self, dest: Value) -> None:
@@ -4637,6 +4757,171 @@ class _Judge:
                 words = words[1:]
             return None if any(w is None for w in words) else " ".join(words)
         return None
+
+    # a file this line writes, then runs ─────────────────────────────────────
+    def _note_written(self, node: Node, name: str, args: list[Value], redirects: list, fed: list[Value]) -> None:
+        """A file this line writes with text known here: `cat > c.sh <<'EOF'`, `printf '…' > c.sh`,
+        `… | tee c.sh`, `npm pkg set scripts.x=…`. A script the line runs after it is judged on
+        that text as well as on what is on disk (`_written_texts`, `_written_scripts`). `fed`: the
+        texts of the here-document or here-string the command is given, None where not known.
+        A text is kept as the command writes it, line ends included, so that one added with `>>`
+        follows on from it as in the file."""
+        first, rest = self._final(name, args)
+        texts: list[str] = []
+        if first in ("echo", "printf"):
+            texts = _printed(first, rest)
+        elif first == "tee" or first == "cat" and all(a is not None and (a.startswith("-") or a in _STDIN_FILES)
+                                                      for a in rest):
+            how, piped = self.stdin_now
+            r = self._stdin_redirect(node, redirects)
+            texts = [t for t in fed if t is not None]
+            if len(texts) < len(fed):  # `<<EOF` with `$HOME` in it: also as written, and as the shell gives it
+                body = None if r is None else next((c for c in r.named_children if c.type == "heredoc_body"), None)
+                if body is not None:
+                    raw = body.text.decode("utf-8", "replace")
+                    texts += [t for t in (raw, _unescaped(r, raw)) if t is not None]
+            elif not fed and how == "pipe":
+                texts = self._printed_before(node) or ([piped] if piped is not None else [])
+            if fed and r is not None and r.type == "herestring_redirect":
+                texts = [t + "\n" for t in texts]  # bash ends a here-string with a line break
+        if not texts:
+            return
+        targets = [(t, any(a in ("-a", "--append") for a in rest)) for t in _operands(rest)] if first == "tee" else []
+        outputs = list(redirects) + [n for r in redirects if r.type == "heredoc_redirect" and not r.has_error
+                                     for n in r.children_by_field_name("redirect")]
+        group = False
+        if not any(self._stdout_file(r) for r in outputs):
+            outputs, group = self._group_redirects(node), True  # `{ echo …; } > c.sh`: what it writes goes on there
+        for r in outputs:
+            dest = self._stdout_file(r)
+            if dest is not None:
+                targets.append((_value(dest, self.env), group or ">>" in _redirect_op(r)))
+        for target, append in targets:
+            if target is not None:
+                self._add_written(target, texts, append)
+
+    @staticmethod
+    def _stdout_file(r: Node) -> Optional[Node]:
+        """The file a redirect sends stdout to (`>`, `>>`, `&>`, `>|`, `1>`), else None."""
+        dest = r.child_by_field_name("destination")
+        descriptor = r.child_by_field_name("descriptor")
+        if r.type != "file_redirect" or dest is None or dest.type == "number" or ">" not in _redirect_op(r) \
+                or descriptor is not None and descriptor.text != b"1":
+            return None
+        return dest
+
+    def _group_redirects(self, node: Node) -> list:
+        """The redirects on the `{ …; }`, `( … )`, loop or `if` whose output this command's output is part
+        of (`{ echo a; echo b; } > c.sh`, `for …; do echo …; done > c.sh`)."""
+        up, parent = node, node.parent
+        while parent is not None and parent.type in _GROUPS:
+            if parent.type == "pipeline" and parent.named_child(parent.named_child_count - 1).id != up.id:
+                return []  # `{ echo a | sed …; } > f`: echo's output goes to sed
+            if parent.type == "redirected_statement":
+                body = parent.child_by_field_name("body")
+                if body is not None and body.id == up.id and up.type in _GROUPS:
+                    return list(parent.children_by_field_name("redirect"))
+            up, parent = parent, parent.parent
+        return []
+
+    def _printed_before(self, node: Node) -> list[str]:
+        """What the `echo` or `printf` before this command in its pipeline writes (`_printed`)."""
+        parent = node.parent
+        if parent is None or parent.type != "pipeline":
+            return []
+        stages = parent.named_children
+        at = next((i for i, s in enumerate(stages) if s.id == node.id), 0)
+        before = stages[at - 1] if at > 0 else None
+        if before is None or before.type != "command":
+            return []
+        name, args = self._final(*self._name_args(before))
+        return _printed(name, args) if name in ("echo", "printf") else []
+
+    def _note_package_set(self, args: list[Value]) -> None:
+        """`npm pkg set scripts.x=…`, `scripts[x]=…`, and with `--json` `scripts.x="…"` and
+        `scripts={…}` (in Bash and in PowerShell): `npm run x` after it runs that."""
+        if not any(a == "pkg" and b == "set" for a, b in zip(args, args[1:])):  # `npm --prefix sub pkg set …`
+            return
+        scripts: dict = {}
+        for word in args:
+            m = None if word is None else re.match(r"scripts(?:\.([^=\[]+)|\[([^\]]+)\])?=(.*)", word, re.S)
+            if m is None:
+                continue
+            name, value = m.group(1) or m.group(2), m.group(3)
+            if "--json" in args:
+                try:
+                    value = json.loads(value)
+                except (ValueError, RecursionError):
+                    pass
+            if name is None and isinstance(value, dict):
+                scripts.update({k: v for k, v in value.items() if isinstance(v, str)})
+            elif name is not None and isinstance(value, str):
+                scripts[name] = value
+        for folder in (_runner_dirs(args) or ["."]) if scripts else []:
+            if folder is not None:
+                self._add_written(posixpath.join(folder, "package.json"), scripts)
+
+    def _add_written(self, target: str, what, append: bool = False) -> None:
+        keys = frozenset(self._file_keys(target))
+        if not keys:
+            return
+        if isinstance(what, dict):
+            entries = [(keys, what)]
+        else:
+            before = [t for k, t in self.written if k & keys and isinstance(t, str)] if append else []
+            entries = [(keys, (before[-1] if before else "") + text) for text in what]
+        for entry in entries:
+            seen = (entry[0], entry[1] if isinstance(entry[1], str) else json.dumps(entry[1], sort_keys=True))
+            if seen in self.written_seen:
+                continue
+            if len(self.written) >= _WRITTEN_MOST:
+                self.written_full = True  # what is written past this is not followed: a script run after it asks
+                return
+            self.written_seen.add(seen)
+            self.written.append(entry)
+
+    def _written_texts(self, path: str, shebang: bool = False) -> list[tuple[str, str]]:
+        """The folder a script runs in and each text this line wrote to it (`_note_written`).
+        `shebang`: run as `./x`, where a text with a `#!` line naming no shell is not the shell's."""
+        found: list[tuple[str, str]] = []
+        if not self.written or path is None:
+            return found
+        if self.written_full:
+            self.flag("ask", "script.too_slow", f"`{path}` may hold text this line wrote, past what is followed")
+        file_name = re.split(r"[/\\]", path)[-1]
+        for base in list(dict.fromkeys(self.workdirs or [self.cwd]))[:_SCRIPT_FOLDERS_MOST]:
+            keys = self._file_keys(path, folders=[base])
+            for k, text in self.written:
+                if not isinstance(text, str) or not keys & k:
+                    continue
+                first = text.lstrip("﻿").split("\n", 1)[0]
+                if shebang and (re.match(r"#!(?!.*\b(?:ba|z|da|k)?sh\b)", first) or not first.startswith("#!")
+                                and "." in file_name and not file_name.endswith(".sh")):
+                    continue  # `./x.py`, `./x.bat`; with no `#!` the shell runs `./x` and `./x.sh` itself
+                key = "\0written\0" + text
+                if key not in self.scripts_seen:  # once on the line, as a script on disk is
+                    self.scripts_seen.add(key)
+                    found.append((base or self.cwd, text))
+        return found
+
+    def _read_batch(self, path: Value) -> None:
+        """`.\\x.bat`, `cmd /c x.bat`: a batch file this line wrote (`_written_texts`) is read as
+        cmd reads it, a line at a time, each piece between cmd's `&` and `|` on its own."""
+        def lines(inner: "_Judge", text: str) -> None:
+            inner.workdirs = [inner.cwd]  # as `_read_task` gives a package script to cmd
+            values: dict = {}  # `set d=C:\x` … `%d%`
+            for line in text.splitlines():
+                for piece in re.split(r"&&|\|\||[&|]", line):
+                    piece = re.sub(r"%(\w+)%", lambda m: values.get(m.group(1).lower(), m.group(0)), piece)
+                    piece = piece.strip("()@ \t")
+                    while m := _BATCH_IF.match(piece):  # `if exist x rd /s /q x`: what it runs
+                        piece = m.group(1).strip("()@ \t")
+                    if m := re.match(r'(?i)set\s+"?(\w+)=([^"]*)"?$', piece):
+                        values[m.group(1).lower()] = m.group(2)
+                    elif piece:
+                        inner._cmd_line(piece, 0, scanned=True)
+        if path is not None and self.written and self.reads_scripts:
+            self._read_script_at(path, False, run=lines, source=lambda: self._written_texts(path))
 
     # handlers ───────────────────────────────────────────────────────────
     def _delete_tools(self, tool: str, args: list[Value], depth: int) -> None:
@@ -6913,6 +7198,14 @@ _INTERPRETER_NAMES = re.compile(r"^(python|pypy|ruby|perl|php|lua|node)[\d.]+$")
 _DOCUMENT = re.compile(r"(?i)\.(png|jpe?g|gif|bmp|svg|webp|ico|tiff?|heic|pdf|html?|txt|md|csv|tsv|json|ya?ml|xml|log|"
                        r"docx?|xlsx?|pptx?|epub|mp[34]|mov|avi|mkv|wav|flac|zip|tar|gz|tgz|7z)$")
 _FETCHED_MOST = 64   # downloads kept for one line; past that the line is not followed further
+_WRITTEN_MOST = 1024  # texts kept that one line writes to files (`_note_written`); past it a script run asks
+# What a command's output may be part of, up to the redirect on it (`_Judge._group_redirects`)
+_GROUPS = frozenset({"list", "pipeline", "negated_command", "compound_statement", "subshell", "do_group",
+                     "for_statement", "c_style_for_statement", "while_statement", "if_statement", "elif_clause",
+                     "else_clause", "case_item", "case_statement", "redirected_statement"})
+# `if exist x …`, `if not defined d …`, `if errorlevel 1 …`, `if /i a==b …` in a batch file: the command after it
+_BATCH_IF = re.compile(r'(?i)if\s+(?:/i\s+)?(?:not\s+)?(?:exist\s+(?:"[^"]*"|\S+)|defined\s+\S+|errorlevel\s+\d+'
+                       r'|(?:"[^"]*"|\S+)\s*==\s*(?:"[^"]*"|\S+))\s+(.+)$')
 _FOLDERS_MOST = 32   # folders a relative name is tried in
 _LOOKS_MOST = 200    # redirects and `tee`s of one line that are looked through for a download
 _SCRIPTS_MOST = 8    # looks on disk for the shell scripts of one line
