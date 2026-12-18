@@ -24,13 +24,15 @@ _PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
 
 
 @pytest.fixture(autouse=True)
-def _english(monkeypatch):
+def _english(monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "English")
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_UNDO", "false")
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG", "false")
-    monkeypatch.delenv("CLAUDE_PLUGIN_DATA", raising=False)
-    # Set here, then unset: the hook sets the first two itself, and each is put back after the test.
-    for name in ("CLAUDE_PLUGIN_OPTION_KEEP_SECRETS_OUT_OF_GREP", "BDX_GUARD_HOST", *settings_paths._GEMINI_NAMED):
+    # The guard's data folder (snapshots) in the test's own Gemini CLI home, not the person's.
+    monkeypatch.setenv("GEMINI_CLI_HOME", str(tmp_path / "ghome"))
+    # Set here, then unset: the hook sets the first four itself, and each is put back after the test.
+    for name in ("CLAUDE_PLUGIN_OPTION_KEEP_SECRETS_OUT_OF_GREP", "BDX_GUARD_HOST", "CLAUDE_PLUGIN_DATA",
+                 "CLAUDE_PLUGIN_OPTION_UNDO_INSTEAD_OF_GIT_ASKS", *settings_paths._GEMINI_NAMED):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
     monkeypatch.setattr(hook_time, "_started", None)
@@ -499,7 +501,8 @@ def test_the_launcher_answers_before_gemini_cli_gives_up():
     with open(os.path.join(_PLUGIN, "scripts", "gemini-hook.js"), encoding="utf-8") as f:
         js = f.read()
     assert hook["timeout"] == 30000
-    assert "finish(DENY); }, 15000);" in js and 15000 < hook["timeout"]
+    # FAILED is the deny for this hook (`test_gemini_undo`: only the session start's is nothing).
+    assert "finish(FAILED); }, 15000);" in js and 15000 < hook["timeout"]
     for build in ("windows-x64/bdxguard.exe", "macos-arm64/bdxguard", "macos-x64/bdxguard",
                   "linux-x64/bdxguard", "linux-arm64/bdxguard"):
         assert build in js

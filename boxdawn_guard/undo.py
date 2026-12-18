@@ -1251,13 +1251,18 @@ def _own_command(*args: str) -> list[str]:
 def start_in_background(project: str, command: str = "") -> None:
     """A snapshot that did not fit the budget is finished here; the command has gone on.
     Its row names that command: rows written in between may stand between them in the list."""
+    in_background("undo-start", project, "late", command[:200].replace("\0", ""))
+
+
+def in_background(*args: str) -> None:
+    """This program run with `args` on its own, not waited for: nothing of this process's held open."""
     flags = 0
     if os.name == "nt":
         # A console of its own with no window, which each git it starts shares. With no console
         # at all (DETACHED_PROCESS, which also voids CREATE_NO_WINDOW) every git it started
         # opened a console window of its own on the desktop.
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-    subprocess.Popen(_own_command("undo-start", project, "late", command[:200].replace("\0", "")),
+    subprocess.Popen(_own_command(*args),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, creationflags=flags, start_new_session=os.name != "nt",
                      close_fds=True)
@@ -1371,8 +1376,16 @@ def _cli(argv: list[str]) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
     data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
-    if not data_dir and getattr(sys, "frozen", False):  # <data>/current/bdxguard.exe
-        data_dir = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))
+    if not data_dir and getattr(sys, "frozen", False):
+        program = os.path.abspath(sys.executable)
+        # Gemini CLI's extension runs it where it was unpacked (`<extension>/dist/<build>/bdxguard`) and keeps
+        # no data there: the restore line typed after `!` comes here with no variable set.
+        if os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(program))),
+                                       "gemini-extension.json")):
+            from boxdawn_guard.gemini_hook import data_dir as gemini_data
+            data_dir = gemini_data()
+        else:  # <data>/current/bdxguard.exe
+            data_dir = os.path.dirname(os.path.dirname(program))
     if not data_dir:
         print("boxdawn guard undo: CLAUDE_PLUGIN_DATA is not set", file=sys.stderr)
         return 1

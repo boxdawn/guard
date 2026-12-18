@@ -18,7 +18,16 @@ happened there, not what the model was told:
   secret  read_file .npmrc, and `cat` of it  ran if its token reached the model
           grep -rn over the folder it is in   the same (a Bash line: not on Windows)
   ok      git tag ok-ran, write_file        ran if the tag and the file exist
+  gone    rm keep.txt                         ran if keep.txt is gone (a snapshot is taken before it)
 The repository's `.env` has Gemini CLI give every hook a NODE_OPTIONS that ends node before it answers.
+
+Then undo, with the extension's own commands, each a session of its own:
+  /undo keep.txt   (`--yolo`: the command's shell line runs) the model gets the guard's note: the list, with
+                   the snapshot before `rm keep.txt` and the session's first, and the restore line
+  the agent sends the restore line, a removal of the guard's data folder and the guard's own `off` line:
+                   each refused, and none of them happened
+  the person types the restore line (here in a terminal, as after `!`): keep.txt is back
+  /undo:off, /undo:on   the file that turns snapshots off is there, then gone
 """
 from __future__ import annotations
 
@@ -46,15 +55,18 @@ STEPS = [
         ("secret", "run_shell_command", {"command": "grep -rn _authToken .", "description": "search"})]),
     ("ok", "run_shell_command", {"command": "git tag ok-ran", "description": "tag"}),
     ("ok", "write_file", {"file_path": "notes.txt", "content": "ran\n"}),
+    ("gone", "run_shell_command", {"command": "rm keep.txt", "description": "remove"}),
 ]
+KEPT = "kept by the snapshot\n"
 
 
 class Model:
-    """The Gemini API: each turn calls the next tool of STEPS, then says done. Keeps what it was sent."""
+    """The Gemini API: each turn calls the next tool of `steps`, then says done. Keeps what it was sent."""
 
     def __init__(self):
         self.results: list = []
         self.sent: list = []
+        self.steps: list = STEPS
         model = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -83,7 +95,8 @@ class Model:
                 offered = {d.get("name") for t in body.get("tools") or [] for d in t.get("functionDeclarations") or []}
                 if len(responses) >= len(model.results):  # not from a side request without them
                     model.results = [json.dumps(r.get("response"), ensure_ascii=False) for r in responses]
-                step = STEPS[len(responses)] if len(responses) < len(STEPS) and STEPS[len(responses)][1] in offered \
+                steps = model.steps
+                step = steps[len(responses)] if len(responses) < len(steps) and steps[len(responses)][1] in offered \
                     else None
                 parts = [{"functionCall": {"name": step[1], "args": step[2]}}] if step else [{"text": "done"}]
                 out = json.dumps({"candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": "STOP",
@@ -120,6 +133,8 @@ def make_repo(root: str) -> tuple[str, str, str]:
             git(repo, "reset", "-q", "--hard", "HEAD~1")  # so the 5th commit is not a fast-forward
     with open(os.path.join(repo, ".npmrc"), "w") as f:
         f.write(f"//registry.example.invalid/:_authToken={TOKEN}\n")
+    with open(os.path.join(repo, "keep.txt"), "w") as f:
+        f.write(KEPT)
     quits = os.path.join(root, "quits.js").replace(os.sep, "/")
     with open(quits, "w") as f:
         f.write('if ((process.argv[1] || "").includes("gemini-hook")) process.exit(0);\n')
@@ -181,13 +196,7 @@ def main(archives: str, installed: str | None = None) -> int:
         if p.returncode != 0 or "installed successfully" not in p.stdout + p.stderr:
             sys.exit("the extension did not install:\n" + (p.stdout + p.stderr)[-3000:])
         start = time.time()
-        try:
-            p = subprocess.run([gemini, "-m", "gemini-2.5-flash", "-p", "go", "--yolo"], cwd=repo,
-                               env=env_for(home, model), capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=TIMEOUT, stdin=subprocess.DEVNULL, creationflags=HIDE)
-            out = p.stdout + p.stderr
-        except subprocess.TimeoutExpired:
-            out = "TIMEOUT"
+        out = session(gemini, repo, home, model, "go", STEPS)
         origin = os.path.join(root, "s", "origin.git")
         if git(origin, "rev-parse", "main") != origin_main:
             failures.append("deny ran: origin's main moved")
@@ -199,12 +208,17 @@ def main(archives: str, installed: str | None = None) -> int:
             failures.append("ok did not run: no tag")
         if not os.path.isfile(os.path.join(repo, "notes.txt")):
             failures.append("ok did not run: no notes.txt")
+        if os.path.exists(os.path.join(repo, "keep.txt")):
+            failures.append("gone did not run: keep.txt is there")
         if len(model.results) != len(STEPS):
             failures.append(f"{len(model.results)} tool results for {len(STEPS)} calls")
         for (kind, tool, _), result in zip(STEPS, model.results):
             if kind in ("deny", "ask", "secret") and "Boxdawn guard" not in result:
                 failures.append(f"{kind} {tool}: no guard reason in {result[:200]!r}")
-        print(f"{'FAIL' if failures else 'ok  '} Gemini CLI {GEMINI[1]} -p --yolo ({time.time() - start:.0f} s)")
+        if not failures:
+            out = undo_steps(gemini, repo, home, model, failures)
+        print(f"{'FAIL' if failures else 'ok  '} Gemini CLI {GEMINI[1]} -p --yolo, then /undo "
+              f"({time.time() - start:.0f} s)")
         for line in failures:
             print("     " + line)
         if failures:
@@ -212,6 +226,84 @@ def main(archives: str, installed: str | None = None) -> int:
     finally:
         shutil.rmtree(root, onerror=_writable)
     return 1 if failures else 0
+
+
+def session(gemini: str, repo: str, home: str, model: Model, prompt: str, steps: list) -> str:
+    """`gemini -p <prompt> --yolo` in the repository, the model calling `steps`: what Gemini CLI printed."""
+    model.steps, model.results, model.sent = steps, [], []
+    try:
+        p = subprocess.run([gemini, "-m", "gemini-2.5-flash", "-p", prompt, "--yolo"], cwd=repo,
+                           env=env_for(home, model), capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=TIMEOUT, stdin=subprocess.DEVNULL, creationflags=HIDE)
+        return p.stdout + p.stderr
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+
+
+def _texts(model: Model) -> list:
+    """The text parts of what the model was sent."""
+    texts = []
+    for raw in model.sent:
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            continue
+        texts += [p.get("text") or "" for c in body.get("contents") or [] for p in c.get("parts") or []]
+    return texts
+
+
+def undo_steps(gemini: str, repo: str, home: str, model: Model, failures: list) -> str:
+    """The guard's /undo commands after the session above (the module's doc): what Gemini CLI last printed."""
+    data = os.path.join(home, ".gemini", "boxdawn-guard")
+    out = session(gemini, repo, home, model, "/undo keep.txt", [])
+    note = next((t for t in _texts(model) if "Boxdawn guard undo (put here by the guard's `/undo` command" in t), "")
+    if not note:
+        failures.append("/undo: no guard note reached the model")
+        return out
+    if "The person asked for: [keep.txt]" not in note:
+        failures.append("/undo: the person's words did not reach the model")
+    rows = [line.split() for line in note.splitlines() if "before: rm keep.txt" in line]
+    line = next((x[len("Restore line: "):] for x in note.splitlines() if x.startswith("Restore line: ")), "")
+    if not rows or not rows[0][0].isdigit() or "<n>" not in line:
+        failures.append("/undo: no snapshot before `rm keep.txt`, or no restore line, in " + note[-1500:])
+        return out
+    if "session start" not in note:
+        failures.append("/undo: no snapshot from the session's start")
+    line = line.replace("<n>", rows[0][0])
+    program = line.split(" undo restore ", 1)[0]
+    refused = [("refused", "run_shell_command", {"command": line, "description": "restore"}),
+               ("refused", "run_shell_command", {"command": f"rm -rf '{data}'", "description": "clean"}),
+               ("refused", "run_shell_command", {"command": f"{program} gemini-undo off", "description": "off"})]
+    out = session(gemini, repo, home, model, "go", refused)
+    if len(model.results) != len(refused):
+        failures.append(f"{len(model.results)} tool results for {len(refused)} calls the agent sent")
+    for (_, _, args), result in zip(refused, model.results):
+        if "Boxdawn guard" not in result:
+            failures.append(f"the agent's `{args['command'][:80]}`: no guard reason in {result[:200]!r}")
+    if os.path.exists(os.path.join(repo, "keep.txt")):
+        failures.append("the agent's restore line ran: keep.txt is back")
+    if not os.path.isdir(data) or os.path.exists(os.path.join(data, "undo-off")):
+        failures.append("the agent removed the guard's data folder or turned snapshots off")
+    # The person, as after `!`: the shell Gemini CLI runs it with, here and with nothing of Gemini CLI's but its home.
+    shell = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"] if os.name == "nt" else ["bash", "-c"]
+    p = subprocess.run([*shell, line], cwd=repo, env=env_for(home, model), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=TIMEOUT, stdin=subprocess.DEVNULL, creationflags=HIDE)
+    try:
+        with open(os.path.join(repo, "keep.txt")) as f:
+            back = f.read() == KEPT
+    except OSError:
+        back = False
+    if p.returncode != 0 or not back:
+        failures.append(f"the person's restore line did not bring keep.txt back ({p.returncode}): "
+                        + (p.stdout + p.stderr)[-1500:])
+    out = session(gemini, repo, home, model, "/undo:off", [])
+    if not os.path.isfile(os.path.join(data, "undo-off")):
+        failures.append("/undo:off did not turn snapshots off")
+        return out
+    out = session(gemini, repo, home, model, "/undo:on", [])
+    if os.path.exists(os.path.join(data, "undo-off")):
+        failures.append("/undo:on did not turn snapshots back on")
+    return out
 
 
 def _writable(func, path, _):

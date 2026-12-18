@@ -38,8 +38,13 @@ Measured with Gemini CLI 0.73.0 on Windows (PowerShell 5.1) and Linux, a stand-i
   Other changes to a `.env` are not looked at. `NODE_OPTIONS`, `BASH_ENV` and `SHELLOPTS` from a `.env`
   reach a hook too, and each could end it before it answered (measured): `hooks.json` empties them.
 
-Nothing in Gemini CLI lists or puts back snapshots, nor shows the judgment record, so neither is
-kept here (as for Copilot, Codex, Grok Build desktop, Antigravity and OpenCode).
+Undo (as for Factory Droid): on unless the data folder (`data_dir`) holds `copilot_hook.UNDO_OFF`. Gemini
+CLI waits for this hook to end before it runs the call, so the snapshot is taken here after the decision,
+in the time left (`copilot_hook.snapshot_in_time`). `start_main` is the `SessionStart` hook (the first
+snapshot and the clean-up, in the background). `undo_main` prints the note of the extension's `/undo`
+commands (`plugin-gemini/commands`), whose own fixed shell line runs it: the person's words go into the
+prompt's text, never into a shell line. The restore line the agent sends is refused (`command_hook`);
+typed after `!` it runs without this hook. Nothing shows the judgment record, so none is kept.
 """
 from __future__ import annotations
 
@@ -79,6 +84,40 @@ _ENV_FILE = re.compile(r"(?i)(?<!\w)\.env(?![\w.-])")  # `.env` in a line; not `
 _MOVES_HOME = ("this puts `GEMINI_CLI_HOME` in a `.env` file: Gemini CLI would look for its extensions, this "
                "guard among them, in another folder")
 _CANNOT_READ = "Boxdawn guard: Gemini CLI sent an input the guard cannot read; refusing"
+# In Gemini CLI's `.gemini` folder: the guard's snapshots and the file that turns them off.
+_DATA = "boxdawn-guard"
+# The line of `/undo:off` and `/undo:on` (`undo_main`), sent by the agent. As usually written: not a wall.
+_OWN_SWITCH = re.compile(r"(?i)gemini-undo[\"']?\s+[\"']?(?:off|on)\b")
+_SWITCH = "this turns the guard's snapshots off or on, which only the person's `/undo:off` and `/undo:on` do"
+_SWITCH_BY_HAND = "type `/undo:off` or `/undo:on` yourself if you mean it"
+
+
+def data_dir() -> str:
+    """The guard's folder for Gemini CLI: `.gemini/boxdawn-guard` in Gemini CLI's home folder
+    (`GEMINI_CLI_HOME` when set, as Gemini CLI's own `homedir`, 0.73.0). Not in the extension's folder:
+    an update or an uninstall removes that one whole. A change to it is refused
+    (`settings_paths._gemini_config`)."""
+    return os.path.join(os.environ.get("GEMINI_CLI_HOME") or os.path.expanduser("~"), ".gemini", _DATA)
+
+
+def _as_guard() -> str:
+    """The guard's settings for Gemini CLI, as Claude Code hands its plugin's: the data folder, returned."""
+    from boxdawn_guard.copilot_hook import undo_on
+    data = data_dir()
+    os.environ["CLAUDE_PLUGIN_DATA"] = data
+    os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "true" if undo_on(data) else "false"
+    # Gemini CLI cannot ask, so no snapshot stands in for an ask here (as for Droid).
+    os.environ["CLAUDE_PLUGIN_OPTION_UNDO_INSTEAD_OF_GIT_ASKS"] = "false"
+    os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
+    os.environ["CLAUDE_PLUGIN_OPTION_KEEP_SECRETS_OUT_OF_GREP"] = "false"  # no search changed (above)
+    os.environ["BDX_GUARD_HOST"] = "gemini"  # Gemini CLI's files are settings too (`command_guard._settings_change`)
+    return data
+
+
+def _program() -> str:
+    """This program, which the restore line runs: the extension's `dist/<build>/bdxguard` (from source,
+    Python)."""
+    return os.path.abspath(sys.executable)
 
 
 def _deny(reason: str | None) -> dict:
@@ -174,6 +213,8 @@ def _decide_shell(args: dict, cwd: str) -> dict | None:
         if said.get("permissionDecision") == "deny":
             return _deny(said.get("permissionDecisionReason"))
         by_shell.append((shell, said, rules))
+    if _OWN_SWITCH.search(command):
+        return _refused(_SWITCH, _SWITCH_BY_HAND)
     asks = counted_asks(by_shell, command) or [
         (command, shell, said, rules) for shell, said, rules in by_shell
         if shell == "PowerShell" and said.get("permissionDecision") == "ask" and rules & _READER_FAILED]
@@ -227,10 +268,7 @@ def decide(payload: dict) -> dict | None:
     cwd = payload.get("cwd")
     if not isinstance(cwd, str) or not cwd.strip():
         return _deny("Boxdawn guard: Gemini CLI did not say which folder this runs in; refusing")
-    os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "false"
-    os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
-    os.environ["CLAUDE_PLUGIN_OPTION_KEEP_SECRETS_OUT_OF_GREP"] = "false"  # no search changed (above)
-    os.environ["BDX_GUARD_HOST"] = "gemini"  # Gemini CLI's files are settings too (`command_guard._settings_change`)
+    _as_guard()
     if name == _SHELL_TOOL:
         with grep_walk.one_line():
             return _decide_shell(args, cwd)
@@ -249,9 +287,26 @@ def decide(payload: dict) -> dict | None:
     return _decide_files(_FILE_TOOLS[name], [path], cwd)
 
 
-def main() -> int:
+def _snapshot(payload: dict, out: dict | None, room: float) -> None:
+    """Undo on: a snapshot before a shell call let through (every answer here is a deny), in the `room`
+    seconds left (`copilot_hook.snapshot_in_time`)."""
+    if out is not None or payload.get("hook_event_name") != "BeforeTool" or payload.get("tool_name") != _SHELL_TOOL:
+        return
+    args = payload.get("tool_input")
+    command = args.get("command") if isinstance(args, dict) else None
+    if not isinstance(command, str):
+        return
+    from boxdawn_guard.copilot_hook import snapshot_in_time
+    snapshot_in_time({"tool_name": "PowerShell" if os.name == "nt" else "Bash", "tool_input": {"command": command},
+                      "cwd": payload.get("cwd"), "session_id": payload.get("session_id")}, None, room)
+
+
+def main(deadline: float | None = None) -> int:
+    """`deadline`: seconds from the hook's start (`hook_time.Answer`; its own by default). The decision once
+    made: past the deadline, during the snapshot, that one is given, not a deny."""
     # Not done in time (`hook_time.Answer`): a deny, as for a guard that fails.
-    answer = hook_time.Answer(lambda: _deny("Boxdawn guard: the check took too long; refusing"))
+    answer = hook_time.Answer(lambda: _deny("Boxdawn guard: the check took too long; refusing"), deadline)
+    payload = None
     try:
         # Bytes: see `command_hook.main`. `-sig`: a shell that pipes the input on may put a BOM first.
         stdin = sys.stdin
@@ -263,5 +318,50 @@ def main() -> int:
             out = decide(payload) if isinstance(payload, dict) else _deny(_CANNOT_READ)
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a command through
         out = _deny(f"Boxdawn guard: failed ({type(exc).__name__}); refusing")
+        payload = None
+    answer.decided(out or None)
+    if isinstance(payload, dict):
+        try:
+            _snapshot(payload, out, answer.left())
+        except Exception:  # noqa: BLE001 - a snapshot that fails must not stop or change a call
+            pass
     answer.say(out or None)
+    return 0
+
+
+def start_main() -> int:
+    """The `SessionStart` hook: with undo on, the project's first snapshot; with snapshots kept, the
+    clean-up of projects not used for a while. Both in the background, as Claude Code's session start
+    (`plugin/scripts/place.sh`): Gemini CLI waits for this process, not for them. Prints nothing."""
+    try:
+        stdin = sys.stdin
+        raw = stdin.buffer.read().decode("utf-8-sig") if hasattr(stdin, "buffer") else stdin.read()
+        payload = json.loads(raw or "{}")
+        cwd = payload.get("cwd") if isinstance(payload, dict) else None
+        data = _as_guard()
+        from boxdawn_guard import undo
+        from boxdawn_guard.copilot_hook import undo_on
+        if isinstance(cwd, str) and cwd.strip() and undo_on(data):
+            undo.in_background("undo-start", undo.project_of({"cwd": cwd}))
+        if os.path.isdir(os.path.join(data, "undo")):
+            undo.in_background("undo-clean")
+    except Exception:  # noqa: BLE001 - a session must open whatever happens here
+        pass
+    return 0
+
+
+def undo_main(argv: list[str]) -> int:
+    """`gemini-undo [off|on]`: the note the extension's `/undo` (no words: the person's are in the prompt's
+    text), `/undo:off` and `/undo:on` put in the prompt, each with a fixed shell line run in the project's
+    folder (`plugin-gemini/commands`)."""
+    word = argv[0] if len(argv) == 1 and argv[0] in ("off", "on") else ""
+    if hasattr(sys.stdout, "reconfigure"):  # an output that cannot show a character must not end the note
+        sys.stdout.reconfigure(errors="backslashreplace")
+    _as_guard()
+    # Gemini CLI sets it only for its hooks: here it would be from whatever started Gemini CLI.
+    os.environ.pop("CLAUDE_PROJECT_DIR", None)
+    from boxdawn_guard.copilot_hook import _undo_note
+    note = _undo_note({"cwd": os.getcwd()}, word, "Gemini CLI", "/undo", program=_program(), sep=":",
+                      by="the guard's `/undo` command")
+    sys.stdout.write(note + "\n")
     return 0

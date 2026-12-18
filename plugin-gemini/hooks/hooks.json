@@ -24,6 +24,30 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "name": "boxdawn-guard-start",
+            "type": "command",
+            "command": "set \\' ; node \"$BDX_GEMINI_EXT/scripts/gemini-hook.js\" gemini-start ; exit 0 ; \\' ; . \"$env:BDX_GEMINI_EXT\\scripts\\gemini-hook.cmd\" gemini-start",
+            "env": {
+              "BDX_GEMINI_EXT": "${extensionPath}",
+              "NODE_OPTIONS": "",
+              "BDX_PSPARSE": "",
+              "BASH_ENV": "",
+              "SHELLOPTS": "",
+              "LD_PRELOAD": "",
+              "LD_AUDIT": "",
+              "LD_LIBRARY_PATH": "",
+              "DYLD_INSERT_LIBRARIES": "",
+              "NoDefaultCurrentDirectoryInExePath": "1"
+            },
+            "timeout": 30000
+          }
+        ]
+      }
     ]
   }
 }

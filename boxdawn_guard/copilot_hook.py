@@ -99,6 +99,14 @@ def _snapshot(payload: dict, out: dict | None, room: float) -> None:
     data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
     if isinstance(command, str) and data_dir and _restore_line_pattern(data_dir).fullmatch(command):
         return  # the note's own restore line: the restore takes its own snapshot first
+    snapshot_in_time(claude, out, room)
+
+
+def snapshot_in_time(claude: dict, out: dict | None, room: float) -> None:
+    """`_snapshot` for a shell call as Claude Code's hook gets it (`gemini_hook` too), `out` the
+    decision as `permissionDecision`."""
+    command = (claude.get("tool_input") or {}).get("command")
+    data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
     from boxdawn_guard import command_hook, undo
     if room >= undo.HOOK_BUDGET + undo.LOG_WAIT + _SNAPSHOT_MARGIN:
         command_hook._snapshot_before(claude, {"hookSpecificOutput": out} if out else None)
@@ -151,14 +159,15 @@ def _quoted(path: str) -> str:
     return "'" + path.replace("'", "'\\''") + "'"
 
 
-def _restore_head(data_dir: str) -> str:
-    program = os.path.join(data_dir, "current", "bdxguard.exe")
+def _restore_head(data_dir: str, program: str | None = None) -> str:
+    """`program`: the guard program the line runs; by default the copy in the data folder."""
+    program = program or os.path.join(data_dir, "current", "bdxguard.exe")
     return f"{'& ' if os.name == 'nt' else ''}{_quoted(program)} undo restore "
 
 
-def _restore_line_pattern(data_dir: str) -> re.Pattern:
+def _restore_line_pattern(data_dir: str, program: str | None = None) -> re.Pattern:
     """The restore line the note gives, with a number and a project in place."""
-    return re.compile(rf"[ \t]*{re.escape(_restore_head(data_dir))}[0-9]+ {_QUOTED_WORD}[ \t]*")
+    return re.compile(rf"[ \t]*{re.escape(_restore_head(data_dir, program))}[0-9]+ {_QUOTED_WORD}[ \t]*")
 
 
 def _listed(project: str) -> str:
@@ -197,9 +206,12 @@ def droid_prompt_context(payload: dict) -> str | None:
     return _undo_note(payload, (asked.group(1) or "").strip().lower(), "Factory Droid", "/undo")
 
 
-def _undo_note(payload: dict, word: str, host: str, command: str) -> str:
-    """The note for the undo skill or command, run with `word` (the person's words, in small letters)."""
-    head = "Boxdawn guard undo (put here by the guard's prompt hook, not typed by the person):"
+def _undo_note(payload: dict, word: str, host: str, command: str, *, program: str | None = None,
+               sep: str = " ", by: str = "the guard's prompt hook") -> str:
+    """The note for the undo skill or command, run with `word` (the person's words, in small letters).
+    `program`: the one the restore line runs (`_restore_head`); `sep`: between the command and `off` or
+    `on` as the person types them; `by`: what put the note in the prompt."""
+    head = f"Boxdawn guard undo (put here by {by}, not typed by the person):"
     try:
         data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
         if not data_dir:
@@ -208,10 +220,10 @@ def _undo_note(payload: dict, word: str, host: str, command: str) -> str:
         if word == "off":
             os.makedirs(data_dir, exist_ok=True)
             with open(off, "w", encoding="utf-8") as f:
-                f.write(f"Snapshots in {host} turned off with {command} off.\n"
-                        f"Run {command} on, or delete this file, to turn them back on.\n")
+                f.write(f"Snapshots in {host} turned off with {command}{sep}off.\n"
+                        f"Run {command}{sep}on, or delete this file, to turn them back on.\n")
             return (f"{head}\nSnapshots are now off: no snapshot is taken before the next commands. The ones "
-                    f"taken so far stay and can still be put back. {command} on turns them back on.")
+                    f"taken so far stay and can still be put back. {command}{sep}on turns them back on.")
         if word == "on":
             if os.path.exists(off):
                 os.remove(off)
@@ -223,12 +235,12 @@ def _undo_note(payload: dict, word: str, host: str, command: str) -> str:
         refused = undo._refused(project, data_dir)
         return "\n".join([
             head,
-            f"Snapshots: {'on' if undo_on(data_dir) else f'off ({command} on turns them back on)'}"
+            f"Snapshots: {'on' if undo_on(data_dir) else f'off ({command}{sep}on turns them back on)'}"
             + (f", but none are taken in this folder: it is {refused}" if refused else "")
             + (". The person's words were not `off` or `on`, so snapshots were not turned off or on: only "
-               f"`{command} off` and `{command} on` do that" if word else ""),
+               f"`{command}{sep}off` and `{command}{sep}on` do that" if word else ""),
             f"Project folder: {project}",
-            f"Restore line: {_restore_head(data_dir)}<n> {_quoted(project)}",
+            f"Restore line: {_restore_head(data_dir, program)}<n> {_quoted(project)}",
             "Snapshot list (`undo list`):",
             _listed(project),
         ])

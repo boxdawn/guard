@@ -8,6 +8,10 @@ const fs = require("fs");
 const path = require("path");
 
 const DENY = JSON.stringify({ decision: "deny", reason: "Boxdawn guard: the guard program did not answer; refusing" });
+// `gemini-start` (SessionStart) starts the guard's background work and has nothing to refuse: a failure there
+// prints nothing. Anything else is the BeforeTool hook.
+const SUB = process.argv[2] === "gemini-start" ? "gemini-start" : "gemini-hook";
+const FAILED = SUB === "gemini-start" ? "" : DENY;
 // A Windows on ARM runs the x64 build; so does a Mac under Rosetta, whose node says x64.
 const BUILDS = {
   "win32-x64": "windows-x64/bdxguard.exe", "win32-arm64": "windows-x64/bdxguard.exe",
@@ -24,25 +28,25 @@ function finish(out) {
 
 function main() {
   const build = BUILDS[`${process.platform}-${process.arch}`];
-  if (!build) return finish(DENY);
+  if (!build) return finish(FAILED);
   const exe = path.join(__dirname, "..", "dist", build);
   if (process.platform !== "win32") {
     try { fs.accessSync(exe, fs.constants.X_OK); } catch { try { fs.chmodSync(exe, 0o755); } catch { /* spawn says */ } }
   }
   const input = fs.readFileSync(0);
-  const child = spawn(exe, ["gemini-hook"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
-  setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } finish(DENY); }, 15000);
+  const child = spawn(exe, [SUB], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } finish(FAILED); }, 15000);
   const chunks = [];
-  child.on("error", () => finish(DENY));
+  child.on("error", () => finish(FAILED));
   child.stdin.on("error", () => { /* it may end without reading all of it: its exit code says */ });
   child.stdout.on("data", (chunk) => chunks.push(chunk));
   child.on("close", (code) => {
-    if (code !== 0) return finish(DENY);  // killed (no code) or crashed, on Windows a negative code
+    if (code !== 0) return finish(FAILED);  // killed (no code) or crashed, on Windows a negative code
     const out = Buffer.concat(chunks).toString("utf8");
-    try { if (out.trim()) JSON.parse(out); } catch { return finish(DENY); }  // half an answer
+    try { if (out.trim()) JSON.parse(out); } catch { return finish(FAILED); }  // half an answer
     return finish(out);
   });
   child.stdin.end(input);
 }
 
-try { main(); } catch { finish(DENY); }
+try { main(); } catch { finish(FAILED); }
