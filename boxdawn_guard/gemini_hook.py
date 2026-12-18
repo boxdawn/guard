@@ -54,7 +54,7 @@ import re
 import shlex
 import sys
 
-from boxdawn_guard import ancestors, grep_walk, hook_time
+from boxdawn_guard import ancestors, copilot_hook, grep_walk, hook_time
 
 _SHELL_TOOL = "run_shell_command"
 _FILE_TOOLS = {"read_file": "Read", "write_file": "Write", "replace": "Edit"}
@@ -86,10 +86,6 @@ _MOVES_HOME = ("this puts `GEMINI_CLI_HOME` in a `.env` file: Gemini CLI would l
 _CANNOT_READ = "Boxdawn guard: Gemini CLI sent an input the guard cannot read; refusing"
 # In Gemini CLI's `.gemini` folder: the guard's snapshots and the file that turns them off.
 _DATA = "boxdawn-guard"
-# The line of `/undo:off` and `/undo:on` (`undo_main`), sent by the agent. As usually written: not a wall.
-_OWN_SWITCH = re.compile(r"(?i)gemini-undo[\"']?\s+[\"']?(?:off|on)\b")
-_SWITCH = "this turns the guard's snapshots off or on, which only the person's `/undo:off` and `/undo:on` do"
-_SWITCH_BY_HAND = "type `/undo:off` or `/undo:on` yourself if you mean it"
 
 
 def data_dir() -> str:
@@ -213,8 +209,9 @@ def _decide_shell(args: dict, cwd: str) -> dict | None:
         if said.get("permissionDecision") == "deny":
             return _deny(said.get("permissionDecisionReason"))
         by_shell.append((shell, said, rules))
-    if _OWN_SWITCH.search(command):
-        return _refused(_SWITCH, _SWITCH_BY_HAND)
+    if copilot_hook.OWN_SWITCH.search(command):  # the line of `/undo:off` and `/undo:on`, sent by the agent
+        words = ("/undo:off", "/undo:on")
+        return _refused(copilot_hook.SWITCH.format(*words), copilot_hook.SWITCH_BY_HAND.format(*words))
     asks = counted_asks(by_shell, command) or [
         (command, shell, said, rules) for shell, said, rules in by_shell
         if shell == "PowerShell" and said.get("permissionDecision") == "ask" and rules & _READER_FAILED]

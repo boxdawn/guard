@@ -198,6 +198,7 @@ def test_the_restore_line_is_refused_for_the_person_to_type_after_the_bang(proje
     "& 'C:\\Users\\me\\.gemini\\extensions\\boxdawn-guard\\dist\\windows-x64\\bdxguard.exe' gemini-undo off",
     "\"$HOME/.gemini/extensions/boxdawn-guard/dist/linux-x64/bdxguard\" gemini-undo on",
     "bdxguard gemini-undo 'off'",
+    "bdxguard copilot-prompt < p.json",  # one pattern for every host that has the file
 ])
 def test_the_agent_cannot_turn_snapshots_off_or_on(monkeypatch, capsys, tmp_path, line):
     out = gemini_hook.decide(_shell(str(tmp_path), line))

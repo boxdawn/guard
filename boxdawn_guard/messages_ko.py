@@ -193,6 +193,19 @@ _TABLE = (
     ("`{}` changes `{}`, a Claude Code settings or plugin file: a change there can turn hooks, plugins and this "
      "guard off",
      "`{0}`: Claude Code 설정·플러그인 파일을 바꿉니다: `{1}`. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
+    ("`{}` is a Copilot CLI settings or plugin file: a change there can turn hooks, plugins and this guard off",
+     "`{0}`: Copilot CLI 설정·플러그인 파일입니다. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
+    ("`{}` changes `{}`, a Copilot CLI settings or plugin file: a change there can turn hooks, plugins and this "
+     "guard off",
+     "`{0}`: Copilot CLI 설정·플러그인 파일을 바꿉니다: `{1}`. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
+    ("`copilot {}` turns a Copilot CLI plugin off in the sessions after this one; this guard is one",
+     "`copilot {0}`: 다음 세션부터 Copilot CLI 플러그인을 끕니다 (이 차단기도 플러그인입니다)"),
+    ("`copilot config` changes a setting known only at run time: one can turn Copilot CLI's hooks and plugins, this "
+     "guard among them, off",
+     "`copilot config` 가 실행할 때에야 알 수 있는 설정을 바꿉니다. Copilot CLI 의 훅·플러그인과 이 차단기를 끄는 설정일 수 있습니다"),
+    ("`copilot config` changes `{}`, a setting that can turn Copilot CLI's hooks and plugins, this guard among them, "
+     "off",
+     "`copilot config` 가 `{0}` 설정을 바꿉니다. Copilot CLI 의 훅·플러그인과 이 차단기를 끌 수 있는 설정입니다"),
     ("`{}` is a Factory Droid settings or plugin file: a change there can turn hooks, plugins and this guard off",
      "`{0}`: Factory Droid 설정·플러그인 파일입니다. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
     ("`{}` changes `{}`, a Factory Droid settings or plugin file: a change there can turn hooks, plugins and this "
@@ -214,14 +227,18 @@ _TABLE = (
     ("this changes `{}`, a Gemini CLI settings or extension file: a change there can turn hooks, extensions and this "
      "guard off",
      "Gemini CLI 설정·확장 파일을 바꿉니다: `{0}`. 바꾸면 훅·확장과 이 차단기가 꺼질 수 있습니다"),
+    ("`{}` is in this guard's data folder: a change there can turn its snapshots off or spoil them",
+     "`{0}`: 차단기의 데이터 폴더 안입니다. 바꾸면 사본 뜨기가 꺼지거나 사본이 망가질 수 있습니다"),
+    ("`{}` changes `{}`, in this guard's data folder: a change there can turn its snapshots off or spoil them",
+     "`{0}`: 차단기의 데이터 폴더 안을 바꿉니다: `{1}`. 바꾸면 사본 뜨기가 꺼지거나 사본이 망가질 수 있습니다"),
+    ("this turns the guard's snapshots off or on, which only the person's `{}` and `{}` do",
+     "차단기의 사본 뜨기를 끄거나 켭니다. 이건 사람이 치는 `{0}`·`{1}` 만 합니다"),
+    ("type `{}` or `{}` yourself if you mean it", "하려면 `{0}` 나 `{1}` 을 직접 치세요"),
     ("this puts `GEMINI_CLI_HOME` in a `.env` file: Gemini CLI would look for its extensions, this guard among them, "
      "in another folder",
      "`.env` 파일에 `GEMINI_CLI_HOME` 을 넣습니다. 그러면 Gemini CLI 가 이 차단기를 비롯한 확장을 다른 폴더에서 찾습니다"),
     ("`gemini extensions {}` turns a Gemini CLI extension off in the sessions after this one; this guard is one",
      "`gemini extensions {0}`: 다음 세션부터 Gemini CLI 확장을 끕니다 (이 차단기도 확장입니다)"),
-    ("this turns the guard's snapshots off or on, which only the person's `/undo:off` and `/undo:on` do",
-     "차단기의 사본 뜨기를 끄거나 켭니다. 이건 사람이 치는 `/undo:off`·`/undo:on` 만 합니다"),
-    ("type `/undo:off` or `/undo:on` yourself if you mean it", "하려면 `/undo:off` 나 `/undo:on` 을 직접 치세요"),
     ("Gemini CLI's own prompt would set aside the deny rules of your Gemini CLI policy, so the guard cannot ask you: "
      "type it yourself after `!` (Gemini CLI's shell mode) if you mean it",
      "Gemini CLI 의 확인 창은 직접 정한 Gemini CLI 정책의 거절 규칙까지 넘어가므로, 이 차단기가 대신 물을 수 없습니다. "

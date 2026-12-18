@@ -29,7 +29,8 @@ from boxdawn_guard import block_log, copilot_hook, hook_time, judgment_log, mess
 from boxdawn_guard.command_guard import Verdict, evaluate, evaluate_file_tool
 from boxdawn_guard.rules_bundle import load_stored
 from boxdawn_guard.powershell_guard import evaluate_powershell
-from boxdawn_guard.settings_paths import WRITING_TOOLS, claude_dirs as _claude_dirs, writes_droid_off, writes_guard_off
+from boxdawn_guard.settings_paths import (WRITING_TOOLS, claude_dirs as _claude_dirs, writes_copilot_off,
+                                          writes_droid_off, writes_guard_off)
 
 
 # Reading with these is no less a read, but they get no `onFailure: block`: a
@@ -421,6 +422,8 @@ def decide(payload: dict) -> dict | None:
 def _decide(payload: dict) -> dict | None:
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
+    if _from_droid(payload):
+        os.environ["BDX_GUARD_HOST"] = "droid"  # its data folder is held (`settings_paths.data_host`)
     if tool == _DROID_PATCH:
         files = _patch_files(tool_input)
         if files is None:
@@ -432,7 +435,8 @@ def _decide(payload: dict) -> dict | None:
         cwd = cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()
         home = os.path.expanduser("~")
         if not deleted and not any(writes_guard_off(p, cwd=cwd, home=home, claude_dirs=_claude_dirs())
-                                   or writes_droid_off(p, cwd=cwd, home=home) for p in written):
+                                   or writes_droid_off(p, cwd=cwd, home=home)
+                                   or writes_copilot_off(p, cwd=cwd, home=home) for p in written):
             return None  # an ordinary change, as for `Write`
     elif tool in _FILE_TOOLS:
         if tool in WRITING_TOOLS and not isinstance(tool_input, dict):
@@ -446,7 +450,8 @@ def _decide(payload: dict) -> dict | None:
             cwd = cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()
             home = os.path.expanduser("~")
             if not any(writes_guard_off(p, cwd=cwd, home=home, claude_dirs=_claude_dirs())
-                       or writes_droid_off(p, cwd=cwd, home=home) for p in paths):
+                       or writes_droid_off(p, cwd=cwd, home=home) or writes_copilot_off(p, cwd=cwd, home=home)
+                       for p in paths):
                 return None
         else:
             paths = [g for p in paths if isinstance(p, str) for g in _globs(p.strip())]
@@ -458,6 +463,12 @@ def _decide(payload: dict) -> dict | None:
         return None
     elif not isinstance(tool_input.get("command"), str):
         return None
+    elif _from_droid(payload) and copilot_hook.OWN_SWITCH.search(tool_input["command"]):
+        words = ("/undo off", "/undo on")
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": "Boxdawn guard: " + _said(
+                                           [copilot_hook.SWITCH.format(*words),
+                                            copilot_hook.SWITCH_BY_HAND.format(*words)], ())}}
     data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
     block_log.prune(data_dir)
     judgment_log.prune(data_dir)

@@ -21,8 +21,9 @@ def _no_settings_of_this_machine(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(command_hook, "_system_is_korean", lambda: False)  # not this machine's language either
     # Unset, as Claude Code leaves it for a user who never chose; recorded so that a test that
     # sets it some other way (the Copilot hook writes it) cannot pass it on to the next test.
+    # So is the host a hook says it judges for (`settings_paths._HOST`).
     for name in ("CLAUDE_PLUGIN_OPTION_UNDO", "CLAUDE_PLUGIN_OPTION_UNDO_INSTEAD_OF_GIT_ASKS",
-                 "CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"):
+                 "CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG", "BDX_GUARD_HOST"):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
 

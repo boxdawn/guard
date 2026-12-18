@@ -1142,6 +1142,13 @@ class _PowerShell:
             return "unknown"  # C:file is relative to that drive's own current directory
         return self.j._where(t, removes_link)
 
+    def _made_in_data(self, target: Value) -> None:
+        """As `command_guard._Judge._made_in_data`, for a path PowerShell reads: one of another provider, or relative
+        to a drive's own folder (`C:x`), is not judged."""
+        t = _native_path(target)
+        if t is not None and not _provider(t) and not re.match(r"^[A-Za-z]:(?![\\/])", t):
+            self.j._made_in_data(t)
+
     def _dotnet(self, text: str) -> None:
         """`[IO.File]::Delete(...)` is no command, so the reader lists nothing: the text is read here. A write to a
         path known only at run time gets no decision: scripts do that a lot; one in a double-quoted string of names
@@ -1640,6 +1647,9 @@ class _PowerShell:
         a directory already there is kept."""
         kind = (b.get("itemtype") or ["File"])[0]
         names = b.get("name")
+        for p in self._targets(c, b, "path") or ["."]:
+            named = None if p is None or (names and names[0] is None) else p.rstrip("/\\") + "/" + names[0] if names else p
+            self._made_in_data(named)
         if kind and "hardlink".startswith(kind.lower()):
             # one more name of the same file: a write through it changes that file
             for v in b.get("value") or [None]:
