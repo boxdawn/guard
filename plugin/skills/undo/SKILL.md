@@ -1,6 +1,6 @@
 ---
 name: undo
-description: Show the guard's snapshots of this project and put one back, to bring back files an earlier command deleted or changed.
+description: Show the guard's snapshots of this project and put one back, to bring back files an earlier command deleted or changed. Part of the Boxdawn guard plugin, which takes the snapshots.
 disable-model-invocation: true
 allowed-tools: Bash("${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe" undo list *)
 ---
@@ -17,4 +17,4 @@ The guard's program is `${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe` (the same na
    `"${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe" undo restore <n> "<project folder>"`
    The guard asks the person to approve this line; that is expected. If it is refused instead (a mode that does not ask), do not write the line another way: give the person the line to run themselves, with `!` in front. Report what the command printed, in their language. Going back takes a snapshot of the state just before it, so a restore can itself be undone with the number it prints.
 
-If the list says there are no snapshots, or the program is not there, say so plainly. Snapshots are on by default and are turned off with `undo` in `/plugin`; they cover files inside the project folder only, not its .git folder, node_modules and similar folders, Python virtual environments the project does not track, files over 50 MB, databases or anything outside the folder.
+If the list says there are no snapshots, or the program is not there, say so plainly. The program and the snapshots come with the Boxdawn guard plugin: when the program is not there, say that this skill needs the plugin, installed as https://github.com/boxdawn/guard describes. Snapshots are on by default and are turned off with `undo` in `/plugin`; they cover files inside the project folder only, not its .git folder, node_modules and similar folders, Python virtual environments the project does not track, files over 50 MB, databases or anything outside the folder.

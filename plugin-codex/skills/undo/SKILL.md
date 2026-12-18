@@ -1,11 +1,11 @@
 ---
 name: undo
-description: Show the guard's snapshots of this project and the line that puts one back, to bring back files an earlier command deleted or changed.
+description: Show the guard's snapshots of this project and the line that puts one back, to bring back files an earlier command deleted or changed. Part of the Boxdawn guard plugin, which takes the snapshots.
 ---
 
 Boxdawn guard keeps a snapshot of the project's files before each shell command. Help the person bring files back from one.
 
-The guard has already put what you need into this conversation, in a note that starts with "Boxdawn guard undo": the snapshot list, the project folder and the line that restores a snapshot. Work only from that note. Do not run `undo list` yourself and do not look for the guard's program anywhere. If the note is not there, tell the person the guard's note is missing (it comes only when their message starts with `$boxdawn-guard:undo`) and stop.
+The guard has already put what you need into this conversation, in a note that starts with "Boxdawn guard undo": the snapshot list, the project folder and the line that restores a snapshot. Work only from that note. Do not run `undo list` yourself and do not look for the guard's program anywhere. If the note is not there, tell the person the guard's note is missing (it comes only when their message starts with `$boxdawn-guard:undo`) and stop; the note and the snapshots come with the Boxdawn guard plugin, so if it may not be installed, say that this skill needs it, installed as https://github.com/boxdawn/guard describes.
 
 The person's words, if any, follow `$boxdawn-guard:undo` in their message. If they were `off` or `on`, the note says what the guard did: tell them in their language and stop. If they asked in other words to turn snapshots off or on, the note says nothing was turned off or on: tell them so, give them the exact words to type, and stop.
 
