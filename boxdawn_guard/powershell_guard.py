@@ -210,6 +210,8 @@ _WMI_FILE_METHODS = frozenset({"delete", "deleteex", "rename", "copy", "copyex"}
 # `+=`, through a variable holding the type) or its setter named (`SetCurrentDirectory`, `set_CurrentDirectory`).
 _NET_CWD = re.compile(r"(?i)currentdirectory['\"]?\s*[-+*/%]?=(?!=)|\bset_?currentdirectory\b")
 _ROOTED = re.compile(r"^(?:[A-Za-z]:[\\/]|[\\/~])")
+# Built-in functions that change the folder: `cd..` is `Set-Location ..`.
+_CD_FUNCTIONS = {"cd..": "..", "cd\\": "\\", "cd~": "~"}
 # A line that may make any command another (`${function:Get-Item} = …`, `New-Item function:x`, a lookup action).
 _DEFINES_ANY = re.compile(r"(?i)\bfunction:|command(?:lookup|notfound)action")
 # A line that may set a variable some way `_collect_env` does not read.
@@ -832,21 +834,50 @@ class _PowerShell:
     def _collect_workdirs(self, commands: list, depth: int = 0) -> list:
         j = self.j
         dirs = list(j.workdirs) if depth and j.workdirs else [j.cwd]
+        pushed = False
         for c in commands:
-            name = _canonical(c["name"])
-            if name not in ("set-location", "push-location"):
+            if _canonical(c["name"]) in ("pop-location", "popd"):
+                if not pushed:
+                    dirs.append(None)  # back to a folder an earlier line put on the stack
+                continue  # else back to one the line was in
+            targets = self._location_targets(c)
+            if targets is None:
                 continue
-            b = self._bind(c, name)
-            targets = b.get("path") or b.get("literalpath")
-            if not targets:
-                dirs.append(j.home)
-                continue
-            t = _native_path(targets[0])
-            if t is None or _provider(t) or re.search(r"[*?\[]", t):
-                dirs.append(None)
-            else:
-                dirs += [j._absolute(t, j.cwd), j._absolute(t, dirs[-1] or j.cwd)]
+            pushed = pushed or _canonical(c["name"]) == "push-location"
+            for t in targets:
+                if t is None:
+                    dirs.append(None)
+                else:
+                    dirs += [j._absolute(t, j.cwd), j._absolute(t, dirs[-1] or j.cwd)]
         return dirs
+
+    def _location_targets(self, c: dict) -> Optional[list]:
+        """The folders a command that changes the folder may leave the line in, as paths to join with the
+        folder it runs in (`~` for the home folder), None for one known only at run time; None when the
+        command changes no folder. `cd..`, `cd\\` and PowerShell 7's `cd~` are built-in functions that do;
+        `D:` goes to the folder that drive was last in. PowerShell 7 takes an empty path for the home folder
+        (5.1 stays, or fails on `$null`) and `-`, `+` for the folders before and after in its history."""
+        raw = (c["name"] or "").lower()
+        if raw in _CD_FUNCTIONS:
+            return [_CD_FUNCTIONS[raw]]
+        if re.fullmatch(r"[a-z]:", raw):
+            return [None]
+        name = _canonical(c["name"])
+        if name not in ("set-location", "push-location"):
+            return None
+        b = self._bind(c, name)
+        targets = b.get("path") or b.get("literalpath")
+        if not targets:
+            return ["~"]
+        t = _native_path(targets[0])
+        if t is None or t in ("-", "+") or _provider(t) or re.search(r"[*?\[]", t):
+            return [None]
+        if re.match(r"[A-Za-z]:(?![\\/])", t) or any(
+                s != s.rstrip(" .") and s not in (".", "..") for s in re.split(r"[\\/]", t)):
+            return [None]  # `C:..\..` from that drive's folder; Windows takes off a part's last blanks and dots
+        if not t.strip() or t == "$null":
+            return ["~", "."]
+        return ["~/" + t[2:] if t.startswith("~\\") else t]
 
     # commands ───────────────────────────────────────────────────────────
     def _command(self, c: dict, depth: int) -> None:

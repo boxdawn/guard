@@ -625,3 +625,37 @@ def test_a_program_started_by_dotnet_or_com_is_judged_as_start_process(command):
 def test_these_are_not_asked(command):
     v = judge(command)
     assert v.decision is None, v.reasons
+
+
+@needs_helper
+@pytest.mark.parametrize("command", [
+    r"cd..; Remove-Item -Recurse -Force .\x",  # built-in functions that change the folder
+    r"cd\; Remove-Item -Recurse -Force .\x",
+    r"cd~; Remove-Item -Recurse -Force .\Documents",
+    r"D:; Remove-Item -Recurse -Force .\x",
+    r"cd ''; Remove-Item -Recurse -Force .\Documents",  # PowerShell 7: the home folder
+    r"cd $null; Remove-Item -Recurse -Force .\Documents",
+    r"Set-Location -LiteralPath ''; Remove-Item -Recurse -Force .\Documents",
+    r"chdir ''; rm.exe -rf .\Documents",
+    r"cd '~\Saved Games\..'; Remove-Item -Recurse -Force .\.ssh",
+    r"pushd '~\a b\..'; rm.exe -rf .\Documents",
+    r"cd -; Remove-Item -Recurse -Force .\x",  # PowerShell 7: the folder before
+    r"cd +; Remove-Item -Recurse -Force .\x",
+    r"popd; Remove-Item -Recurse -Force .\x",  # a folder an earlier line put on the stack
+    r"cd C:..\..; rm.exe -rf me",  # from the folder drive C: is in
+    r"cd '.. '; rm.exe -rf Documents",
+])
+def test_a_folder_change_the_line_makes_is_followed(command):
+    assert judge(command).decision is not None
+
+
+@needs_helper
+@pytest.mark.parametrize("command", [
+    r"cd..",
+    r"cd C:\work\proj\web; Remove-Item -Recurse -Force .\dist",
+    r"cd ~\..\..\work\proj; Remove-Item -Recurse -Force .\dist",
+    r"pushd web; Remove-Item -Recurse -Force .\dist; popd; Remove-Item -Recurse -Force .\build",
+])
+def test_a_folder_change_inside_the_project_is_not_asked(command):
+    v = judge(command)
+    assert v.decision is None, v.reasons
