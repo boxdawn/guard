@@ -501,8 +501,127 @@ def test_an_items_own_method_inside_the_project_or_on_no_item_is_not_asked(comma
 
 @needs_helper
 def test_a_crash_reading_item_methods_leaves_the_rest_of_the_line_read(monkeypatch):
-    def crash(self, text, tree):
+    def crash(self, text, tree, depth):
         raise ValueError("x")
     monkeypatch.setattr(powershell_guard._PowerShell, "_item_methods", crash)
     v = judge(r"powershell -c 'Get-Date'; Remove-Item -Recurse -Force C:\x")
     assert v.decision == "deny" and {"rm.outside", "guard.crashed"} <= {f.rule for f in v.findings}
+
+
+@needs_helper
+@pytest.mark.parametrize("command", [
+    # the method named another way
+    r"(Get-Item C:\Users\me\Documents).'Delete'($true)",
+    r"(Get-Item C:\Users\me\Documents).Delete.Invoke($true)",
+    r"ForEach-Object -InputObject (Get-Item C:\Users\me\Documents) -MemberName Delete -ArgumentList $true",
+    # the type named another way
+    r"$t = [IO.Directory]; $t::Delete('C:\Users\me\Documents', $true)",
+    r"([type]'IO.Directory')::Delete('C:\Users\me\Documents', $true)",
+    r"[IO.Directory]::'Delete'('C:\Users\me\Documents', $true)",
+    r"[IO.Directory]::Delete.Invoke('C:\Users\me\Documents', $true)",
+    "using namespace System.IO\n[Directory]::Delete('C:\\Users\\me\\Documents', $true)",
+    r"[System.IO.Directory, mscorlib]::Delete('C:\Users\me\Documents', $true)",
+    # writers
+    r"[IO.File]::Open('C:\Users\me\.bashrc', 'Truncate').Close()",
+    r"[IO.FileStream]::new('C:\Users\me\.bashrc', [IO.FileMode]::Create).Close()",
+    r"(New-Object IO.StreamWriter 'C:\Users\me\.bashrc').Close()",
+    r"([IO.FileInfo]'C:\Users\me\.bashrc').CreateText().Close()",
+    "[IO.File]::WriteAllText(\u2018C:\\Users\\me\\.bashrc\u2019, 'x')",
+    r'[IO.File]::WriteAllText("$HOME\.bashrc", "x")',
+    r'[IO.Directory]::Delete("`C:\Users\me\Documents", $true)',
+    # Visual Basic, COM, WMI
+    r"[Microsoft.VisualBasic.FileIO.FileSystem]::WriteAllText('C:\Users\me\.bashrc', 'x', $false)",
+    r"[Microsoft.VisualBasic.FileSystem]::Kill('C:\Users\me\Documents\*')",
+    r"$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.GetFolder('C:\Users\me\Documents').Move('C:\Users\me\x')",
+    r"$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.CreateTextFile('C:\Users\me\.bashrc', $true).Close()",
+    r"(New-Object -ComObject Shell.Application).Namespace('C:\Users\me\x').MoveHere('C:\Users\me\Documents')",
+    r"Invoke-CimMethod -Query 'SELECT * FROM CIM_DataFile' -MethodName Delete",
+    # items handed on, or made
+    r"Get-ChildItem . -File | Select-Object -First 1 | ForEach-Object { $_.CopyTo('C:\Users\me\.bashrc', $true) }",
+    r"(Get-ChildItem . -File)[0].CopyTo('C:\Users\me\.bashrc', $true)",
+    r"(New-Item -Force -ItemType File .\k -Value 'x').CopyTo('C:\Users\me\.ssh\authorized_keys', $true)",
+    # what this line may make another command, another block's `$_`, or another value
+    r"function Sort-Object { Get-Item ~ }; Get-Item .\x | Sort-Object | ForEach-Object { $_.Delete($true) }",
+    r"${function:Get-Item} = { Get-ChildItem ~ }; (Get-Item .\x).Delete($true)",
+    r"$o = Get-Item ~; Get-Item .\x | ForEach-Object { switch ($o) { default { $_.Delete($true) } } }",
+    r"$o = Get-Item ~; Get-Item .\x | ForEach-Object { $o.ForEach({ $_.Delete($true) }) }",
+    r"Get-Item .\x | ForEach-Object { 1 }; filter f { $_.Delete($true) }; Get-Item ~ | f",
+    r"$d = Get-Item .\x; Set-Item variable:d (Get-Item ~); $d.Delete($true)",
+    r"[Environment]::CurrentDirectory = 'C:\Users\me'; [IO.Directory]::Delete('Documents', $true)",
+    r"[IO.Directory]::SetCurrentDirectory('C:\Users\me'); ([IO.DirectoryInfo]'Documents').Delete($true)",
+    r"$s = New-Object -ComObject WScript.Shell; $s.CurrentDirectory = 'C:\Users\me'; $fso = New-Object -ComObject Scripting.FileSystemObject; $fso.GetFolder('Documents').Delete($true)",
+    r"[Environment]::set_CurrentDirectory('C:\Users\me'); $fso = New-Object -ComObject Scripting.FileSystemObject; $fso.GetFolder('Documents').Delete($true)",
+    r"[Environment]::CurrentDirectory += '\..'; [IO.Directory]::Delete('Documents', $true)",
+    r"$e = [Environment]; $e::CurrentDirectory = 'C:\Users\me'; [IO.Directory]::Delete('Documents', $true)",
+    r"[IO.Directory]::SetCurrentDirectory.Invoke('C:\Users\me'); [IO.File]::Delete('.bashrc')",
+    r"$x = Get-ChildItem .\build; $x.SetValue((Get-Item C:\Users\me\Documents), 0); $x[0].Delete($true)",
+    r"$x = Get-ChildItem .\build; [Array]::Copy(@(Get-Item C:\Users\me\Documents), $x, 1); $x[0].Delete($true)",
+    r"$x = Get-ChildItem .\build; [Array]::Copy(@(Get-Item C:\Users\me\Documents), $x, 1); $x.Delete($true)",
+    # opened with no access given: to read and write
+    r"[IO.File]::Open('C:\Users\me\.bashrc', 'Open').SetLength(0)",
+    r"[IO.FileStream]::new('C:\Users\me\.bashrc', 'Open').SetLength(0)",
+    r"(Get-Item 'C:\Users\me\.bashrc').Open('Open').SetLength(0)",
+    # strings read as PowerShell reads them
+    "${a\u2019} = 1; [IO.Directory]::Delete('C:\\Users\\me\\Documents', $true)",
+    "${a'} = 1; (Get-Item 'C:\\Users\\me\\Documents').Delete($true)",
+    "$x = \"${a\"}\"; (Get-Item 'C:\\Users\\me\\Documents').Delete($true)",
+    "${a`}'} = 1; (Get-Item 'C:\\Users\\me\\Documents').Delete($true)",
+    "$x = @\"\na \"@ '\n\"@\n(Get-Item ~).Delete($true)",
+    r"Write-Output x@'y'; (Get-Item ~).Delete($true)",
+    "$s = \u201cit's\u201d; (Get-Item ~).Delete($true)",
+    # code run without a command
+    r"[scriptblock]::Create('(Get-Item ~).Delete($true)').Invoke()",
+    r"$ExecutionContext.InvokeCommand.InvokeScript('(Get-Item ~).Delete($true)')",
+])
+def test_an_items_method_read_another_way_asks(command):
+    v = judge(command)
+    assert (v.decision, sorted({f.rule for f in v.findings})) == ("ask", ["dotnet.outside"]), v.reasons
+
+
+@needs_helper
+@pytest.mark.parametrize("command, rule", [
+    (r"$m = 'Delete'; (Get-Item ~).$m($true)", "name.runtime"),
+    (r"(Get-Item ~).PSObject.Methods['Delete'].Invoke($true)", "name.runtime"),
+    (r"$d = Get-Item ~; $d.GetType().GetMethod('Delete', [type[]]@([bool])).Invoke($d, @($true))", "name.runtime"),
+    (r"$m = 'Delete'; (Get-Item ~).ForEach($m, $true)", "name.runtime"),
+    (r"Get-Item ~ | ForEach-Object -MemberName $m", "name.runtime"),
+    (r"[Diagnostics.Process]::Start($psi)", "name.runtime"),
+    (r"Add-Type 'public static class Z { }'", "code.inline_unknown_language"),
+    (r"Add-Type -Name W -MemberDefinition 'public static extern bool X();'", "code.inline_unknown_language"),
+])
+def test_a_method_or_code_known_only_at_run_time_asks(command, rule):
+    v = judge(command)
+    assert (v.decision, sorted({f.rule for f in v.findings})) == ("ask", [rule]), v.reasons
+
+
+@needs_helper
+@pytest.mark.parametrize("command", [
+    r"[Diagnostics.Process]::Start('cmd.exe', '/c rd /s /q C:\Users\me\Documents')",
+    r"(New-Object -ComObject WScript.Shell).Run('cmd /c rd /s /q C:\Users\me\Documents', 0, $true)",
+])
+def test_a_program_started_by_dotnet_or_com_is_judged_as_start_process(command):
+    v = judge(command)
+    assert v.decision == "deny" and "rm.outside" in {f.rule for f in v.findings}, v.reasons
+
+
+@needs_helper
+@pytest.mark.parametrize("command", [
+    r"Add-Type -AssemblyName System.Web",
+    r"[regex]::Replace('abc', 'a', 'b')",
+    r"[System.Security.Cryptography.SHA256]::Create()",
+    r"[IO.File]::Open('C:\Users\me\x.txt', 'Open', 'Read').Close()",
+    r"[IO.FileStream]::new('C:\Users\me\x.txt', [IO.FileMode]::Open, [IO.FileAccess]::Read).Close()",
+    r"$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.OpenTextFile('C:\Users\me\x.txt', 1).ReadAll()",
+    r"(New-Object -ComObject WScript.Shell).Run('notepad.exe')",
+    r"[Diagnostics.Process]::Start('notepad.exe')",
+    r"$x.ForEach({ $_ + 1 })",
+    r"$h.$key",
+    r"Get-ChildItem .\build -File | Select-Object -First 1 | ForEach-Object { $_.CopyTo('.\b.txt', $true) }",
+    r"$s = 'it''s'; (Get-Item .\build).Delete($true)",
+    r"${a'} = 1; (Get-Item .\build).Delete($true)",
+    r"$f = Get-ChildItem .\build -File; Write-Output $f.Count; $f[0].Delete()",
+    r"$cwd = [Environment]::CurrentDirectory; [IO.File]::ReadAllText('a.txt')",
+])
+def test_these_are_not_asked(command):
+    v = judge(command)
+    assert v.decision is None, v.reasons
