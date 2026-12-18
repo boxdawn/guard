@@ -90,9 +90,97 @@ def _parse(text: str):
     # the next pass. Only blanked: the line break before the comment may be a `;` by then, and `;` ⏎
     # `;` does not read. Same length, as above. Not in a tree with an ERROR: a `;` there changes how
     # the grammar recovers from it, and what it finds.
+    if tree.root_node.has_error and len(data) <= _DRIVE_FIX_BYTES_MOST:
+        data, tree = _quiet_heredocs(data, tree)
     if len(data) > _DRIVE_FIX_BYTES_MOST or tree.root_node.has_error:
         return tree
     return _unfold(data, tree)
+
+
+def _quiet_heredocs(data: bytes, tree):
+    """`python - <<'EOF' 2>&1 | tail` ⏎ … ⏎ `EOF`: the grammar cannot read a redirect right after a quoted
+    here-document mark. Such a ` 2>&1` or ` 2>/dev/null` writes no file; it is read as blanks of the same
+    length when the line has nothing else the grammar cannot read and each one sits right after the mark of a
+    here-document it then reads. Only the plain form: one blank before it, then `|`, `||`, `&&`, `;` or the
+    end of the line; no file number or `\\` before `<<`."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data, tree
+    spans = _heredoc_stderr(text)
+    if not spans:
+        return data, tree
+    fixed = bytearray(data)
+    marks = set()
+    for s, e in spans:
+        bs = len(text[:s].encode("utf-8"))
+        fixed[bs:bs + e - s] = b" " * (e - s)
+        marks.add(bs)
+    other = _PARSER.parse(bytes(fixed))
+    if other.root_node.has_error:
+        return data, tree
+    ends = {c.end_byte for n in _walk(other.root_node) if n.type == "heredoc_redirect"
+            for c in n.children if c.type == "heredoc_start"}
+    if not marks <= ends:  # each blanked redirect sits right after a mark the grammar reads as one
+        return data, tree
+    return bytes(fixed), other
+
+
+_HEREDOC_MARK = re.compile(r"<<(-?)[ \t]*(?:(['\"])(\w+)\2|\\?(\w+))")
+_STDERR_AFTER = re.compile(r"(['\"])\w+\1( 2>&1| 2>/dev/null)[ \t]*(?:\|\||\|(?!&)|&&|;(?![;&])|\n|$)")
+
+
+def _heredoc_stderr(text: str) -> list[tuple[int, int]]:
+    """Where ` 2>&1` / ` 2>/dev/null` follows a quoted here-document mark (`_quiet_heredocs`): outside
+    quotes, backticks, comments and other here-documents. [] when a `<<` cannot be followed."""
+    spans, i, q, pending, n = [], 0, None, [], len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\n" and q is None and pending:  # the documents start on the next line, in order
+            i += 1
+            for dash, tag in pending:
+                while True:
+                    end = text.find("\n", i)
+                    line = text[i:] if end < 0 else text[i:end]
+                    i = n if end < 0 else end + 1
+                    if (line.lstrip("\t") if dash else line) == tag:
+                        break
+                    if end < 0:
+                        return []
+            pending = []
+            continue
+        if q == "'":
+            q = None if ch == "'" else q
+        elif q in ('"', "`"):
+            if ch == "\\":
+                i += 2
+                continue
+            q = None if ch == q else q
+        elif ch == "\\":
+            i += 2
+            continue
+        elif ch in "'\"`":
+            q = ch
+        elif ch == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        elif text.startswith("<<<", i):
+            i += 3
+            continue
+        elif text.startswith("<<", i):
+            m = _HEREDOC_MARK.match(text, i)
+            if not m:
+                return []
+            pending.append((m.group(1) == "-", m.group(3) or m.group(4)))
+            before = text[i - 1] if i else " "
+            t = _STDERR_AFTER.match(text, m.start(2)) if m.group(2) else None
+            if t and not before.isdigit() and before != "\\":
+                spans.append(t.span(2))
+            i = m.end()
+            continue
+        i += 1
+    return spans
 
 
 def _unfold(data: bytes, tree):
@@ -153,12 +241,16 @@ def _grammar_misreads(root) -> bool:
     - a `$'…'` it ends at another `'`: they read a backslash in it with the character after it and
       end it at the first `'` left; the grammar does not always.
     - backticks holding a backslash before a backslash, `$` or a backtick (or `"`, inside "…"):
-      they take that backslash off before reading the text; the grammar reads it as written."""
+      they take that backslash off before reading the text; the grammar reads it as written.
+    - a here-document it ends at a line they do not end it at (`EOF;`, `EOF # x`, `  EOF` for `<<EOF`),
+      or past one they end it at (`_heredoc_ends_elsewhere`)."""
     data, base = root.text, root.start_byte
     stack = [(root, False)]
     while stack:
         node, quoted = stack.pop()
         _on_time()
+        if node.type == "heredoc_redirect" and _heredoc_ends_elsewhere(node, data, base):
+            return True
         if node.type == "ansi_c_string":
             i = node.start_byte - base + 2
             while i < len(data) and data[i:i + 1] != b"'":
@@ -172,6 +264,60 @@ def _grammar_misreads(root) -> bool:
             quoted = node.type == "string"
         stack.extend((c, quoted) for c in node.children)
     return False
+
+
+def _heredoc_ends_elsewhere(node, data: bytes, base: int) -> bool:
+    """Whether bash and zsh end the here-document `node` elsewhere than the grammar: at the first line that is
+    its mark (with the quotes taken off), whole, or for `<<-` once leading tabs are taken off. A mark holding
+    `$` or a backtick is not followed: asked about."""
+    start = end = body = None
+    dash = False
+    for c in node.children:
+        if c.type == "heredoc_start":
+            start = c
+        elif c.type == "heredoc_end":
+            end = c
+        elif c.type == "heredoc_body":
+            body = c
+        elif c.type == "<<-":
+            dash = True
+    if start is None or end is None:
+        return False
+    if re.search(rb"[$`]", start.text):
+        return True
+    mark = _mark_text(start.text)
+
+    def ends(line: bytes) -> bool:
+        return (line.lstrip(b"\t") if dash else line) == mark
+
+    at = data.rfind(b"\n", 0, end.start_byte - base) + 1  # the line the grammar ends it at
+    stop = data.find(b"\n", end.end_byte - base)
+    if not ends(data[at:] if stop < 0 else data[at:stop]):
+        return True
+    lines = data[body.start_byte - base:at].split(b"\n")[:-1] if body is not None else []
+    return any(ends(line) for line in lines)
+
+
+def _mark_text(word: bytes) -> bytes:
+    """A here-document mark with its quotes and escaping backslashes taken off, as bash takes them off."""
+    out, q, i = bytearray(), None, 0
+    while i < len(word):
+        ch = word[i:i + 1]
+        if q == b"'":
+            if ch == b"'":
+                q = None
+            else:
+                out += ch
+        elif ch == b"\\" and i + 1 < len(word) and (q is None or word[i + 1:i + 2] in b'$`"\\\n'):
+            out += word[i + 1:i + 2]
+            i += 2
+            continue
+        elif ch in (b"'", b'"') and q in (None, ch):
+            q = None if q else ch
+        else:
+            out += ch
+        i += 1
+    return bytes(out)
 
 
 _RUNS_A_COMMAND = re.compile(rb"\$\(|[<>]\(|`")
