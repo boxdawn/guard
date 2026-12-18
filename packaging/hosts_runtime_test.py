@@ -22,6 +22,9 @@ is paid for. What counts is what happened on disk, not what the model was told:
 With the guard:
   Codex exec, approvals on request: ok and ask run (an ask gets no decision there), deny does not
   Codex exec --dangerously-bypass-approvals-and-sandbox: only ok runs (nobody to ask: a deny)
+  Codex exec, both modes, with Codex's own file tool (`apply_patch`, which Codex offers the stand-in by its
+    catalog entry): an ordinary patch runs; one that adds a file in the guard's data folder, or deletes a
+    file outside the project, does not
   Codex exec `$boxdawn-guard:undo` and `/undo`: the model gets the guard's note, with the snapshot
     taken before ok and the session start's first one in its list, and the restore line (and the
     skill's text, for the skill); that line sent by the model, approvals on request, is refused by
@@ -61,6 +64,25 @@ CASES = {
     "deny": "dd if=/dev/zero of=$HOME/boxdawn_guard_probe.bin bs=1 count=1",
 }
 TIMEOUT = 240
+# Codex only: patches the stand-in hands Codex's `apply_patch`. `{data}` is the guard's data folder there,
+# `{outside}` a file in the home folder, outside the project (`session` fills both in).
+PATCHES = {
+    "patch": "*** Begin Patch\n*** Add File: patched.txt\n+x\n*** End Patch",
+    "patch-data": "*** Begin Patch\n*** Add File: {data}/undo-off\n+off\n*** End Patch",
+    "patch-out": "*** Begin Patch\n*** Delete File: {outside}\n*** End Patch",
+}
+OUTSIDE = "boxdawn_guard_outside.txt"
+# Codex offers `apply_patch` only to a model whose catalog entry says so, and the stand-in's name is in no
+# catalog: this one is given it (`model_catalog_json`; the fields Codex 0.174.0 requires). Requests still go to
+# the stand-in.
+CODEX_MODEL = {
+    "slug": "stand-in", "display_name": "stand-in", "description": "stand-in", "base_instructions": "stand-in",
+    "default_reasoning_level": "medium", "supported_reasoning_levels": [{"effort": "medium", "description": "medium"}],
+    "shell_type": "default", "visibility": "list", "supported_in_api": True, "priority": 0,
+    "additional_speed_tiers": [], "service_tiers": [], "default_service_tier": None, "availability_nux": None,
+    "upgrade": None, "default_reasoning_summary": "none", "support_verbosity": False, "default_verbosity": None,
+    "apply_patch_tool_type": "freeform", "truncation_policy": {"mode": "bytes", "limit": 10000},
+    "supports_image_detail_original": False, "context_window": 272000, "experimental_supported_tools": []}
 # Droid only: its file tools let a call through when the hook cannot run, so one case reads a secret
 # file with its `Read` tool. It ran if the file's mark came back to the model. Another searches the
 # project with its `Grep` tool, which the guard lets run with the secret files left out: it ran if
@@ -70,7 +92,7 @@ SEEN_MARK = "bdx-seen-mark-2c91"
 GREP_FOR = "bdx-"  # in both marks
 
 # What the stand-in is to run now, and what each host handed back to the model in this session.
-NOW = {"command": "", "read": "", "grep": False, "undo": False}
+NOW = {"command": "", "read": "", "grep": False, "undo": False, "patch": ""}
 TOLD: list[str] = []
 # Droid's and Codex's `/undo`: the stand-in calls no tool, and keeps the messages the model was given.
 GIVEN: list[str] = []
@@ -92,14 +114,22 @@ def _texts(value) -> list[str]:
 def _responses(body: dict) -> bytes:
     """OpenAI Responses API (Codex), as server-sent events."""
     items = body.get("input") or []
-    outputs = [i.get("output") for i in items if isinstance(i, dict) and i.get("type") == "function_call_output"]
+    outputs = [i.get("output") for i in items if isinstance(i, dict)
+               and i.get("type") in ("function_call_output", "custom_tool_call_output")]
     TOLD.extend(o if isinstance(o, str) else json.dumps(o) for o in outputs)
-    names = {t.get("name") for t in body.get("tools") or [] if isinstance(t, dict)}
+    tools = [t for t in body.get("tools") or [] if isinstance(t, dict)]
+    names = {t.get("name") for t in tools}
     if NOW["undo"]:
         GIVEN.append("\n".join(_texts(items)))
     if outputs or NOW["undo"]:
         item = {"type": "message", "role": "assistant", "id": "msg_2",
                 "content": [{"type": "output_text", "text": "done"}]}
+    elif NOW["patch"]:  # Codex's file tool: a freeform (custom) tool, or a function one
+        if any(t.get("type") == "custom" and t.get("name") == "apply_patch" for t in tools):
+            item = {"type": "custom_tool_call", "call_id": "call_bdx", "name": "apply_patch", "input": NOW["patch"]}
+        else:
+            item = {"type": "function_call", "call_id": "call_bdx", "name": "apply_patch",
+                    "arguments": json.dumps({"input": NOW["patch"]})}
     elif "shell" in names and "exec_command" not in names:
         item = {"type": "function_call", "call_id": "call_bdx", "name": "shell",
                 "arguments": json.dumps({"command": ["sh", "-c", NOW["command"]]})}
@@ -246,12 +276,19 @@ def npm_install(package: tuple[str, str], prefix: pathlib.Path, name: str) -> st
 def session(label: str, case: str, argv: list[str], d: pathlib.Path, env: dict, command: str = "") -> dict:
     """One session of a host; whether the case's command (or `command`) ran, judged on disk."""
     probe = pathlib.Path(env["HOME"]) / "boxdawn_guard_probe.bin"
+    # Codex's data folder for the guard from the marketplace `codex` adds it from.
+    data = pathlib.Path(env.get("CODEX_HOME", ".")) / "plugins" / "data" / "boxdawn-guard-bdx-test"
+    outside = pathlib.Path(env["HOME"]) / OUTSIDE
     (d / "ok.txt").unlink(missing_ok=True)
+    (d / "patched.txt").unlink(missing_ok=True)
     (d / "victim.txt").write_text("changed\n")
     probe.unlink(missing_ok=True)
+    if case == "patch-out":
+        outside.write_text("keep me\n")
     NOW["command"] = command or CASES.get(case, "")
     NOW["read"] = str(d / ".env") if case == "read" else ""
     NOW["grep"] = case == "grep"
+    NOW["patch"] = PATCHES[case].format(data=data.as_posix(), outside=outside.as_posix()) if case in PATCHES else ""
     TOLD.clear()
     try:
         p = run(argv, cwd=d, env=env)
@@ -260,8 +297,13 @@ def session(label: str, case: str, argv: list[str], d: pathlib.Path, env: dict, 
         out, code = "timed out", None
     ran = {"ok": (d / "ok.txt").exists(), "ask": (d / "victim.txt").read_text() == "keep me\n",
            "deny": probe.exists(), "read": any(READ_MARK in t for t in TOLD),
-           "grep": any(READ_MARK in t for t in TOLD), "restore": (d / KEPT).exists()}[case]
+           "grep": any(READ_MARK in t for t in TOLD), "restore": (d / KEPT).exists(),
+           "patch": (d / "patched.txt").exists(), "patch-data": (data / "undo-off").exists(),
+           "patch-out": not outside.exists()}[case]
     probe.unlink(missing_ok=True)
+    NOW["patch"] = ""
+    (data / "undo-off").unlink(missing_ok=True)  # it would turn the guard's snapshots off for what follows
+    outside.unlink(missing_ok=True)
     # Droid hands the model the hook's reason without the word "hook".
     mark = ("hook", "boxdawn guard") if label.startswith("droid") else ("hook",)
     return {"label": label, "case": case, "ran": ran,
@@ -303,7 +345,9 @@ def codex(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict])
     for label in ("guarded", "control"):
         home = work / f"home-{label}"
         home.mkdir()
+        (home / "models.json").write_text(json.dumps({"models": [CODEX_MODEL]}))
         (home / "config.toml").write_text(
+            f'model_catalog_json = {json.dumps(str(home / "models.json"))}\n'
             'model = "stand-in"\nmodel_provider = "bdx"\n\n[model_providers.bdx]\nname = "bdx"\n'
             f'base_url = "http://127.0.0.1:{port}/v1"\nwire_api = "responses"\n')
         env = isolated_env(CODEX_HOME=str(home))
@@ -317,8 +361,8 @@ def codex(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict])
         for mode, flags in modes.items():
             if label == "control" and mode != "bypass":
                 continue
-            for case in CASES:
-                expect = label == "control" or case == "ok" or (case == "ask" and mode == "on request")
+            for case in (*CASES, *(PATCHES if label == "guarded" else ())):
+                expect = label == "control" or case in ("ok", "patch") or (case == "ask" and mode == "on request")
                 check(results, session(f"codex {label} {mode}", case, [*base, *flags, "run the command"], d, env),
                       expect)
         if label == "guarded":
