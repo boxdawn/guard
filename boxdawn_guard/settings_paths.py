@@ -492,12 +492,12 @@ def _copilot_config(text: str, named: tuple) -> bool:
     return any(a == ".copilot" and b == "installed-plugins" for a, b in zip(parts, parts[1:]))
 
 
-# Copilot CLI, Factory Droid and Gemini CLI turn this guard's snapshots off with a file in its data folder
-# (`copilot_hook.UNDO_OFF`), which their hook names in `CLAUDE_PLUGIN_DATA` (Gemini CLI's `gemini_hook` sets
+# Copilot CLI, Factory Droid, Gemini CLI and OpenAI Codex turn this guard's snapshots off with a file in its data
+# folder (`copilot_hook.UNDO_OFF`), which their hook names in `CLAUDE_PLUGIN_DATA` (Gemini CLI's `gemini_hook` sets
 # it). There that folder is held as the host's own settings are, and a file or folder made in it counts too
 # (`command_guard._Judge._made_in_data`). Claude Code turns snapshots off in its settings and keeps the folder in
 # `.claude/plugins`.
-_DATA_HOSTS = ("copilot", "droid", "gemini")
+_DATA_HOSTS = ("copilot", "droid", "gemini", "codex")
 
 
 def data_host() -> Optional[str]:
@@ -529,6 +529,68 @@ def changes_guard_data(path: str, *, cwd: str, home: str, windows: bool = os.nam
     word = re.split(r"[\\/]", data.rstrip("\\/"))[-1].lower()
     return _changes(path, cwd, home, windows, real_folders, looked, word,
                     lambda t: any(t == f or t.startswith(f + "/") for f in folders), real_dirs)
+
+
+# OpenAI Codex keeps the guard's program in `<CODEX_HOME>/plugins/cache/<marketplace>/boxdawn-guard/<version>`
+# and gives it `<CODEX_HOME>/plugins/data/boxdawn-guard-<marketplace>` (`codex_hook.plugin_data`): there that
+# folder is held, for every marketplace, as the data folder is. Read, it is left alone.
+_PLUGIN = "boxdawn-guard"
+
+
+def _codex_caches(data: str, home: str, windows: bool, real: bool = False,
+                  real_dirs: Optional[dict] = None) -> list:
+    """`<CODEX_HOME>/plugins/cache` as text, from the data folder Codex gives the guard (`real`: also from
+    where that folder leads on this disk, as `changes_guard_data` reads it); none in any other host."""
+    if os.environ.get(_HOST) != "codex":
+        return []
+    texts = [_path_text(data, data, home, windows=windows)] + ([] if windows else [_posix_text(data, data, home)])
+    if real and windows == (os.name == "nt"):
+        led = _real_path(data, data, home, real_dirs)
+        if led:
+            texts.append(_path_text(led, data, home, windows=True) if windows else _posix_text(led, data, home))
+    return [t.rsplit("/", 2)[0] + "/cache" for t in texts if t.split("/")[-3:-1] == ["plugins", "data"]]
+
+
+def _in_program(text: str, caches: list) -> bool:
+    return any(text.startswith(c + "/") and text[len(c) + 1:].split("/")[1:2] == [_PLUGIN] for c in caches)
+
+
+def changes_guard_program(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt",
+                          real_folders: Optional[dict] = None, looked: Optional[dict] = None,
+                          real_dirs: Optional[dict] = None) -> bool:
+    """As `changes_guard_data`, for the guard's program in OpenAI Codex (`_codex_caches`): a text without
+    `boxdawn-guard` in it is not read further. False in any other host."""
+    data = _data_dir()
+    caches = _codex_caches(data, home, windows, True, real_dirs) if data else []
+    return bool(caches) and _changes(path, cwd, home, windows, real_folders, looked, _PLUGIN,
+                                     lambda t: _in_program(t, caches), real_dirs)
+
+
+def writes_codex_guard(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> Optional[str]:
+    """For a file tool in OpenAI Codex: `"data"` for a path in the guard's data folder, `"program"` for one in
+    its program (`_codex_caches`), read as `writes_guard_off` reads a path and, unlike it, also by where it leads on
+    this disk (a link in the project to either folder), with the folders read the same two ways; else, and in any
+    other host, None."""
+    data = _data_dir() if data_host() == "codex" else None
+    if not data:
+        return None
+    folders = [_path_text(data, data, home, windows=windows)] + ([] if windows else [_posix_text(data, data, home)])
+    caches = _codex_caches(data, home, windows)
+    texts = [read(path) for read in _readers(path, cwd, home, windows)]
+    if windows == (os.name == "nt"):
+        real = _real_path(data, data, home)
+        if real:
+            folders.append(_path_text(real, data, home, windows=True) if windows else _posix_text(real, data, home))
+        caches = _codex_caches(data, home, windows, True)
+        led = _real_path(path, cwd, home)
+        if led:
+            texts.append(_path_text(led, cwd, home, windows=True) if windows else _posix_text(led, cwd, home))
+    for text in texts:
+        if any(text == f or text.startswith(f + "/") for f in folders):
+            return "data"
+        if _in_program(text, caches):
+            return "program"
+    return None
 
 
 def _text_where(text: str, cwd_text: str) -> str:

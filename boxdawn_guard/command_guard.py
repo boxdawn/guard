@@ -45,8 +45,9 @@ from boxdawn_guard import grep_walk, hook_time, secret_files
 from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apart to load fast
     _CLAUDE_SETTINGS, _DEVICE_DRIVE, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS,
     _path_text, _posix_text, _text_where, _turns_guard_off, changes_copilot_off, changes_droid_off, changes_gemini_off,
-    changes_guard_data, changes_guard_off, copilot_settings, data_host, gemini_host, gemini_settings, opencode_dirs,
-    opencode_host, writes_copilot_off, writes_droid_off, writes_guard_off, writes_opencode_off)
+    changes_guard_data, changes_guard_off, changes_guard_program, copilot_settings, data_host, gemini_host,
+    gemini_settings, opencode_dirs, opencode_host, writes_codex_guard, writes_copilot_off, writes_droid_off,
+    writes_guard_off, writes_opencode_off)
 
 Value = Optional[str]  # None: only known at run time
 
@@ -1166,7 +1167,7 @@ RULE_IDS = frozenset({
     "db.reset", "git.discard_changes", "git.stash_drop", "git.stash", "git.alias", "git.config_command", "rm.history", "iac.auto_approve",
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused", "script.too_slow",
     "claude.plugin_off", "claude.settings", "droid.settings", "opencode.settings", "code.encoded", "disk.erase",
-    "backup.delete", "cron.change", "gemini.settings", "ln.hard_outside", "copilot.settings",
+    "backup.delete", "cron.change", "gemini.settings", "ln.hard_outside", "copilot.settings", "codex.settings",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -2011,14 +2012,25 @@ def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rule
     """Claude Code's file tools: no shell to read, only the paths they were given. A reading
     tool asks for a secret file; a writing tool asks for a file whose change can turn this
     guard off (`_turns_guard_off`, Factory Droid's `settings_paths._droid_config` and Copilot CLI's
-    `settings_paths._copilot_config`), judged on
+    `settings_paths._copilot_config`; in OpenAI Codex also this guard's data folder and program,
+    `settings_paths.writes_codex_guard`), judged on
     the path as written: nothing is looked up but a Windows short (8.3) name (`writes_guard_off`).
     `claude_dirs`: the session's `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_PLUGIN_CACHE_DIR`,
     `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA`, those that are set."""
     judge = _Judge(cwd=cwd, home=home, rules=rules)
     judge.workdirs = [judge.cwd]
     for path in paths:
-        if tool in WRITING_TOOLS:
+        # In OpenAI Codex this guard's own folders are that and nothing else: `CLAUDE_PLUGIN_DATA` there is
+        # Codex's, not a Claude Code plugin's (`claude_dirs`).
+        place = writes_codex_guard(path, cwd=cwd, home=home) if tool in WRITING_TOOLS else None
+        if place:
+            if not any(f.rule == "codex.settings" for f in judge.findings):
+                judge.flag("ask", "codex.settings",
+                           f"`{tool}` changes `{path}`, " + (
+                               "in this guard's data folder: a change there can turn its snapshots off or spoil them"
+                               if place == "data" else "in this guard's own program: a change there can turn it off"),
+                           _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
+        elif tool in WRITING_TOOLS:
             if writes_guard_off(path, cwd=cwd, home=home, claude_dirs=claude_dirs) and \
                     not any(f.rule == "claude.settings" for f in judge.findings):
                 judge.flag("ask", "claude.settings",
@@ -3386,6 +3398,10 @@ class _Judge:
                 and (self._data_change(named, glob, looked)
                      or written and self._from_one_folder(self._data_change, named, False, looked)):
             self._flag_data(host, _DATA_SAYS.format(named), where)
+        if host == "codex" and not any(f.rule == "codex.settings" for f in self.findings) \
+                and (self._program_change(named, glob, looked)
+                     or written and self._from_one_folder(self._program_change, named, False, looked)):
+            self.flag("ask", "codex.settings", _PROGRAM_SAYS.format(named), where)
 
     def _flag_data(self, host: str, reason: str, target: Optional[str]) -> None:
         """An ask in this guard's data folder, by the host's settings rule (`settings_paths.data_host`), each
@@ -3396,11 +3412,18 @@ class _Judge:
             self.flag("ask", "droid.settings", reason, target)
         elif host == "gemini":
             self.flag("ask", "gemini.settings", reason, target)
+        elif host == "codex":
+            self.flag("ask", "codex.settings", reason, target)
+
+    def _program_change(self, named: str, glob: bool, looked: Optional[tuple] = None) -> bool:
+        """As `_data_change`, for this guard's program in OpenAI Codex (`settings_paths.changes_guard_program`)."""
+        return self._turns_off(named, glob, looked, changes_guard_program, lambda n: False)
 
     def _made_in_data(self, target: Value) -> None:
         """A file or folder that `touch`, `mkdir` or `New-Item` makes (or a file whose times `touch` changes):
         judged in this guard's data folder only (`settings_paths.data_host`), where a file being there turns
-        snapshots off. Anywhere else it gets no decision, as before."""
+        snapshots off; in OpenAI Codex in its program too (`settings_paths.changes_guard_program`). Anywhere else it
+        gets no decision, as before."""
         host = data_host()
         if host is None or target is None or any(f.rule == f"{host}.settings" for f in self.findings):
             return
@@ -3409,9 +3432,12 @@ class _Judge:
             return  # ~user
         glob = bool(re.search(r"[*?\[]", named))
         written = glob and self._windows and _glob_only_in_device_prefix(named)
-        if self._data_change(named, glob) or written and self._from_one_folder(self._data_change, named, False):
-            base = self.workdirs[0] if self.workdirs and self.workdirs[0] is not None else self.cwd
-            self._flag_data(host, _DATA_SAYS.format(named), self._relation(self._absolute(named, base)))
+        for change, says in ((self._data_change, _DATA_SAYS),) + (
+                ((self._program_change, _PROGRAM_SAYS),) if host == "codex" else ()):
+            if change(named, glob) or written and self._from_one_folder(change, named, False):
+                base = self.workdirs[0] if self.workdirs and self.workdirs[0] is not None else self.cwd
+                self._flag_data(host, says.format(named), self._relation(self._absolute(named, base)))
+                return
 
     def _data_change(self, named: str, glob: bool, looked: Optional[tuple] = None) -> bool:
         """As `_claude_change`, for this guard's data folder (`settings_paths.changes_guard_data`). From a
@@ -5902,6 +5928,8 @@ def _multicall_rest(name: str, args: list[Value]) -> list[Value]:
 _COPILOT_OFF_KEYS = frozenset({"enabledplugins", "disableallhooks", "disabledhooks", "hooks"})
 # The reason for a change to this guard's data folder (`_Judge._made_in_data`, `_Judge._settings_change`).
 _DATA_SAYS = "`{}` is in this guard's data folder: a change there can turn its snapshots off or spoil them"
+# The reason for a change to this guard's program in OpenAI Codex (`settings_paths.changes_guard_program`).
+_PROGRAM_SAYS = "`{}` is in this guard's own program: a change there can turn it off"
 # The options of `touch` and `mkdir` that take the next word (`_Judge._makes`).
 _MAKES_TAKE = {"touch": frozenset({"-d", "-t", "-r", "--date", "--reference"}),
                "mkdir": frozenset({"-m", "--mode"}), "md": frozenset()}

@@ -389,7 +389,7 @@ def test_the_folder_codex_sends_is_the_one_judged(monkeypatch):
     assert {p["cwd"] for p in seen} == {"C:\\Users\\me\\한글폴더"}
 
 
-@pytest.mark.parametrize("tool", ["apply_patch", "spawn_agent", "mcp__server__tool"])
+@pytest.mark.parametrize("tool", ["spawn_agent", "mcp__server__tool"])
 def test_other_tools_get_no_decision(tool):
     assert codex_hook.decide(_call("rm -rf /", tool=tool)) is None
 
@@ -460,7 +460,8 @@ def test_the_codex_plugin_reads_its_own_manifest_and_hooks():
                          "commandWindows": f'& "${{PLUGIN_ROOT}}\\dist\\windows-x64\\bdxguard.exe" {part}',
                          "timeout": 15}
     (group,) = hooks["PreToolUse"]
-    assert group["matcher"] == "Bash"
+    # Codex 0.174.0 names its file tool `apply_patch` to a hook (`test_codex_patch`).
+    assert group["matcher"] == "Bash|apply_patch"
     (entry,) = group["hooks"]
     # Without it Codex runs a command when the hook fails, times out or prints what it cannot read.
     assert entry["onFailure"] == "block"
