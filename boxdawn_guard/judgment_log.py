@@ -98,7 +98,8 @@ RULES = {
     "droid.settings": "a Factory Droid settings or plugin file changed",
     "opencode.settings": "an OpenCode config or plugin file changed",
     "gemini.settings": "a Gemini CLI settings or extension file changed, or an extension turned off",
-    "copilot.settings": "this guard's data folder changed in Copilot CLI",
+    "copilot.settings": "a Copilot CLI settings or plugin file changed, a Copilot CLI plugin turned off, or this "
+                        "guard's data folder changed in Copilot CLI",
     "code.encoded": "code written in Base64 (PowerShell -EncodedCommand)",
     "disk.erase": "a disk or volume erased (diskutil, newfs, zfs, btrfs, lvremove)",
     "backup.delete": "backups or snapshots deleted, or backups turned off (tmutil, vssadmin, wbadmin)",

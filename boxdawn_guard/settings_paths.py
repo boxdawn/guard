@@ -1,5 +1,5 @@
 """Which file a writing tool (`Write`, `Edit`, `MultiEdit`) changes that can turn this guard off (a
-Claude Code or a Factory Droid settings or plugin file),
+Claude Code, Factory Droid or Copilot CLI settings or plugin file),
 by its path as text only: nothing is read or looked up, but a Windows short (8.3) name (OpenCode's
 files, `writes_opencode_off`, and the shell's, `writes_guard_off(on_disk=True)`, are also followed
 on disk). Standard library only, so that the hook
@@ -428,6 +428,70 @@ def _gemini_config(text: str, named: tuple) -> bool:
         or any(a == ".gemini" and b in _GEMINI_FOLDERS for a, b in zip(parts, parts[1:]))
 
 
+# Copilot CLI turns a plugin's hooks (this guard's among them) off from `settings.json` in its home folder
+# (`$COPILOT_HOME`, else `~/.copilot`): the plugin's `enabledPlugins` entry false or taken away, or the file
+# emptied or removed; and, in a folder it trusts, from `.github/copilot/settings.json` and `settings.local.json`
+# (`disableAllHooks`, `enabledPlugins`). It keeps the plugins it installs in `installed-plugins` in its home
+# folder. As in `copilot help config` and `copilot config --help`, and measured with Copilot CLI 1.0.114 and
+# 1.0.121 on Windows (12-18). It reads `.claude/settings.json` and `settings.local.json` too: those are
+# `_turns_guard_off`'s. Names in small letters, as a path's text is.
+_COPILOT_FILES = ("settings.json", "settings.local.json")
+
+
+def copilot_settings(path: str) -> bool:
+    """A Copilot CLI settings or plugin file (`_copilot_config`) or a glob that may name one, by its name."""
+    parts = [p for p in path.lower().split("/") if p not in ("", ".")]
+    return _copilot_config("/".join(parts), ()) \
+        or (parts[-2:-1] == [".copilot"] and any(fnmatch.fnmatchcase(n, parts[-1])
+                                                 for n in ("settings.json", "installed-plugins"))) \
+        or (parts[-3:-1] == [".github", "copilot"] and any(fnmatch.fnmatchcase(n, parts[-1]) for n in _COPILOT_FILES))
+
+
+def writes_copilot_off(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> bool:
+    """Whether a writing tool given `path` changes a Copilot CLI settings or plugin file (`_copilot_config`),
+    read as `writes_guard_off` reads a path."""
+    named = _copilot_home(cwd, home, windows)
+    return any(_copilot_config(read(path), named) for read in _readers(path, cwd, home, windows))
+
+
+def changes_copilot_off(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt",
+                        real_folders: Optional[dict] = None, looked: Optional[dict] = None,
+                        real_dirs: Optional[dict] = None) -> bool:
+    """As `changes_guard_off`, for a Copilot CLI settings or plugin file (`_copilot_config`); for its file
+    tools too (`copilot_hook`)."""
+    named = _copilot_home(cwd, home, windows)
+    # A text with no `copilot` in it is not read further, unless `$COPILOT_HOME` has none either.
+    word = "copilot" if all("copilot" in p for p in named) else ""
+    return _changes(path, cwd, home, windows, real_folders, looked, word, lambda t: _copilot_config(t, named),
+                    real_dirs)
+
+
+def _copilot_home(cwd: str, home: str, windows: bool) -> tuple:
+    """`$COPILOT_HOME` when it is set, read as a path's text is."""
+    place = os.environ.get("COPILOT_HOME", "").strip()
+    return tuple({_path_text(place, cwd, home, windows=windows), _posix_text(place, cwd, home)}) if place else ()
+
+
+def _copilot_config(text: str, named: tuple) -> bool:
+    """A Copilot CLI settings or plugin file, by its path as text: `settings.json` in a `.copilot` folder or in
+    `named` (`$COPILOT_HOME`, read the same way as `text`), its `installed-plugins` folder and anything in it,
+    that home folder itself (for what can be put in it), and `settings.json` or `settings.local.json` in a
+    `.github/copilot` folder, with that folder itself."""
+    for p in named:
+        p = p.rstrip("/")
+        rest = text[len(p) + 1:].split("/") if text.startswith(p + "/") else None
+        if text == p or rest is not None and (rest == ["settings.json"] or rest[0] == "installed-plugins"):
+            return True
+    if "copilot" not in text:
+        return False  # most paths: no part named `.copilot` or `copilot`, so none of these
+    parts = [p for p in text.split("/") if p]
+    if parts[-1:] == [".copilot"] or parts[-2:] in ([".copilot", "settings.json"], [".github", "copilot"]):
+        return True
+    if parts[-3:-1] == [".github", "copilot"] and parts[-1] in _COPILOT_FILES:
+        return True
+    return any(a == ".copilot" and b == "installed-plugins" for a, b in zip(parts, parts[1:]))
+
+
 # Copilot CLI, Factory Droid and Gemini CLI turn this guard's snapshots off with a file in its data folder
 # (`copilot_hook.UNDO_OFF`), which their hook names in `CLAUDE_PLUGIN_DATA` (Gemini CLI's `gemini_hook` sets
 # it). There that folder is held as the host's own settings are, and a file or folder made in it counts too
@@ -492,4 +556,4 @@ def ordinary_change(raw: bytes) -> bool:
     cwd = cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()
     home = os.path.expanduser("~")
     return not (writes_guard_off(path, cwd=cwd, home=home, claude_dirs=claude_dirs())
-                or writes_droid_off(path, cwd=cwd, home=home))
+                or writes_droid_off(path, cwd=cwd, home=home) or writes_copilot_off(path, cwd=cwd, home=home))

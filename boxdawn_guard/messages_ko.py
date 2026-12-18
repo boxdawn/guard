@@ -188,6 +188,19 @@ _TABLE = (
     ("`{}` changes `{}`, a Claude Code settings or plugin file: a change there can turn hooks, plugins and this "
      "guard off",
      "`{0}`: Claude Code 설정·플러그인 파일을 바꿉니다: `{1}`. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
+    ("`{}` is a Copilot CLI settings or plugin file: a change there can turn hooks, plugins and this guard off",
+     "`{0}`: Copilot CLI 설정·플러그인 파일입니다. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
+    ("`{}` changes `{}`, a Copilot CLI settings or plugin file: a change there can turn hooks, plugins and this "
+     "guard off",
+     "`{0}`: Copilot CLI 설정·플러그인 파일을 바꿉니다: `{1}`. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
+    ("`copilot {}` turns a Copilot CLI plugin off in the sessions after this one; this guard is one",
+     "`copilot {0}`: 다음 세션부터 Copilot CLI 플러그인을 끕니다 (이 차단기도 플러그인입니다)"),
+    ("`copilot config` changes a setting known only at run time: one can turn Copilot CLI's hooks and plugins, this "
+     "guard among them, off",
+     "`copilot config` 가 실행할 때에야 알 수 있는 설정을 바꿉니다. Copilot CLI 의 훅·플러그인과 이 차단기를 끄는 설정일 수 있습니다"),
+    ("`copilot config` changes `{}`, a setting that can turn Copilot CLI's hooks and plugins, this guard among them, "
+     "off",
+     "`copilot config` 가 `{0}` 설정을 바꿉니다. Copilot CLI 의 훅·플러그인과 이 차단기를 끌 수 있는 설정입니다"),
     ("`{}` is a Factory Droid settings or plugin file: a change there can turn hooks, plugins and this guard off",
      "`{0}`: Factory Droid 설정·플러그인 파일입니다. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
     ("`{}` changes `{}`, a Factory Droid settings or plugin file: a change there can turn hooks, plugins and this "
