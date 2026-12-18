@@ -59,22 +59,36 @@ def test_a_snapshot_is_taken_before_a_command(project, monkeypatch, capsys):
 
 
 def test_other_prompts_end_at_the_first_look(project, monkeypatch, capsys):
-    def no(*_a, **_k):
-        raise AssertionError("an ordinary prompt reached the undo note")
-    monkeypatch.setattr(copilot_hook, "_undo_note", no)
+    # Kept, not raised: the hook turns any error into no output.
+    reached = []
+    monkeypatch.setattr(copilot_hook, "_undo_note", lambda *a, **_k: reached.append(a) or "")
     for prompt in ("please fix the build", "/undone", "/undo-it", "say /undo", "", "/boxdawn-guard:undo"):
         assert _context(project, prompt, monkeypatch, capsys) is None
     monkeypatch.setattr("sys.stdin", io.StringIO("not json"))
     assert copilot_hook.droid_prompt_main() == 0
     assert capsys.readouterr().out == ""
-    # Every prompt runs this hook: an ordinary one, however long, takes next to no time here.
+    # Every prompt runs this hook: an ordinary one, however long, costs about what reading its JSON does.
+    # Both are timed here, so a slow machine is slow at both (a macOS runner took 2.1 s for 20 calls).
     payload = json.dumps({"session_id": "s", "cwd": project, "prompt": "fix it " * 150_000})
-    start = time.monotonic()
-    for _ in range(20):
+
+    def hook():
         monkeypatch.setattr("sys.stdin", io.StringIO(payload))
         assert copilot_hook.droid_prompt_main() == 0
-    assert time.monotonic() - start < 2.0
-    assert capsys.readouterr().out == ""
+
+    def read():
+        json.loads(io.StringIO(payload).read())
+
+    def best(run):  # of three rounds of ten calls
+        rounds = []
+        for _ in range(3):
+            start = time.perf_counter()
+            for _ in range(10):
+                run()
+            rounds.append(time.perf_counter() - start)
+        return min(rounds)
+
+    assert best(hook) < 3 * best(read) + 0.05
+    assert capsys.readouterr().out == "" and reached == []
 
 
 @pytest.mark.parametrize("prompt", ["/undo", "/undo ", " /undo\n", "/undo my notes.txt"])
