@@ -140,6 +140,8 @@ _SPECS: dict[str, tuple[dict, dict, tuple]] = {
     "new-item": ({"path": _V, "name": _V, "itemtype": _V, "value": _V, "force": _S,
                   "credential": _V}, {"type": "itemtype", "target": "value"}, ("path",)),
 }
+_ITEM_PARAMS = {**_PATHS, "recurse": _S, "depth": _V, "file": _S, "directory": _S, "hidden": _S, "readonly": _S,
+                "system": _S, "name": _S, "attributes": _V, "followsymlink": _S}
 _DESTROYERS = frozenset({"format-volume", "clear-disk", "initialize-disk", "remove-partition"})
 # Anything of these anywhere: a variable may change unseen.
 _REASSIGNS = frozenset({"set-variable", "new-variable", "remove-variable", "clear-variable",
@@ -151,6 +153,20 @@ _SELF = frozenset({"powershell", "pwsh"})
 _HARMLESS = frozenset({"nul", "$null"})
 _DOTNET = re.compile(r"(?i)\[\s*(?:system\.)?io\.(?:file|directory)\s*\]\s*::\s*"
                      r"(delete|move|replace|copy|create\w*|openwrite|write\w*|append\w*)\s*\(")
+# A file or folder object's own methods (`_item_methods`).
+_ITEM_VERBS = frozenset({"delete", "moveto", "copyto", "replace"})
+_ITEM_METHOD = re.compile(r"(?i)\.\s*(Delete|MoveTo|CopyTo|Replace)\s*\(")
+_FOREACH_METHOD = re.compile(r"(?i)\.\s*ForEach\s*\(")
+_FILE_OBJECT = re.compile(r"(?i)(?:\.|::)\s*((Delete|Move|Copy)(?:File|Folder|Directory))\s*\(")
+_INFO_TYPE = re.compile(r"(?i)\[\s*(?:system\.)?io\.(?:file|directory)info\s*\]")
+_NEW_INFO = re.compile(r"(?i)\[\s*(?:system\.)?io\.(?:file|directory)info\s*\]\s*::\s*new\s*\(")
+_DEFINES = re.compile(r"(?i)\b(?:function|filter|workflow)\s+(?:\w+:)?([\w-]+)")
+_FOREACH_COMMANDS = frozenset({"foreach-object", "%", "foreach"})
+_BLOCK_COMMANDS = _FOREACH_COMMANDS | {"where-object", "?", "where"}
+_PASSES_ITEMS = frozenset({"where-object", "?", "where", "sort-object", "sort"})
+# The commands whose output is items, at their paths (`Get-ChildItem`: in them): positional parameters.
+_ITEM_GETTERS = {"get-item": ("path",), "gi": ("path",), "get-childitem": ("path", "filter"),
+                 "gci": ("path", "filter"), "ls": ("path", "filter"), "dir": ("path", "filter")}
 # Reads by .NET: a secret file named in one asks, as `Get-Content` does.
 _DOTNET_READ = re.compile(r"(?i)\[\s*(?:system\.)?io\.file\s*\]\s*::\s*(read\w*|open|opentext|openread)\s*\(")
 _DOWNLOAD = re.compile(r"(?i)\.\s*DownloadFile(?:Async|TaskAsync)?\s*\(")
@@ -413,6 +429,7 @@ class _PowerShell:
         self.text = ""  # the code judged now, at this depth
         # `Set-Alias` on this line: (where, name or None when unknown, command or None)
         self.aliases: list[tuple[int, Optional[str], Value]] = []
+        self._defined: tuple = (None, set())  # (a text, the functions it defines): `_command_items`
 
     def run(self, text: str, depth: int) -> None:
         """A `known_env` value the code around this code may have changed (`$env:TEMP = $HOME;
@@ -499,6 +516,10 @@ class _PowerShell:
                 listed_a_secret = listed_a_secret or (name in secret_files.METADATA_ONLY and any(
                     a is not None and not a.startswith("-") and j._is_secret(a) for r in readings for a in r))
             self._dotnet(text)
+            try:
+                self._item_methods(text, tree)
+            except Exception as exc:  # noqa: BLE001 - the rest of the line is still read
+                j.flag("ask", "guard.crashed", f"the guard could not read this command ({type(exc).__name__})")
             for w in tree["writes"]:
                 self._writes(self._value(w["to"], w["start"]), "output")
         finally:
@@ -1027,7 +1048,7 @@ class _PowerShell:
     def _dotnet(self, text: str) -> None:
         """`[IO.File]::Delete(...)` is no command, so the reader lists nothing: the text is
         read here. A write to a path in a variable gets no decision: scripts do that a lot."""
-        code = _code_only(text)
+        code = _code_only(text, subexpressions=True)
         for m in _DOTNET.finditer(code):
             verb = m.group(1)
             writes = verb.lower().startswith(("write", "create", "openwrite", "append"))
@@ -1046,6 +1067,178 @@ class _PowerShell:
                 if t is not None and self.j._is_secret(t):
                     self.j.flag("ask", "secret.read", f"the .NET call `{m.group(1)}` reads the secret file `{t}`",
                                 self._where(t))
+
+    def _item_methods(self, text: str, tree: dict) -> None:
+        """A file or folder object's own methods: `(Get-Item ~).Delete($true)`, `$d.MoveTo(…)`,
+        `gci ~ | % { $_.Delete() }`, `gci ~ | % Delete`, `(gci ~).ForEach('Delete')`,
+        `[IO.DirectoryInfo]::new(…).Delete(…)`, `(gi a).Replace(…)`, a COM or VB file object's `DeleteFolder(…)`.
+        No command does it, so the reader lists nothing: the text is read here and asked about as
+        `[IO.Directory]::Delete(…)` is, for a path outside the project or known only at run time. `Delete` and
+        `MoveTo` ask on anything not known to be an item; `CopyTo` and `Replace` only on an item (a string has
+        `Replace`, a stream `CopyTo`)."""
+        code = _code_only(text, subexpressions=True)
+        commands = sorted(tree["commands"], key=lambda c: c["start"])
+        assigned: Optional[dict] = None
+        if not _sets_any_name(tree) and all(a["var"] is not None for a in tree["assignments"]):
+            assigned = {}
+            for a in tree["assignments"]:
+                assigned.setdefault(_var_key(a["var"]), []).append(a)
+        for m in _ITEM_METHOD.finditer(code):
+            self._item_call(m.group(1), self._receiver(text, code, m.start(), assigned, commands),
+                            _dotnet_paths(text, code, m.end()))
+        for m in _FOREACH_METHOD.finditer(code):  # `(gci ~).ForEach('Delete')`
+            args = _dotnet_paths(text, code, m.end())
+            if args and args[0] is not None and args[0].lower() in _ITEM_VERBS:
+                self._item_call(args[0], self._receiver(text, code, m.start(), assigned, commands), args[1:])
+        for c in commands:  # `gci ~ | % Delete`, `gci ~ | ForEach-Object -MemberName MoveTo -ArgumentList d`
+            if c["pipe_index"] == 0 or _canonical(c["name"]) not in _FOREACH_COMMANDS:
+                continue
+            words = [v for e in c["elems"] if "p" not in e for v in self._elem_values(e, c["start"])]
+            named = [self._value(e["a"], c["start"]) for e in c["elems"]
+                     if "p" in e and "a" in e and "membername".startswith(e["p"].lower())]
+            member = named[0] if named else words.pop(0) if words else None
+            if member is not None and member.lower() in _ITEM_VERBS:
+                self._item_call(member, self._piped_items(text, code, c, commands), words)
+        for m in _FILE_OBJECT.finditer(code):  # Scripting.FileSystemObject, Microsoft.VisualBasic.FileIO.FileSystem
+            args, kind = _dotnet_paths(text, code, m.end()), m.group(2).lower()
+            for t in (args[1:2] if kind == "copy" else args[:2] if kind == "move" else args[:1]) or [None]:
+                self._dotnet_target(m.group(1), t)
+
+    def _item_call(self, verb: str, items: Optional[list], args: list) -> None:
+        """`items`: the paths of the items the method is called on ([None] for one known only at run time), or
+        None when they are not known to be items."""
+        v = verb.lower()
+        if items is None:
+            if v not in ("delete", "moveto"):
+                return
+            items = [None]
+        changed = [] if v == "copyto" else list(items)
+        if v in ("moveto", "copyto", "replace"):
+            changed += args[:1] or [None]
+        if v == "replace":
+            changed += [t for t in args[1:2] if t is not None]  # the backup, when it is named
+        for t in changed:
+            self._dotnet_target(verb, t)
+
+    def _dotnet_target(self, verb: str, t: Value) -> None:
+        where = self._where(t)
+        if where in ("outside", "unknown"):
+            said = "a path known only at run time" if t is None else f"`{t}` outside the project"
+            self.j.flag("ask", "dotnet.outside", f"the .NET call `{verb}` changes {said}", where)
+
+    def _receiver(self, text: str, code: str, dot: int, assigned: Optional[dict], commands: list) -> Optional[list]:
+        """The items the expression before the `.Method(` at `dot` stands for, as `_item_call` takes them."""
+        end = dot
+        while end and code[end - 1] in " \t\r\n":
+            end -= 1
+        lo = max(0, end - 256)  # a name or a type is shorter: one longer is not read, so `Delete` asks
+        if end and code[end - 1] == ")":
+            start = _opening(code, end - 1)
+            if start is None:
+                return None
+            if any(m.end() == start + 1 for m in _NEW_INFO.finditer(code, lo, start + 1)):  # `[IO.FileInfo]::new(x)`
+                return _dotnet_paths(text, code, start + 1)[:1] or [None]
+            return self._expression_items(text, code, start + 1, end - 1, commands)
+        var = re.search(r"\$\{?(\w+)\}?$", code[lo:end])
+        return None if var is None else self._variable_items(text, code, assigned, var.group(1), lo + var.start(),
+                                                             commands)
+
+    def _expression_items(self, text: str, code: str, a: int, b: int, commands: list) -> Optional[list]:
+        """The items the expression `code[a:b]` makes: a pipeline that lists items (`Get-Item ~`,
+        `gci x | Where-Object …`), `New-Object IO.DirectoryInfo x`, `[IO.DirectoryInfo]x` or
+        `[IO.FileInfo]::new(x)`, alone or in brackets; None for anything else."""
+        lead = a + len(code[a:b]) - len(code[a:b].lstrip())
+        if code.startswith(("$(", "@("), lead):
+            lead += 1
+        if lead < b and code[lead] == "(":
+            close = _close_paren(code, lead)
+            return None if code[close + 1:b].strip() else self._expression_items(text, code, lead + 1, close, commands)
+        new = _NEW_INFO.match(code, lead, b)
+        if new is not None:
+            return None if code[_close_paren(code, new.end() - 1) + 1:b].strip() else \
+                _dotnet_paths(text, code, new.end())[:1] or [None]
+        cast = _INFO_TYPE.match(code, lead, b)
+        if cast is not None:  # `[IO.DirectoryInfo]$HOME`
+            rest = text[cast.end():b].strip()
+            lit, var = _LITERAL.fullmatch(rest), re.fullmatch(r"\$\{?(\w+)\}?", rest)
+            if lit is not None:
+                return [lit.group(1) if lit.group(1) is not None else None if "$" in lit.group(2) else lit.group(2)]
+            return [self._value([{"var": var.group(1)}], cast.end())] if var else [None]
+        head = next((c for c in commands if c["start"] == lead and c["pipe_index"] == 0), None)
+        return None if head is None else self._pipeline_items(code, head, b, commands)
+
+    def _pipeline_items(self, code: str, head: dict, b: int, commands: list) -> Optional[list]:
+        """The items the pipeline from `head` to `b` hands on: `head` lists them, and each command after it
+        only passes some on (`Where-Object`, `Sort-Object`)."""
+        bars = _top_bars(code, head["start"], b)
+        if bars is None:
+            return None
+        for s in bars:
+            at = s + 1 + len(code[s + 1:b]) - len(code[s + 1:b].lstrip())
+            step = next((c for c in commands if c["start"] == at), None)
+            if step is None or _canonical(step["name"]) not in _PASSES_ITEMS:
+                return None
+        return self._command_items(head)
+
+    def _command_items(self, c: dict) -> Optional[list]:
+        name = _canonical(c["name"])
+        if self._defined[0] is not self.text:
+            self._defined = (self.text, {m.group(1).lower() for m in _DEFINES.finditer(self.text)})
+        if name is None or self._alias_target(c) is not False or c["name"].lower() in self._defined[1]:
+            return None  # an alias or a function of this line may make it anything
+        if name in _ITEM_GETTERS:
+            if _ITEM_GETTERS[name] != ("path",) and any("p" in e and _recurses(e["p"]) for e in c["elems"]):
+                return [None]  # as `Remove-Item -Recurse -Include`, it walks through links below the path
+            b = self._bind(c, name, (_ITEM_PARAMS, _PATH_ALIASES, _ITEM_GETTERS[name]))
+            paths = [*(b.get("path") or []), *(b.get("literalpath") or [])]
+            return paths or (["."] if _ITEM_GETTERS[name] != ("path",) else [None])
+        if name == "new-object":
+            words = [v for e in c["elems"] if "p" not in e for v in self._elem_values(e, c["start"])]
+            if words and words[0] is not None and _INFO_TYPE.fullmatch(f"[{words[0]}]"):
+                return words[1:2] or [None]
+        return None
+
+    def _piped_items(self, text: str, code: str, c: dict, commands: list) -> Optional[list]:
+        """The items handed down the pipe to `c`."""
+        a = _statement_start(code, c["start"])
+        bars = _top_bars(code, a, c["start"])
+        return self._expression_items(text, code, a, bars[-1], commands) if bars else None
+
+    def _variable_items(self, text: str, code: str, assigned: Optional[dict], var: str, at: int,
+                        commands: list) -> Optional[list]:
+        """The items in `$var` where it is read at `at`: what every `$var = …` and `foreach ($var in …)` on the
+        line makes, or what comes down the pipe for `$_` in a `ForEach-Object` or `Where-Object` block. As in
+        `_collect_env`, a name set any other way, or a line that can set any name, leaves it unknown.
+        `assigned`: the line's assignments by name, None when that line can set any name."""
+        if assigned is None:
+            return None
+        name = _var_key(var)
+        mine = assigned.get(name, [])
+        if name in ("_", "psitem"):
+            brace = _opening(code, at, "{")
+            owner = None if brace is None else next((c for c in reversed(commands) if c["start"] < brace), None)
+            if "_" in assigned or "psitem" in assigned or owner is None \
+                    or owner["pipe_index"] == 0 or _canonical(owner["name"]) not in _BLOCK_COMMANDS:
+                return None
+            return self._piped_items(text, code, owner, commands)
+        n = re.escape(var)
+        found: list = []
+        for a in mine or [None]:
+            items = None
+            if a is not None and a["op"] == "ForEach":
+                m = re.compile(r"(?i)foreach\s*\(\s*\$\{?" + n + r"\}?\s+in\b").search(code, a["pos"])
+                if m is not None:
+                    items = self._expression_items(text, code, m.end(), _close_paren(code, code.index("(", m.start())),
+                                                   commands)
+            elif a is not None and a["top"] and a["op"] == "Equals":
+                m = re.compile(r"(?i)\$\{?" + n + r"\}?\s*=(?!=)").search(code, a["pos"])
+                if m is not None:
+                    items = self._expression_items(text, code, m.end(), _statement_end(code, m.end(), len(code)),
+                                                   commands)
+            if not items:
+                return None
+            found += items
+        return found
 
     def _writes(self, target: Value, what: str) -> None:
         j = self.j
@@ -1213,8 +1406,119 @@ class _PowerShell:
     _push_location = _set_location
 
 
-def _code_only(text: str) -> str:
-    """`text` with strings and comments blanked, same length: what is left is code."""
+def _close_paren(text: str, i: int) -> int:
+    """Where the `(` at `i` closes (len(text) when it does not), quoted text passed over."""
+    depth, quote = 0, None
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if quote == '"' and ch == "`":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return len(text)
+
+
+def _opening(code: str, at: int, opener: str = "(") -> Optional[int]:
+    """The unclosed `opener` nearest before `at`, brackets between passed over: for the `)` at `at`, the `(` it
+    closes; for `{`, the block `at` is in (an unclosed `(` or `[` on the way is gone through)."""
+    depth = 0
+    for i in range(at - 1, -1, -1):
+        ch = code[i]
+        if ch in ")}]":
+            depth += 1
+        elif ch in "({[":
+            if depth:
+                depth -= 1
+            elif ch == opener:
+                return i
+            elif opener == "(":
+                return None
+    return None
+
+
+def _continues(code: str, i: int) -> bool:
+    """Whether the line break at `i` goes on with the same pipeline: after `|` or a backtick, or before `|`."""
+    j, k = i - 1, i + 1
+    while j >= 0 and code[j] in " \t\r":
+        j -= 1
+    while k < len(code) and code[k] in " \t\r\n":
+        k += 1
+    return (j >= 0 and code[j] in "|`") or (k < len(code) and code[k] == "|")
+
+
+def _breaks(code: str, i: int) -> bool:
+    return code[i] == ";" or code[i] == "\n" and not _continues(code, i)
+
+
+def _statement_start(code: str, at: int) -> int:
+    depth = 0
+    for i in range(at - 1, -1, -1):
+        ch = code[i]
+        if ch in ")}]":
+            depth += 1
+        elif ch in "({[":
+            if depth == 0:
+                return i + 1
+            depth -= 1
+        elif depth == 0 and _breaks(code, i):
+            return i + 1
+    return 0
+
+
+def _statement_end(code: str, a: int, limit: int) -> int:
+    depth = 0
+    for i in range(a, limit):
+        ch = code[i]
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            if depth == 0:
+                return i
+            depth -= 1
+        elif depth == 0 and _breaks(code, i):
+            return i
+    return limit
+
+
+def _top_bars(code: str, a: int, b: int) -> Optional[list]:
+    """Where the statement `code[a:b]` is cut by a `|` outside brackets; None when it is not one statement."""
+    bars, depth = [], 0
+    for i in range(a, b):
+        ch = code[i]
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0 and ch == "|":
+            bars.append(i)
+        elif depth == 0 and _breaks(code, i) and code[i:b].strip(" \t\r\n;"):
+            return None
+    return bars
+
+
+def _recurses(param: str) -> bool:
+    """`-Recurse`, `-Depth`, `-FollowSymlink` and what PowerShell takes for them, an ambiguous `-r` counted."""
+    p = param.lower()
+    return "recurse".startswith(p) or p == "s" or len(p) >= 3 and "depth".startswith(p) \
+        or len(p) >= 2 and "followsymlink".startswith(p)
+
+
+def _code_only(text: str, subexpressions: bool = False) -> str:
+    """`text` with strings and comments blanked, same length: what is left is code.
+    `subexpressions`: the code of a `$( … )` in a double-quoted string is kept (`"$((gi ~).Delete(1))"` runs it)."""
     out = list(text)
 
     def blank(i: int, until: int) -> int:
@@ -1229,6 +1533,11 @@ def _code_only(text: str) -> str:
             if quote == '"' and ch == "`":
                 i = blank(i, min(i + 2, len(text)))
                 continue
+            if quote == '"' and subexpressions and text.startswith("$(", i):
+                close = _close_paren(text, i + 1)
+                out[i + 2:close] = _code_only(text[i + 2:close], True)
+                i = close + 1
+                continue
             out[i] = " "
             if ch == quote:
                 quote = None
@@ -1237,7 +1546,15 @@ def _code_only(text: str) -> str:
             continue
         elif text.startswith(("@'", '@"'), i):
             close = text.find(text[i + 1] + "@", i + 2)
-            i = blank(i, len(text) if close < 0 else close + 2)
+            end = len(text) if close < 0 else close + 2
+            blank(i, end)
+            if subexpressions and text[i + 1] == '"':  # a double-quoted here-string runs its `$( … )` too
+                at = text.find("$(", i + 2, end)
+                while at >= 0:
+                    sub = _close_paren(text, at + 1)
+                    out[at:sub + 1] = text[at:at + 2] + _code_only(text[at + 2:sub], True) + text[sub:sub + 1]
+                    at = text.find("$(", sub + 1, end)
+            i = end
             continue
         elif text.startswith("<#", i):
             close = text.find("#>", i + 2)

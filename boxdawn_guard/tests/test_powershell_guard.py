@@ -452,3 +452,57 @@ def test_write_reasons_read_as_sentences():
         r"`Set-Content` output is written to `..\note.txt` outside the project",)
     assert judge(r"'a' | Out-File $where").reasons == (
         "`Out-File` output is written to a path known only at run time",)
+
+
+@needs_helper
+@pytest.mark.parametrize("command", [
+    r"(Get-Item ~).Delete($true)",
+    r"$d = Get-Item $HOME; $d.Delete($true)",
+    r"Get-ChildItem C:\Users\me\Documents | % { $_.Delete() }",
+    r"Get-ChildItem ~ -File | % Delete",
+    r"foreach ($f in Get-ChildItem ~) { $f.Delete() }",
+    r"(Get-ChildItem ~).ForEach('Delete')",
+    r"[IO.DirectoryInfo]::new($HOME).Delete($true)",
+    r"(New-Object IO.DirectoryInfo $HOME).Delete($true)",
+    r"([IO.DirectoryInfo]$HOME).Delete($true)",
+    r"(Get-Item .\a.txt).MoveTo('C:\Users\me\.ssh\authorized_keys')",
+    r"(Get-Item .\a.txt).Replace('C:\Users\me\.bashrc', $null)",
+    r"(Get-Item .\a.txt).CopyTo('C:\Users\me\.bashrc', $true)",
+    r"(New-Object -ComObject Scripting.FileSystemObject).DeleteFolder('C:\Users\me\Documents')",
+    r'"x $((Get-Item ~).Delete($true))"',
+    r'Write-Host "$([IO.Directory]::Delete($HOME, $true))"',
+    r"(Get-Item .).Parent.Delete($true)",
+    r"Get-ChildItem .\build -Recurse -File | % { $_.Delete() }",
+    r"$d = Get-Item .\b; if ($x) { $d = Get-Item ~ }; $d.Delete($true)",
+    r"function Get-Item { [IO.DirectoryInfo]$HOME }; (Get-Item .\b).Delete($true)",
+    r"$q.Delete()",
+])
+def test_an_items_own_method_changing_a_path_outside_or_unknown_asks(command):
+    v = judge(command)
+    assert (v.decision, sorted({f.rule for f in v.findings})) == ("ask", ["dotnet.outside"])
+
+
+@needs_helper
+@pytest.mark.parametrize("command", [
+    r"(Get-Item .\build).Delete($true)",
+    r"$f = Get-Item .\a.txt; $f.Delete()",
+    r"Get-ChildItem .\build | Where-Object { $_.Name -like '*.tmp' } | % Delete",
+    r"(Get-Item $env:TEMP\x).Delete($true)",
+    r"(Get-Item .\a.txt).MoveTo('.\b.txt')",
+    r"(Get-Content .\a.txt).Replace('a', 'b') | Set-Content .\a.txt",
+    r"Get-Content .\a.txt | % { $_.Replace('a', 'b') }",
+    r"$in.CopyTo($out)",
+    r"Get-ChildItem ~ | % { $_.Name.Replace('a', 'b') }",
+])
+def test_an_items_own_method_inside_the_project_or_on_no_item_is_not_asked(command):
+    v = judge(command)
+    assert v.decision is None, v.reasons
+
+
+@needs_helper
+def test_a_crash_reading_item_methods_leaves_the_rest_of_the_line_read(monkeypatch):
+    def crash(self, text, tree):
+        raise ValueError("x")
+    monkeypatch.setattr(powershell_guard._PowerShell, "_item_methods", crash)
+    v = judge(r"powershell -c 'Get-Date'; Remove-Item -Recurse -Force C:\x")
+    assert v.decision == "deny" and {"rm.outside", "guard.crashed"} <= {f.rule for f in v.findings}
