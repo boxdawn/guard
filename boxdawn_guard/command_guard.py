@@ -1203,25 +1203,6 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
 
 def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
               unattended: bool, known_env: dict[str, str] | None) -> Verdict:
-    kw = dict(cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
-    verdict = _readings(command, **kw)
-    # A value the line puts in a name bash sets itself (`PWD=…; cd /`, `FUNCNAME`, `REPLY` …) may not
-    # be what a later use gets: the line is read once more with such values unknown (`_collect_env`).
-    if (_strength(verdict) != _strength_most and not _SHELL_SETS_UNKNOWN.get()
-            and _PUTS_SHELL_SET.search(command)):
-        _noted_in_time(verdict)
-        token = _SHELL_SETS_UNKNOWN.set(True)
-        try:
-            verdict = _stronger_of(verdict, _readings(command, **kw))
-        except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
-            pass
-        finally:
-            _SHELL_SETS_UNKNOWN.reset(token)
-    return verdict
-
-
-def _readings(command: str, *, cwd: str, home: str, rules: CommandRules,
-              unattended: bool, known_env: dict[str, str] | None) -> Verdict:
     verdict = _evaluate_folded(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                known_env=known_env)
     kw = dict(cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
@@ -1236,27 +1217,34 @@ def _readings(command: str, *, cwd: str, home: str, rules: CommandRules,
     # An alias it defines: read as a function (`_aliases_as_functions`), in a reading of its own.
     if _strength(verdict) != _strength_most and _DEFINES_ALIAS.search(command):
         verdict = _another_reading(verdict, command, _aliases_inlined, _TOO_MANY_FUNCTIONS, **kw)
-    # `$X{a,b}`: the shell makes the words before it reads the values (`$Xa $Xb`).
-    if _strength(verdict) != _strength_most and _NAME_THEN_BRACE.search(command):
-        verdict = _another_reading(verdict, command, _braces_first, _TOO_LONG, **kw)
     return verdict
 
 
-def _braces_first(command: str) -> Optional[str]:
-    """The line with each word that has `$NAME{…,…}` written as the words the shell makes of it
-    first, as `$NAMEa $NAMEb`: values here are read before the braces (`${NAME}a`). None when it
-    has no such word."""
+def _braces_first(command: str, empty: bool = False) -> Optional[str]:
+    """The line with each word whose braces the shell makes into words before it reads values
+    written as those words: `$X{a,b}` as `$Xa $Xb` (values here are read before the braces, as
+    `${X}a`), and an argument of `export`, `declare` … (`export Y={a,b}` is `export Y=a Y=b`).
+    `empty`: with each name so made (`$Xa`) left out, as the shell has it when nothing set it. None
+    when it has no such word; `_TooManyWords` when one makes more words than `_braces` counts."""
     data = command.encode()
-    edits = []
+    edits: list = []
     for node in _walk(_parse(command).root_node):
-        if node.type != "concatenation" or node.parent is None or node.parent.type not in _BRACED_WORD_PARENTS:
+        if any(start <= node.start_byte < end for start, end, _ in edits):
             continue
-        parts = node.children
-        if not any(a.type == "simple_expansion" and b.start_byte == a.end_byte and b.text.startswith(b"{")
-                   for a, b in zip(parts, parts[1:])):
+        if node.type == "concatenation" and node.parent is not None and node.parent.type in _BRACED_WORD_PARENTS:
+            parts = node.children
+            if not any(a.type == "simple_expansion" and b.start_byte == a.end_byte and b.text.startswith(b"{")
+                       for a, b in zip(parts, parts[1:])):
+                continue
+        elif not (node.type == "variable_assignment" and node.parent is not None
+                  and node.parent.type == "declaration_command" and b"{" in node.text
+                  and not any(c.type == "array" for c in node.children)):  # `A=($X{a,b})`: its words, above
             continue
-        words = _braces_written(node.text.decode("utf-8", "replace"))
-        if None not in words and len(words) > 1:
+        written = node.text.decode("utf-8", "replace")
+        words = _braces_written(written, empty)
+        if None in words:
+            raise _TooManyWords
+        if " ".join(words) != written:
             edits.append((node.start_byte, node.end_byte, " ".join(words).encode()))
     if not edits:
         return None
@@ -1265,9 +1253,34 @@ def _braces_first(command: str) -> Optional[str]:
     return data.decode("utf-8", "replace")
 
 
-def _braces_written(word: str) -> list[Value]:
+class _TooManyWords(Exception):
+    """A word whose braces make more words than this guard counts (`_braces`)."""
+
+
+def _sequence_as_list(m: re.Match) -> str:
+    """`{a..e..2}`, `{3..1}` as the list the shell makes of it (`{a,c,e}`). One with more words
+    than `_braces` counts, or a sign that is not a letter or digit (`{Z..a}` makes `[`): a
+    `_UNCOUNTED`, which `_braces_written` reads as words not known."""
+    first, last = m.group(1), m.group(2)
+    digits = first.lstrip("-").isdigit()
+    if digits != last.lstrip("-").isdigit():
+        return m.group(0)  # `{1..a}`: not a sequence, left as written
+    step = abs(int(m.group(3) or 1)) or 1
+    a, b = (int(first), int(last)) if digits else (ord(first), ord(last))
+    if abs(b - a) // step >= _MAX_BRACE_WORDS:
+        return _UNCOUNTED
+    width = max(len(first), len(last)) if digits and re.match(r"-?0\d", first + " " + last) else 0
+    items = [str(x).zfill(width) if digits else chr(x)  # `{01..10}` is 01 … 10
+             for x in (range(a, b + 1, step) if a <= b else range(a, b - 1, -step))]
+    if not all(x.lstrip("-").isalnum() for x in items):
+        return _UNCOUNTED
+    return items[0] if len(items) == 1 else "{" + ",".join(items) + "}"
+
+
+def _braces_written(word: str, empty: bool = False) -> list[Value]:
     """The words the shell makes of a word as written, its quotes, `${…}`, `$(…)` and `\\{` kept
-    whole (`_braces` on text with those braces hidden)."""
+    whole (`_braces` on text with those braces hidden). `empty`: a name a brace makes from
+    `$NAME{` (`$Xa`) left out."""
     out, i, depth = [], 0, 0
     while i < len(word):
         c = word[i]
@@ -1292,7 +1305,18 @@ def _braces_written(word: str) -> list[Value]:
             c = c.translate(_HIDE_BRACES)
         out.append(c)
         i += 1
-    return [None if w is None else w.translate(_SHOW_BRACES) for w in _braces("".join(out))]
+    text = _NAME_MEETS_BRACE.sub("\\1" + _MEETS + "{", "".join(out))  # where a name meets its brace
+    text = _SEQUENCE.sub(_sequence_as_list, text)
+    if _UNCOUNTED in text:
+        return [None]
+    words = []
+    for w in _braces(text):
+        if w is not None:
+            if empty:
+                w = _MADE_NAME.sub("", w)
+            w = w.replace(_MEETS, "").translate(_SHOW_BRACES)
+        words.append(w)
+    return words
 
 
 def _aliases_inlined(command: str) -> Optional[str]:
@@ -1418,9 +1442,15 @@ _DEFINES_FUNCTION = re.compile(r"\(\s*\)|\bfunction\s")
 _DEFINES_ALIAS = re.compile(r"\balias\b")
 _ALIAS_NAME = re.compile(rb"[A-Za-z_][\w.+@:-]*")  # a name that also reads as a function's
 _TIMED = re.compile(r"\btime\b")
-# `$X{a,b}` (`_braces_first`): where a word's braces are made into words (bash does not in `X=…`, `[[ ]]`).
-_NAME_THEN_BRACE = re.compile(r"\$[A-Za-z_]\w*\{")
-_BRACED_WORD_PARENTS = frozenset({"command", "command_name", "array", "for_statement"})
+# `$X{a,b}`, `export Y={a,b}` (`_braces_first`): where a word's braces are made into words before its
+# values are read (bash does not make them in `X=…`, `[[ ]]`).
+_BRACES_BEFORE_VALUES = re.compile(r"\$[A-Za-z_]\w*\{|\b(?:export|declare|typeset|local|readonly)\b[^\n]*\{")
+_BRACED_WORD_PARENTS = frozenset({"command", "command_name", "array", "for_statement", "declaration_command"})
+_SEQUENCE = re.compile(r"\{(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.(-?\d+))?\}")
+# Marks in `_braces_written`'s text: where `$NAME` meets a brace, and a sequence too long to write.
+_MEETS, _UNCOUNTED = "", ""
+_NAME_MEETS_BRACE = re.compile(r"(\$[A-Za-z_]\w*)\{")
+_MADE_NAME = re.compile(r"\$[A-Za-z_]\w*" + _MEETS + r"\w+")  # `$X` + `a`: the name `Xa`
 _HIDE_BRACES = str.maketrans({"{": "", "}": "", ",": ""})
 _SHOW_BRACES = str.maketrans({"": "{", "": "}", "": ","})
 _BOTH_TEXTS_MOST = 64000  # here-document text read both as written and as given (`_with_unescaped`)
@@ -2419,6 +2449,7 @@ class _Judge:
     rereads: int = 0
     background_rereads: int = 0  # code read once more for its assignments run in the background (`run`)
     split_rereads: int = 0  # code read once more with values split into words (`_read`)
+    own_rereads: int = 0  # code read once more for names bash sets, and braces (`_read_again`)
     splitting: bool = False  # inside that reading (`_read_split`)
     made_links: list[str] = field(default_factory=list)  # by this same command: not on disk yet
     reals: dict = field(default_factory=dict)
@@ -2510,6 +2541,63 @@ class _Judge:
 
     # entry ──────────────────────────────────────────────────────────────
     def run(self, text: str, depth: int) -> None:
+        """`_read_braces_too`, and once more with each value the code puts in a name bash sets
+        itself (`PWD=…; cd /`, `FUNCNAME`, `REPLY`, `for PWD in …`: `_SHELL_SETS`) unknown, as a
+        later use may get the shell's value, not the code's. That reading only adds. It is done
+        for code at every depth, so code the line hands to a shell (`bash -c`, `eval`, a
+        here-document) has it too, but not again inside it, nor inside the reading with values
+        split; in a script read from disk, for its own text only, as `_read_background_too`."""
+        start = len(self.reasons)
+        self._read_braces_too(text, depth)
+        if (_SHELL_SETS_UNKNOWN.get() or not _PUTS_SHELL_SET.search(text) or depth > _MAX_DEPTH
+                or (self.deadline and depth) or self.splitting):
+            return
+        token = _SHELL_SETS_UNKNOWN.set(True)
+        try:
+            self._read_again(start, lambda: self._read_braces_too(text, depth), by_line=False)
+        finally:
+            _SHELL_SETS_UNKNOWN.reset(token)
+
+    def _read_braces_too(self, text: str, depth: int) -> None:
+        """`_read_background_too`, and once more for the code with each word whose braces the shell
+        makes into words before it reads the values in it written as those words (`$X{a,b}`,
+        `export Y={a,b}`: `_braces_first`), with each name the braces make (`$Xa`) unknown, and
+        once more with it left out. Each reading only adds; where they are done, as `run`'s."""
+        start = len(self.reasons)
+        self._read_background_too(text, depth)
+        if (not _BRACES_BEFORE_VALUES.search(text) or depth > _MAX_DEPTH or (self.deadline and depth)
+                or self.splitting):
+            return
+        for empty in (False, True):
+            try:
+                written = _braces_first(text, empty)
+            except _TooManyWords:
+                self.flag("ask", "parse.too_deep", "a word makes more words of its braces than this guard reads")
+                return
+            if written is not None:
+                self._read_again(start, lambda: self._read_background_too(written, depth), by_line=True)
+
+    def _read_again(self, start: int, read: Callable[[], None], by_line: bool) -> None:
+        """`read()`, a second reading of the code read from `start` (`run`, `_read_braces_too`).
+        Like `_read_split` it does not keep what it used of the line's counted limits
+        (`_line_limits`) nor where a `grep` ends; what it adds when a script's time runs out
+        during it is dropped, and what the first reading said already is said once."""
+        if self.own_rereads >= _REREADS_MOST:
+            self.flag("ask", "parse.too_deep", "too many values the shell sets or makes of braces to read")
+            return
+        self.own_rereads += 1
+        said, ends, limits = len(self.reasons), len(self.grep_ends), self._line_limits()
+        try:
+            read()
+        except _OutOfTime:
+            del self.reasons[said:], self.findings[said:], self.places[said:]
+            return
+        finally:
+            del self.grep_ends[ends:]
+            self._put_back(limits)
+        self._drop_repeats(start, said, by_line)
+
+    def _read_background_too(self, text: str, depth: int) -> None:
         """A `known_env` value the code around this code may have changed (`TEMP=~ bash -c …`) is
         read both ways: as the caller gave it, as before, and unknown. The second reading only adds.
 
@@ -6396,9 +6484,11 @@ _SHELL_SETS = frozenset("""
     READLINE_ARGUMENT READLINE_LINE READLINE_MARK READLINE_POINT REPLY SECONDS SHELLOPTS SHLVL SRANDOM
     UID COLUMNS LINES
 """.split())
-# A line that puts a value in one (`_evaluate` reads it once more with `_SHELL_SETS_UNKNOWN`).
-_PUTS_SHELL_SET = re.compile(r"(?<![\w$])(?:" + "|".join(sorted(_SHELL_SETS, key=len, reverse=True))
-                             + r")(?:\[[^\]]*\])?\+?=")
+# Code that puts a value in one, `PWD=…`, `for PWD in …` (`_Judge.run` reads it once more with
+# `_SHELL_SETS_UNKNOWN`). Code the line builds (`bash -c 'P''WD=…'`) is matched where it is read.
+_SHELL_SETS_NAMES = "(?:" + "|".join(sorted(_SHELL_SETS, key=len, reverse=True)) + ")"
+_PUTS_SHELL_SET = re.compile(r"(?<![\w$])" + _SHELL_SETS_NAMES + r"(?:\[[^\]]*\])?\+?="
+                             r"|\b(?:for|select)\s+" + _SHELL_SETS_NAMES + r"(?!\w)")
 _SHELL_SETS_UNKNOWN: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_shell_sets_unknown", default=False)
 # Every bash builtin: a command named through a variable that turns out to be one of these
 # keeps the line's values unknown, as before: a builtin runs in this shell.
@@ -6586,6 +6676,8 @@ def _literal_loop(node: Node) -> Optional[tuple[str, list[str]]]:
             return None
         values.append(value)
     name = var.text.decode()
+    if _SHELL_SETS_UNKNOWN.get() and name in _SHELL_SETS:
+        return None  # `for PWD in /x; do cd /; …`: read once more with the value unknown (`run`)
     body = node.child_by_field_name("body")
     if body is None:
         return None
