@@ -515,7 +515,7 @@ def test_every_launcher_failure_is_a_deny():
     with open(os.path.join(_PLUGIN, "scripts", "gemini-hook.js"), "rb") as f:
         js = f.read()
     # Any exit code but 0: a crash on Windows is a negative one, which `if errorlevel 1` misses.
-    assert b'if not "%errorlevel%"=="0"' in cmd and b"errorlevel 1" not in cmd
+    assert b'> "%bdxdir%\\out.json" || set "bdxfail=1"' in cmd and b"errorlevel 1" not in cmd
     shell_deny = hook["command"].split("|| echo ", 1)[1].split(" ; exit", 1)[0]
     assert json.loads(json.loads(shell_deny))["decision"] == "deny"
     deny = cmd[cmd.index(b'{"decision"'):].split(b"}")[0] + b"}"
@@ -566,6 +566,53 @@ def test_no_guard_program_is_a_deny(staged):
     p = _shell_run(hook["command"], {**os.environ, "BDX_GEMINI_EXT": str(staged)})
     assert p.returncode == 0
     assert json.loads(p.stdout.decode())["decision"] == "deny", p
+
+
+@pytest.mark.skipif(os.name != "nt" or not shutil.which("node"), reason="PowerShell runs the .cmd; and node")
+def test_the_cmd_launcher_run_as_gemini_cli_runs_it(staged, tmp_path):
+    """In place of gemini-hook.js, one that prints `<part> <its input>`, waits BDX_FAKE_MS and ends with
+    BDX_FAKE_CODE; the hooks' lines run as Gemini CLI runs them, with PowerShell. Gemini CLI starts the hooks of
+    the calls in one answer together (0.73.0, measured 12-18): each launcher prints its own node's answer."""
+    with open(os.path.join(_PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as f:
+        (hooks,) = json.load(f).values()
+    lines = {"gemini-hook": hooks["BeforeTool"][0]["hooks"][0]["command"],
+             "gemini-start": hooks["SessionStart"][0]["hooks"][0]["command"]}
+    (staged / "scripts" / "gemini-hook.js").write_text(
+        "let raw = ''; process.stdin.on('data', d => raw += d); process.stdin.on('end', () => {"
+        " process.stdout.write((process.argv[2] || 'gemini-hook') + ' ' + raw.trim());"
+        " setTimeout(() => process.exit(Number(process.env.BDX_FAKE_CODE)), Number(process.env.BDX_FAKE_MS || 0));"
+        " });\n", encoding="utf-8")
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    shell = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0",
+                         "powershell.exe")
+
+    def start(part, stdin, **env):
+        p = subprocess.Popen([shell, "-NoProfile", "-NonInteractive", "-Command",
+                              lines[part] + "; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"],
+                             cwd=staged, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             env={**os.environ, "BDX_GEMINI_EXT": str(staged), "TEMP": str(temp), "TMP": str(temp),
+                                  **env})
+        p.stdin.write(stdin.encode())
+        p.stdin.close()
+        return p
+
+    def out(p):
+        text = p.stdout.read().decode().strip()
+        assert p.wait(timeout=120) == 0
+        return text
+
+    for part in lines:
+        assert out(start(part, "in", BDX_FAKE_CODE="0")) == f"{part} in"
+        for code in ("1", "-1"):  # -1: a crash's kind
+            said = out(start(part, "in", BDX_FAKE_CODE=code))
+            assert (json.loads(said)["decision"] == "deny") if part == "gemini-hook" else said == ""
+        said = out(start(part, "in", BDX_FAKE_CODE="0", TEMP=r"Z:\no\such\drive", TMP=r"Z:\no\such\drive"))
+        assert (json.loads(said)["decision"] == "deny") if part == "gemini-hook" else said == ""
+    together = [(part, i, start(part, f"who{i}", BDX_FAKE_CODE="0", BDX_FAKE_MS="1500"))
+                for i, part in enumerate(list(lines) * 6)]
+    assert [out(p) for _, _, p in together] == [f"{part} who{i}" for part, i, _ in together]
+    assert [p.name for p in temp.iterdir() if p.name.startswith("bdx-")] == []
 
 
 def _stand_in(staged, body):
