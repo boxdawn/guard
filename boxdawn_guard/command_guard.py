@@ -1217,7 +1217,63 @@ def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     # An alias it defines: read as a function (`_aliases_as_functions`), in a reading of its own.
     if _strength(verdict) != _strength_most and _DEFINES_ALIAS.search(command):
         verdict = _another_reading(verdict, command, _aliases_inlined, _TOO_MANY_FUNCTIONS, **kw)
+    # `$X{a,b}`: the shell makes the words before it reads the values (`$Xa $Xb`).
+    if _strength(verdict) != _strength_most and _NAME_THEN_BRACE.search(command):
+        verdict = _another_reading(verdict, command, _braces_first, _TOO_LONG, **kw)
     return verdict
+
+
+def _braces_first(command: str) -> Optional[str]:
+    """The line with each word that has `$NAME{…,…}` written as the words the shell makes of it
+    first, as `$NAMEa $NAMEb`: values here are read before the braces (`${NAME}a`). None when it
+    has no such word."""
+    data = command.encode()
+    edits = []
+    for node in _walk(_parse(command).root_node):
+        if node.type != "concatenation" or node.parent is None or node.parent.type not in _BRACED_WORD_PARENTS:
+            continue
+        parts = node.children
+        if not any(a.type == "simple_expansion" and b.start_byte == a.end_byte and b.text.startswith(b"{")
+                   for a, b in zip(parts, parts[1:])):
+            continue
+        words = _braces_written(node.text.decode("utf-8", "replace"))
+        if None not in words and len(words) > 1:
+            edits.append((node.start_byte, node.end_byte, " ".join(words).encode()))
+    if not edits:
+        return None
+    for start, end, new in sorted(edits, reverse=True):
+        data = data[:start] + new + data[end:]
+    return data.decode("utf-8", "replace")
+
+
+def _braces_written(word: str) -> list[Value]:
+    """The words the shell makes of a word as written, its quotes, `${…}`, `$(…)` and `\\{` kept
+    whole (`_braces` on text with those braces hidden)."""
+    out, i, depth = [], 0, 0
+    while i < len(word):
+        c = word[i]
+        if depth == 0 and c == "\\":
+            out.append(word[i:i + 2].translate(_HIDE_BRACES))
+            i += 2
+            continue
+        if depth == 0 and c in "'\"`":
+            end = word.find(c, i + 1)
+            end = len(word) if end < 0 else end + 1
+            out.append(word[i:end].translate(_HIDE_BRACES))
+            i = end
+            continue
+        if word.startswith(("${", "$("), i):
+            depth += 1
+            out.append(word[i:i + 2].translate(_HIDE_BRACES))
+            i += 2
+            continue
+        if depth:  # inside `${…}` or `$(…)`, its closing one too
+            depth += c in "{("
+            depth -= c in "})"
+            c = c.translate(_HIDE_BRACES)
+        out.append(c)
+        i += 1
+    return [None if w is None else w.translate(_SHOW_BRACES) for w in _braces("".join(out))]
 
 
 def _aliases_inlined(command: str) -> Optional[str]:
@@ -1343,6 +1399,11 @@ _DEFINES_FUNCTION = re.compile(r"\(\s*\)|\bfunction\s")
 _DEFINES_ALIAS = re.compile(r"\balias\b")
 _ALIAS_NAME = re.compile(rb"[A-Za-z_][\w.+@:-]*")  # a name that also reads as a function's
 _TIMED = re.compile(r"\btime\b")
+# `$X{a,b}` (`_braces_first`): where a word's braces are made into words (bash does not in `X=…`, `[[ ]]`).
+_NAME_THEN_BRACE = re.compile(r"\$[A-Za-z_]\w*\{")
+_BRACED_WORD_PARENTS = frozenset({"command", "command_name", "array", "for_statement"})
+_HIDE_BRACES = str.maketrans({"{": "", "}": "", ",": ""})
+_SHOW_BRACES = str.maketrans({"": "{", "": "}", "": ","})
 _BOTH_TEXTS_MOST = 64000  # here-document text read both as written and as given (`_with_unescaped`)
 _ASSIGNMENT_WORD = re.compile(rb"[A-Za-z_]\w*(\[[^\]]*\])?\+?=")
 _INLINE_DEPTH = 16           # a call in a body, in a body …: deeper, the line is asked about
@@ -2704,8 +2765,9 @@ class _Judge:
                     poisoned.update(c.text.decode() for c in name.named_children[:1])  # `X[0]=…` sets X
                 elif name is not None and name.text == b"IFS":
                     return {}  # words are split differently from here on
-                elif name is not None and (not _straight_line(node)[0] or "+=" in ops):
-                    poisoned.add(name.text.decode())
+                elif name is not None and (not _straight_line(node)[0] or "+=" in ops
+                                           or name.text.decode() in _SHELL_SETS):
+                    poisoned.add(name.text.decode())  # `PWD=…; cd /`: bash sets PWD, not the line
             elif kind == "unset_command":
                 return {}  # its own node type, not a `command` (found by the suite)
             elif kind in ("for_statement", "c_style_for_statement"):
@@ -6302,6 +6364,19 @@ _REASSIGNS = frozenset({
     "export",  # `command export Y=…` (a plain `export Y=…` is read as an assignment)
     "trap",    # `trap 'Y=…' DEBUG` runs before each command
 })
+# Names whose value bash sets or changes itself: a value the line puts in one is not what a later
+# use gets (`PWD=…; cd /` · `FUNCNAME` in a function · `REPLY` after `read` · readonly `UID` …).
+# The bash 5.2 manual's "variables set by the shell" but those whose put value holds (BASH,
+# BASH_LOADABLES_PATH, BASH_VERSION, COMP_WORDBREAKS, HOSTNAME, HOSTTYPE, MACHTYPE, OSTYPE), and
+# COLUMNS and LINES (`checkwinsize`).
+_SHELL_SETS = frozenset("""
+    _ BASHOPTS BASHPID BASH_ALIASES BASH_ARGC BASH_ARGV BASH_ARGV0 BASH_CMDS BASH_COMMAND
+    BASH_EXECUTION_STRING BASH_LINENO BASH_REMATCH BASH_SOURCE BASH_SUBSHELL BASH_VERSINFO COMP_CWORD
+    COMP_KEY COMP_LINE COMP_POINT COMP_TYPE COMP_WORDS COPROC DIRSTACK EPOCHREALTIME EPOCHSECONDS EUID
+    FUNCNAME GROUPS HISTCMD LINENO MAPFILE OLDPWD OPTARG OPTIND PIPESTATUS PPID PWD RANDOM
+    READLINE_ARGUMENT READLINE_LINE READLINE_MARK READLINE_POINT REPLY SECONDS SHELLOPTS SHLVL SRANDOM
+    UID COLUMNS LINES
+""".split())
 # Every bash builtin: a command named through a variable that turns out to be one of these
 # keeps the line's values unknown, as before: a builtin runs in this shell.
 _BASH_BUILTINS = frozenset({
