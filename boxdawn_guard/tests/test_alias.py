@@ -80,6 +80,49 @@ def test_the_alias_reading_never_takes_away(monkeypatch, command):
     assert {f.rule for f in without.findings} <= {f.rule for f in with_it.findings}, command
 
 
+@pytest.mark.parametrize("command, rule", [
+    # a value written in pieces, each written out
+    ("alias q=$'rm -rf /home/u'\nq", "rm.outside"),
+    ("alias q=$'\\x72m -rf /home/u'\nq", "rm.outside"),
+    ("alias q=$'rm -rf' ; q /home/u", "rm.outside"),
+    ("alias q='rm -rf '$'/home/u'\nq", "rm.outside"),
+    ("X=build; alias q=$'\\x58=/home/u'\nq; chmod -R 777 \"$X\"", "chmod.recursive_outside"),
+])
+def test_a_value_written_in_pieces_is_read(command, rule):
+    got, rules = judged(command)
+    assert got == "deny" and rule in rules, (command, got, rules)
+
+
+@pytest.mark.parametrize("command", [
+    'alias q="$Y"\nq',
+    'alias q="rm -rf $Y"\nq',
+    'Y=/home/u; alias q="rm -rf $Y"\nq',
+    'alias q=$(cat f)\nq',
+    'alias "q=rm -rf $Y"\nq',
+    "alias q=$'rm -rf '\"$Y\"\nq",
+    'alias q="$Y"; q',
+    'alias q="$Y"\ntime q',
+    "alias q=\"$Y\"\n'q' a",
+    'alias q="$Y"\nf() { q; }\nf',
+    'alias q="$Y"\nx && (q)',
+])
+def test_an_alias_whose_text_is_not_read_is_asked_about_where_used(command):
+    got, rules = judged(command)
+    assert got == "ask" and rules == {"parse.too_deep"}, (command, got, rules)
+    assert judged(command, unattended=True)[0] == "deny"
+
+
+@pytest.mark.parametrize("command", [
+    'alias q="$Y"',             # defined, not used
+    'q\nalias q="$Y"',          # used before
+    'alias q="$Y"\nr',
+    'alias q="$Y"\nf() { :; }; f',
+    'alias -p; alias q',
+])
+def test_an_alias_whose_text_is_not_read_and_not_used_adds_nothing(command):
+    assert judged(command) == (None, set()), command
+
+
 def test_the_definitions_are_read_as_functions_and_given_back():
     text, defined = _aliases_as_functions("alias q='rm -rf' r=ls\nq ~")
     assert defined == ['q() { rm -rf "$@"\n}\nr() { ls "$@"\n}']

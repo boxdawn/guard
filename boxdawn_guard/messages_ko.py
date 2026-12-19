@@ -28,6 +28,8 @@ _TABLE = (
      "백그라운드(`&`)로 정한 값이 너무 많아 다 읽지 못했습니다"),
     ("too many values split into words to read",
      "여러 낱말로 쪼개지는 값이 너무 많아 다 읽지 못했습니다"),
+    ("an alias this line uses stands for text this guard does not read",
+     "이 명령이 쓰는 별칭(alias)의 내용을 차단기가 읽지 못했습니다"),
     ("a word makes more words of its braces than this guard reads",
      "중괄호가 만드는 낱말이 너무 많아 다 읽지 못했습니다"),
     ("the shell syntax could not be read", "이 명령은 문법을 읽지 못해 안전한지 확인하지 못했습니다"),

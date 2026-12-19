@@ -1217,6 +1217,9 @@ def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     # An alias it defines: read as a function (`_aliases_as_functions`), in a reading of its own.
     if _strength(verdict) != _strength_most and _DEFINES_ALIAS.search(command):
         verdict = _another_reading(verdict, command, _aliases_inlined, _TOO_MANY_FUNCTIONS, **kw)
+        # One whose text that reading does not have (`alias q="$Y"`), used: asked about.
+        if _strength(verdict) != _strength_most and _calls_an_unread_alias(command):
+            verdict = _stronger_of(verdict, _asked(_UNREAD_ALIAS, unattended))
     return verdict
 
 
@@ -1452,6 +1455,8 @@ _DEFINES_FUNCTION = re.compile(r"\(\s*\)|\bfunction\s")
 # An alias defined on the line (`alias q='rm -rf'`): read as a function (`_aliases_as_functions`).
 _DEFINES_ALIAS = re.compile(r"\balias\b")
 _ALIAS_NAME = re.compile(rb"[A-Za-z_][\w.+@:-]*")  # a name that also reads as a function's
+_ALIAS_NAMED = re.compile(rb"""["']?([A-Za-z_][\w.+@:-]*)=""")  # the name written before a value not written out
+_UNREAD_ALIAS = "an alias this line uses stands for text this guard does not read"
 _TIMED = re.compile(r"\btime\b")
 # `$X{a,b}`, `export Y={a,b}` (`_braces_first`): where a word's braces are made into words before its
 # values are read (bash does not make them in `X=…`, `[[ ]]`).
@@ -1661,31 +1666,12 @@ def _aliases_as_functions(command: str) -> Optional[tuple[str, list[str]]]:
     if not _DEFINES_ALIAS.search(command):
         return None
     root = _parse(command).root_node
-    edits = []
-    for n in _walk(root):
-        head = n.child_by_field_name("name") if n.type == "command" else None
-        if head is None or not head.named_children:
-            continue
-        words = [head.named_children[0], *_arguments(n)]
-        while words and _value(words[0]) in ("command", "builtin"):  # `builtin alias …`
-            words = words[1:]
-        if not words or _value(words[0]) != "alias":  # `\alias`, `'alias'` too
-            continue
-        defined = []
-        for word in words[1:]:
-            text = _written_out(word)
-            if text is None or b"=" not in text:
-                continue
-            name, value = text.split(b"=", 1)
-            if not _ALIAS_NAME.fullmatch(name):
-                continue
-            if re.match(rb"\s*" + re.escape(name) + rb"(?![^\s;&|()<>])", value):
-                value = b"command " + value.lstrip()
-            function = name + b"() { " + value + b' "$@"\n}'
-            if _one_function(function):
-                defined.append(function)
-        if defined:
-            edits.append((n.start_byte, n.end_byte, b"\n".join(defined)))
+    groups: dict = {}
+    for n, name, value in _alias_definitions(root):
+        function = _alias_function(name, value)
+        if function is not None:
+            groups.setdefault((n.start_byte, n.end_byte), []).append(function)
+    edits = [(start, end, b"\n".join(defined)) for (start, end), defined in groups.items()]
     if not edits:
         return None
 
@@ -1704,6 +1690,63 @@ def _aliases_as_functions(command: str) -> Optional[tuple[str, list[str]]]:
         if data == root.text:
             return None
     return data.decode("utf-8", "replace"), [new.decode("utf-8", "replace") for _, _, new in edits]
+
+
+def _alias_definitions(root: Node):
+    """Each `alias NAME=VALUE` under `root`, in the order of the text: its command, NAME, and VALUE
+    as the shell gives it, or None when this guard does not write it out (`alias q="rm -rf $Y"`: the
+    text the line has then, run as code where the alias is used)."""
+    for n in _walk(root):
+        head = n.child_by_field_name("name") if n.type == "command" else None
+        if head is None or not head.named_children:
+            continue
+        words = [head.named_children[0], *_arguments(n)]
+        while words and _value(words[0]) in ("command", "builtin"):  # `builtin alias …`
+            words = words[1:]
+        if not words or _value(words[0]) != "alias":  # `\alias`, `'alias'` too
+            continue
+        for word in words[1:]:
+            text = _written_out(word)
+            if text is None and word.type == "concatenation":  # `q=$'\x72m -rf'`: of pieces each written out
+                pieces = [_written_out(c) for c in word.children]
+                text = None if None in pieces else b"".join(pieces)
+            if text is None:
+                named = _ALIAS_NAMED.match(word.text)
+                if named:
+                    yield n, named.group(1), None
+            elif b"=" in text:
+                name, value = text.split(b"=", 1)
+                if _ALIAS_NAME.fullmatch(name):
+                    yield n, name, value
+
+
+def _alias_function(name: bytes, value: Optional[bytes]) -> Optional[bytes]:
+    """The function `NAME() { VALUE "$@" }` an alias is read as (`_aliases_as_functions`), or None
+    when its value is not written out or would open a quote or group the rest of the line closes."""
+    if value is None:
+        return None
+    if re.match(rb"\s*" + re.escape(name) + rb"(?![^\s;&|()<>])", value):
+        value = b"command " + value.lstrip()
+    function = name + b"() { " + value + b' "$@"\n}'
+    return function if _one_function(function) else None
+
+
+def _calls_an_unread_alias(command: str) -> bool:
+    """The line calls, after it defines it, an alias whose text `_aliases_as_functions` does not
+    read (`alias q="$Y"` … `q`): that text runs as code there, unread. In a function's body too:
+    bash puts an alias's text in where it reads the definition."""
+    if not _DEFINES_ALIAS.search(command):
+        return False
+    root = _parse(command).root_node
+    unread: dict = {}
+    for n, name, value in _alias_definitions(root):
+        if _alias_function(name, value) is None:
+            unread.setdefault(name, n.end_byte)
+    if not unread:
+        return False
+    bodies = [root] + [f.child_by_field_name("body") for f in _walk(root) if f.type == "function_definition"]
+    return any(call.start_byte >= unread[name] for body in bodies if body is not None
+               for call, name, _ in _function_calls(body, unread))
 
 
 def _one_function(data: bytes) -> bool:
