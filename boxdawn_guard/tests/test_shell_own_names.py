@@ -38,6 +38,12 @@ def test_every_such_name_is_unknown_after_a_line_sets_it(name):
     assert bash(f"{name}=/home/me/proj/x; rm -rf \"${{{name}}}\"")[0] == "deny"
 
 
+def test_the_value_put_is_read_too():
+    # no `read` ran: REPLY holds the secret's path, and that reading's verdict stays
+    assert bash("REPLY=~/.ssh/id_rsa; cat \"$REPLY\"") == bash("R=~/.ssh/id_rsa; cat \"$R\"")
+    assert bash("REPLY=~/.ssh/id_rsa; cat \"$REPLY\"")[0] in ("ask", "deny")
+
+
 @pytest.mark.parametrize("name", ["BASH", "BASH_LOADABLES_PATH", "BASH_VERSION", "COMP_WORDBREAKS", "HOSTNAME",
                                   "HOSTTYPE", "MACHTYPE", "OSTYPE", "PATH", "D"])
 def test_a_name_whose_put_value_holds_is_read_as_before(name):

@@ -1203,6 +1203,25 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
 
 def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
               unattended: bool, known_env: dict[str, str] | None) -> Verdict:
+    kw = dict(cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
+    verdict = _readings(command, **kw)
+    # A value the line puts in a name bash sets itself (`PWD=…; cd /`, `FUNCNAME`, `REPLY` …) may not
+    # be what a later use gets: the line is read once more with such values unknown (`_collect_env`).
+    if (_strength(verdict) != _strength_most and not _SHELL_SETS_UNKNOWN.get()
+            and _PUTS_SHELL_SET.search(command)):
+        _noted_in_time(verdict)
+        token = _SHELL_SETS_UNKNOWN.set(True)
+        try:
+            verdict = _stronger_of(verdict, _readings(command, **kw))
+        except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
+            pass
+        finally:
+            _SHELL_SETS_UNKNOWN.reset(token)
+    return verdict
+
+
+def _readings(command: str, *, cwd: str, home: str, rules: CommandRules,
+              unattended: bool, known_env: dict[str, str] | None) -> Verdict:
     verdict = _evaluate_folded(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                known_env=known_env)
     kw = dict(cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
@@ -2765,8 +2784,8 @@ class _Judge:
                     poisoned.update(c.text.decode() for c in name.named_children[:1])  # `X[0]=…` sets X
                 elif name is not None and name.text == b"IFS":
                     return {}  # words are split differently from here on
-                elif name is not None and (not _straight_line(node)[0] or "+=" in ops
-                                           or name.text.decode() in _SHELL_SETS):
+                elif name is not None and (not _straight_line(node)[0] or "+=" in ops or (
+                        _SHELL_SETS_UNKNOWN.get() and name.text.decode() in _SHELL_SETS)):
                     poisoned.add(name.text.decode())  # `PWD=…; cd /`: bash sets PWD, not the line
             elif kind == "unset_command":
                 return {}  # its own node type, not a `command` (found by the suite)
@@ -6377,6 +6396,10 @@ _SHELL_SETS = frozenset("""
     READLINE_ARGUMENT READLINE_LINE READLINE_MARK READLINE_POINT REPLY SECONDS SHELLOPTS SHLVL SRANDOM
     UID COLUMNS LINES
 """.split())
+# A line that puts a value in one (`_evaluate` reads it once more with `_SHELL_SETS_UNKNOWN`).
+_PUTS_SHELL_SET = re.compile(r"(?<![\w$])(?:" + "|".join(sorted(_SHELL_SETS, key=len, reverse=True))
+                             + r")(?:\[[^\]]*\])?\+?=")
+_SHELL_SETS_UNKNOWN: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_shell_sets_unknown", default=False)
 # Every bash builtin: a command named through a variable that turns out to be one of these
 # keeps the line's values unknown, as before: a builtin runs in this shell.
 _BASH_BUILTINS = frozenset({
