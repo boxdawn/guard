@@ -11,6 +11,7 @@ import pytest
 
 pytest.importorskip("tree_sitter_bash")
 
+from boxdawn_guard import command_guard  # noqa: E402
 from boxdawn_guard.command_guard import evaluate  # noqa: E402
 from boxdawn_guard.command_rules_source import default_command_rules  # noqa: E402
 from boxdawn_guard.powershell_guard import evaluate_powershell  # noqa: E402
@@ -98,8 +99,11 @@ def test_one_that_refuses_nothing_is_not_asked(command):
     assert seen(bash(command)) == (None, [])
 
 
-def test_a_line_that_writes_more_files_than_are_followed_asks_when_it_runs_a_script():
-    many = " ".join(f"f{i}" for i in range(1100))
+def test_a_line_that_writes_more_files_than_are_followed_asks_when_it_runs_a_script(monkeypatch):
+    # Past the files kept, counted: a line long enough to pass the real number may run out of the line's time on a
+    # slow machine first, and ask for that instead.
+    monkeypatch.setattr(command_guard, "_WRITTEN_MOST", 4)
+    many = " ".join(f"f{i}" for i in range(6))
     v = bash(f"echo a | tee {many} >/dev/null; echo 'echo hi' > c.sh; bash c.sh")
     assert seen(v) == ("ask", ["script.too_slow"])
     assert seen(bash(f"echo a | tee {many} >/dev/null; ls")) == (None, [])
