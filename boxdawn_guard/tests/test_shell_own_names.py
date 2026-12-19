@@ -112,17 +112,33 @@ def test_a_name_the_braces_make_is_read_empty_too(command, rule):
     "X=proj/build; export Y=$X{a,b}; rm -rf /home/me/$Y",
     "export Y=/home/me/proj/{x,..}; rm -rf \"$Y\"",
     "export Y={/home/me/proj/x,/home/me}; rm -rf \"$Y\"",
+    "export \\\nD={x,/}; rm -rf $D",                            # the line goes on after `\`
+    "export D=\\\n{x,/}; rm -rf $D",
+    "bash <<'EOF'\nexport \\\nD={x,/}\nrm -rf $D\nEOF",
+    "X=proj/build; rm -rf /home/me/$X{1..2000}",                # denied in the first reading
 ])
 def test_sequences_and_declarations_make_words_too(command):
     assert bash(command)[0] == "deny"
 
 
 @pytest.mark.parametrize("command", [
-    "X=proj/build; rm -rf /home/me/$X{1..2000}",                # more words than read
+    "X=a; echo $X{1..2000}",                                    # more words than read
     "X=a; echo $X{A..z}",                                       # `[`, `\` … between `Z` and `a`
 ])
 def test_braces_that_make_words_not_read_are_asked_about(command):
     assert "parse.too_deep" in bash(command)[1]
+
+
+@pytest.mark.parametrize("command", [
+    "; ".join(["bash -c 'echo $X{a,b}'"] * 12 + ["export D={x,/}", "rm -rf $D"]),
+    "; ".join(["bash -c 'SECONDS=0; echo $X{a,b}'"] * 12 + ["PWD=/home/me/proj/x", "cd /", "rm -rf \"$PWD\"/*"]),
+])
+def test_many_such_pieces_before_do_not_stop_the_reading_of_the_last(command):
+    assert bash(command)[0] == "deny"
+
+
+def test_many_such_pieces_alone_are_not_asked_about():
+    assert bash("; ".join(["bash -c 'SECONDS=0; OPTIND=1; echo $X{a,b}'"] * 20)) == (None, [])
 
 
 @pytest.mark.parametrize("command", [
