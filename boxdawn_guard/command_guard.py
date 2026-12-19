@@ -1457,6 +1457,7 @@ _DEFINES_ALIAS = re.compile(r"""\ba["'\\]*l["'\\]*i["'\\]*a["'\\]*s\b""")  # `al
 _ALIAS_NAME = re.compile(rb"[A-Za-z_][\w.+@:-]*")  # a name that also reads as a function's
 _ALIAS_ANY_NAME = re.compile(rb"""[^\s;&|()<>`'"\\$/=]+""")  # a name bash takes for an alias
 _ALIAS_QUOTES = re.compile(rb"""\$(?=['"])|["'\\]""")
+_ALIAS_WORDS = re.compile(rb"""[^\s;&|()<>`'"=]+""")  # where an alias's name may stand as a word
 _UNREAD_ALIAS = "an alias this line uses stands for text this guard does not read"
 _TIMED = re.compile(r"\btime\b")
 # `$X{a,b}`, `export Y={a,b}` (`_braces_first`): where a word's braces are made into words before its
@@ -1758,8 +1759,14 @@ def _calls_an_unread_alias(command: str) -> bool:
             unread.setdefault(name, n.end_byte)
     if b"" in unread and any(c.type == "command" and c.start_byte >= unread[b""] for c in _walk(root)):
         return True
-    return any(re.search(rb"(?<![^\s;&|()<>`'\"=])" + re.escape(name) + rb"(?![^\s;&|()<>`'\"])",
-                         root.text[end:]) for name, end in unread.items() if name)
+    named = {name: end for name, end in unread.items() if name}
+    if not named:
+        return False
+    for word in _ALIAS_WORDS.finditer(root.text, min(named.values())):  # one pass, not one per name
+        end = named.get(word.group())
+        if end is not None and word.start() >= end and root.text[word.end():word.end() + 1] != b"=":
+            return True
+    return False
 
 
 def _one_function(data: bytes) -> bool:
