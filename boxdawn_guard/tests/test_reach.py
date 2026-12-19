@@ -111,6 +111,7 @@ def test_these_commands_with_no_decision(command):
     "Rename-Item /etc/x y", "ren /etc/x y", "rni -Path /etc/x -NewName y",
     "[IO.File]::Delete('/etc/x')", "[System.IO.Directory]::Delete(\"/etc/x\", $true)",
     "[io.file]::Move('/etc/x', 'b')", "[IO.File]::WriteAllText('/etc/x', 'y')", "[IO.File]::Delete($p)",
+    "[IO.File]::WriteAllText($p, 'y')",
 ])
 def test_powershell_asks(command):
     assert ps(command) == "ask"
@@ -118,7 +119,7 @@ def test_powershell_asks(command):
 
 @pytest.mark.parametrize("command", [
     "Rename-Item a b", "[IO.File]::Delete('a.txt')", "[IO.File]::WriteAllText('own/a.txt', 'y')",
-    "[IO.File]::WriteAllText($p, 'y')", "[IO.File]::ReadAllText('/etc/x')", "Rename-Item a b -WhatIf",
+    "[IO.File]::ReadAllText('/etc/x')", "Rename-Item a b -WhatIf",
 ])
 def test_powershell_with_no_decision(command):
     assert ps(command) is None

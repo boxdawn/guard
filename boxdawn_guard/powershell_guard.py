@@ -1166,10 +1166,10 @@ class _PowerShell:
             self.j._made_in_data(t)
 
     def _dotnet(self, text: str) -> None:
-        """`[IO.File]::Delete(...)` is no command, so the reader lists nothing: the text is read here. A write to a
-        path known only at run time gets no decision: scripts do that a lot; one in a double-quoted string of names
-        known here (`"$HOME\\x"`) is read. A type held in a variable or made at run time (`$t::Delete(…)`) is read as
-        these are; another type's methods (`[Array]::Copy(…)`) are not."""
+        """`[IO.File]::Delete(...)` is no command, so the reader lists nothing: the text is read here. A write's path
+        is read with the names known here, in a double-quoted string (`"$HOME\\x"`) or alone (`$p`); one known only
+        at run time asks, as `Set-Content` to it does. A type held in a variable or made at run time (`$t::Delete(…)`)
+        is read as these are; another type's methods (`[Array]::Copy(…)`) are not."""
         code = _member_code(text)[0]
         for m in _DOTNET.finditer(code):
             if _static_type(code, m.start()) == "other":
@@ -1185,7 +1185,7 @@ class _PowerShell:
             elif writes or lowered == "delete":
                 paths = paths[:1]
             for t in paths:
-                self._dotnet_target(verb, t, writes)
+                self._dotnet_target(verb, t)
         for m in _DOTNET_READ.finditer(code):
             for t in _dotnet_paths(text, code, m.end())[:1]:
                 if t is not None and self.j._is_secret(t):
@@ -1246,17 +1246,17 @@ class _PowerShell:
             if m.group(1).lower() == "opentextfile" and (len(raw) < 2 or raw[1] in ("", "1")):
                 continue  # ForReading
             for t in _dotnet_paths(text, code, m.end(), self._expander(m.start()))[:1]:
-                self._dotnet_target(m.group(1), t, True)
+                self._dotnet_target(m.group(1), t)
         for m in _VB_FILE_SYSTEM.finditer(code):  # `[Microsoft.VisualBasic.FileIO.FileSystem]::WriteAllText(x, …)`
             which, writes = _VB_CHANGES.get(m.group(1).lower(), ((), False))
             args = _dotnet_paths(text, code, m.end(), self._expander(m.start()) if writes else None)
             for i in which:
-                self._dotnet_target(m.group(1), args[i] if i < len(args) else None, writes)
+                self._dotnet_target(m.group(1), args[i] if i < len(args) else None)
         for m in _WRITER_NEW.finditer(code):  # `[IO.FileStream]::new(x, 'Create')`, `[IO.StreamWriter]::new(x)`
             if m.group(1).lower() == "filestream" and _opens_to_read(_call_args(text, code, m.end())[1:3]):
                 continue
             for t in _dotnet_paths(text, code, m.end(), self._expander(m.start()))[:1]:
-                self._dotnet_target("IO." + m.group(1), t, True)
+                self._dotnet_target("IO." + m.group(1), t)
         for m in _CODE_TEXT.finditer(code):  # `[scriptblock]::Create('…')`, `.InvokeCommand.InvokeScript('…')`
             said = re.sub(r"\s+", "", text[m.start():m.end() - 1]).lstrip(".")
             if said.lower().endswith("addcommand"):
@@ -1312,7 +1312,7 @@ class _PowerShell:
             args = b.get("argumentlist") or []
             if kind is not None and not (kind.group(1).lower() == "filestream" and _opens_to_read(args[1:3])):
                 for t in args[:1] or [None]:
-                    self._dotnet_target("IO." + kind.group(1), t, True)
+                    self._dotnet_target("IO." + kind.group(1), t)
 
     def _foreach_member(self, c: dict, text: str, code: str, commands: list) -> None:
         """`gci ~ | % Delete`, `% -MemberName Delete`, `ForEach-Object -InputObject (gi ~) -MemberName Delete`."""
@@ -1375,23 +1375,24 @@ class _PowerShell:
         if v in ("invokeverb", "invokeverbex") and (not raw or raw[0] == "" or args[0] is not None
                                                     and args[0].lower().replace("&", "") not in ("delete", "cut")):
             return  # its own verb opens it
-        writes = v in _ITEM_WRITES
         changed = [] if v in ("copyto", "copy") else list(items)  # `CopyHere` copies into the folder it is on
         if v in ("moveto", "copyto", "replace", "move", "copy", "movehere"):
             changed += args[:1] or [None]  # where it goes, or for `MoveHere` what it takes away
         if v == "replace":
             changed += [t for t in args[1:2] if t is not None]  # the backup, when it is named
         for t in changed:
-            self._dotnet_target(verb, t, writes)
+            if t is None and v in _ITEM_WRITES:
+                continue  # the item's path is not read with the names known here (`[IO.FileInfo]::new("$env:TEMP\a")`)
+            self._dotnet_target(verb, t)
 
-    def _dotnet_target(self, verb: str, t: Value, writes: bool = False) -> None:
-        """A write (`writes`) to a path known only at run time gets no decision, as in `_dotnet`. With .NET's
-        own current folder moved on the line (`[Environment]::CurrentDirectory = …`), a relative path is
-        known only at run time."""
+    def _dotnet_target(self, verb: str, t: Value) -> None:
+        """A change to a path outside the project, or known only at run time, asks: a write too, as `Set-Content`
+        to such a path does. With .NET's own current folder moved on the line (`[Environment]::CurrentDirectory =
+        …`), a relative path is known only at run time."""
         where = self._where(t)
         if t is not None and self._facts()[4] and not _ROOTED.match(t):
-            t, where, writes = None, "unknown", False
-        if where == "outside" or (where == "unknown" and not writes):
+            t, where = None, "unknown"
+        if where in ("outside", "unknown"):
             said = "a path known only at run time" if t is None else f"`{t}` outside the project"
             self.j.flag("ask", "dotnet.outside", f"the .NET call `{verb}` changes {said}", where)
 
@@ -1990,11 +1991,14 @@ def _call_args(text: str, code: str, start: int) -> list[str]:
 
 def _dotnet_paths(text: str, code: str, start: int, expand: Optional[Callable[[str], Value]] = None) -> list[Value]:
     """Each argument of the call whose `(` ends at `start`: a literal, or None for anything else.
-    `expand`: what a name in a double-quoted string holds (`"$HOME\\x"`); without it, such a string is None."""
+    `expand`: what a name holds, in a double-quoted string (`"$HOME\\x"`) or alone (`$p`); without it, such an
+    argument is None."""
     return [_literal_arg(a, expand) for a in _call_args(text, code, start)]
 
 
 def _literal_arg(arg: str, expand: Optional[Callable[[str], Value]] = None) -> Value:
+    if expand is not None and (name := _NAME_IN_TEXT.fullmatch(arg.strip(" \t\r\n()"))):
+        return expand(name.group(1) or name.group(2))
     m = _LITERAL.fullmatch(arg.strip(" \t\r\n()"))
     if m is None:
         return None

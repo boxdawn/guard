@@ -124,7 +124,7 @@ CASES = [
     (r"[IO.File]::AppendAllText('C:\x.txt', 'a')", "ask", ["dotnet.outside"]),
     (r"[System.IO.File]::AppendAllLines('C:\x.txt', $l)", "ask", ["dotnet.outside"]),
     (r"[IO.File]::AppendAllText('own\a.txt', 'a')", None, []),
-    (r"[IO.File]::AppendAllText($p, 'a')", None, []),
+    (r"[IO.File]::AppendAllText($p, 'a')", "ask", ["dotnet.outside"]),
     (r"Get-Content a.sh | bash /dev/stdin", "ask", ["pipe.into_interpreter"]),
     (r"Get-Content a.sh | bash -o pipefail", "ask", ["pipe.into_interpreter"]),
     (r"'rm -rf /' | bash -euo pipefail", "deny", ["rm.outside"]),
