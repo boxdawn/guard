@@ -29,15 +29,35 @@ As measured with agy 1.5.25 on Linux and Windows, against a stand-in model:
   processes above this one and agy's settings file are read (`_nobody_asks`).
 - A hook that fails, times out or prints what agy cannot read lets the command run, and no
   setting changes that (`failClosed` and the like were tried): the launchers in `scripts/`
-  print a deny when this program does not answer.
+  print a deny when this program does not answer. So does an answer of `{}`: no decision is
+  nothing printed (measured with 1.6.0, 12-18: after `{}` the command did not run).
 
-Nothing in agy lists or puts back snapshots, nor shows the judgment record, so neither is kept
-here (as for Copilot, Codex and Grok Build desktop).
+Undo (as for Codex): on unless the data folder holds `copilot_hook.UNDO_OFF`. agy keeps a folder
+for each plugin, `~/.gemini/antigravity-cli/plugin_data/<plugin>`, through an update and an
+uninstall, but hands it only to the plugin's MCP servers, not to its hooks (1.6.0): this names it
+(`data_dir`). After the decision, a snapshot before a shell command not refused, in the time left
+(`copilot_hook.snapshot_in_time`). `start_main` is the `SessionStart` hook (the first snapshot and
+the clean-up, in the background). `prompt_main` is the `PreInvocation` hook: when the person's
+prompt is `/boxdawn-guard:undo` (with `off` or `on`), before the turn's first model call, it shows
+the list and the restore line to the person and ends the turn, so the model is not called at all
+(an `errorMessage` step: on the screen with a warning sign, on stderr with exit code 3 in `-p`).
+agy hands that hook the person's text as typed, with or without a skill of that name, and a
+subagent's empty (1.6.0, 12-18). The restore line, a line that runs the prompt hook, and a line
+with the undo command's words and `off` (a session the agent starts would take them as the
+person's), as usually written, in a shell line or a `run_workflow` script, are refused in every
+mode (`_persons_own`). The person types the restore line after `!` in agy's screen, which runs it
+with no hook, in cmd on Windows (`_restore_lines`; 12-18), or in a terminal (`undo._cli` finds the
+data folder). A change to the data folder by a shell line or a file tool that names the path, or a
+file or folder made there, is refused in every mode (`_HELD_RULES`); reading it is left alone. Not
+refused here: a write by a script's own code (Python's `open`, node's `fs`), which the rules count
+as a write nowhere, and a path the guard cannot read. Nothing in agy shows the judgment record, so
+none is kept.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import sys
 
@@ -56,6 +76,20 @@ _UNATTENDED = "bypassPermissions"
 # the line is too deep). agy runs the line in PowerShell, so that ask stands even where
 # `counted_asks` leaves it out for a line that may be another shell's.
 _READER_FAILED = frozenset({"guard.crashed", "parse.too_deep"})
+# An ask about this guard's data folder (`settings_paths.changes_guard_data`) is a deny in every mode: with
+# someone there agy would run it at a yes, and the snapshots go off.
+_HELD_RULES = frozenset({"agy.settings"})
+# The undo command as the person types it: the plugin's name and the skill's (agy calls a plugin's skill
+# `/<plugin>:<skill>`), with the person's words.
+_UNDO = "/boxdawn-guard:undo"
+_UNDO_PROMPT = re.compile(r"/boxdawn-guard:undo(?:\s+(.*))?", re.S | re.I)
+_RESTORE_BY_HAND = "only the person does that: type the line yourself after `!` in Antigravity CLI, or in a terminal"
+_SWITCH_WORDS = (f"{_UNDO} off", f"{_UNDO} on")
+# The line after the restore line in the note the person sees.
+_HOW = ("To put one back, type the restore line with its number yourself: after `!` in Antigravity CLI's screen, "
+        "or in a terminal (`agy -p` has no `!`). The agent is refused it.")
+_HOW_NT = ("To put one back, type the restore line with its number yourself: after `!` in Antigravity CLI's screen, "
+           "which runs it in cmd, or in a cmd window (`agy -p` has no `!`). The agent is refused it.")
 
 
 def _answer(decision: str, reason: str | None) -> dict:
@@ -105,6 +139,56 @@ def _tool_permission(text: str, cwd: str | None) -> str | None:
 
 def _settings_file() -> str:
     return os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli", "settings.json")
+
+
+def data_dir() -> str:
+    """The folder agy keeps for this plugin (see the top); `undo._cli` finds it here too."""
+    return os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli", "plugin_data", "boxdawn-guard")
+
+
+def _as_guard() -> str:
+    """The guard's settings for agy, which has no plugin settings: undo as the data folder says, no
+    snapshot in place of an ask (agy asks itself), no judgment record (nothing shows it)."""
+    from boxdawn_guard.copilot_hook import undo_on
+    data = data_dir()
+    os.environ["CLAUDE_PLUGIN_DATA"] = data
+    os.environ["BDX_GUARD_HOST"] = "agy"  # its data folder is held (`settings_paths.data_host`)
+    os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "true" if undo_on(data) else "false"
+    os.environ["CLAUDE_PLUGIN_OPTION_UNDO_INSTEAD_OF_GIT_ASKS"] = "false"
+    os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
+    return data
+
+
+def _program() -> str:
+    """This program, which the restore line runs: the plugin's `dist/<build>/bdxguard` (from source,
+    Python). agy replaces the plugin's folder on an update: the note is made anew each time."""
+    return os.path.abspath(sys.executable)
+
+
+def _restore_lines(project: str, windows: bool = os.name == "nt") -> list[str]:
+    """The restore line in the note, and how to type it. On Windows agy's `!` runs the line in cmd, where the
+    PowerShell line fails ("& was unexpected at this time"), and cmd's `/c` drops the first and last quote of a
+    line that starts with one: so `call` first, which ran after `!` and at a cmd prompt (1.6.0, 12-18). Then
+    the line for PowerShell."""
+    from boxdawn_guard.copilot_hook import _quoted, _restore_head
+    program = _program()
+    shells = f"{_restore_head('', program)}<n> {_quoted(project)}"  # PowerShell's on Windows, else sh's
+    if not windows:
+        return [f"Restore line: {shells}", _HOW]
+    return [f'Restore line: call "{program}" undo restore <n> "{project}"', _HOW_NT, f"In PowerShell: {shells}"]
+
+
+def _persons_own(text: str) -> dict | None:
+    """The restore line, and a line that turns snapshots off or runs the prompt hook: the person's alone,
+    refused in every mode (with someone there agy runs what the guard asks about at a yes)."""
+    from boxdawn_guard import command_hook, copilot_hook
+    from boxdawn_guard.codex_hook import _RESTORE
+    if command_hook._UNDO_RESTORE.search(text):
+        return _deny("Boxdawn guard: " + command_hook._said([_RESTORE, _RESTORE_BY_HAND], ()))
+    if copilot_hook.OWN_SWITCH.search(text):
+        return _deny("Boxdawn guard: " + command_hook._said(
+            [copilot_hook.SWITCH.format(*_SWITCH_WORDS), copilot_hook.SWITCH_BY_HAND.format(*_SWITCH_WORDS)], ()))
+    return None
 
 
 def _agy_command_line() -> list[str] | None:
@@ -188,8 +272,7 @@ def decide(payload: dict) -> dict | None:
     cwd = payload.get("cwd") or roots[0]
     if not isinstance(cwd, str) or not cwd.strip():
         return _deny("Boxdawn guard: Antigravity did not say which folder this runs in; refusing")
-    os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "false"
-    os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
+    _as_guard()
     # Here, not at the top: `main` has to answer for a failure to load the rules code.
     from boxdawn_guard import command_hook
 
@@ -203,7 +286,8 @@ def decide(payload: dict) -> dict | None:
             return None  # agy refuses a call without one itself
         tool, tool_input = _FILE_TOOLS[name], {"file_path": path}
         said = judge(tool, tool_input)
-        if said.get("permissionDecision") == "deny":
+        if said.get("permissionDecision") == "deny" or \
+                said.get("permissionDecision") == "ask" and command_hook.last_rules() & _HELD_RULES:
             return _deny(said.get("permissionDecisionReason"))
         if said.get("permissionDecision") == "ask":
             return _asked(said, lambda: judge(tool, tool_input, _UNATTENDED), cwd)
@@ -223,11 +307,16 @@ def decide(payload: dict) -> dict | None:
             return _said(command_hook.decide({"tool_name": "Bash", "tool_input": {
                 "command": "python3 -c " + shlex.quote(script)}, "cwd": where, "permission_mode": mode}))
 
-        said_all = [(script, judge_script(script)) for script in scripts]
-        for _, said in said_all:
-            if said.get("permissionDecision") == "deny":
+        said_all = [(script, judge_script(script), command_hook.last_rules()) for script in scripts]
+        for _, said, rules in said_all:
+            if said.get("permissionDecision") == "deny" or \
+                    said.get("permissionDecision") == "ask" and rules & _HELD_RULES:
                 return _deny(said.get("permissionDecisionReason"))
-        for script, said in said_all:
+        for script in scripts:  # a script that starts the restore line or `agy -p` with the switch words
+            held = _persons_own(script)
+            if held:
+                return held
+        for script, said, _ in said_all:
             if said.get("permissionDecision") == "ask":
                 return _asked(said, lambda: judge_script(script, _UNATTENDED), cwd)
         return None
@@ -241,27 +330,131 @@ def decide(payload: dict) -> dict | None:
         if said.get("permissionDecision") == "deny":
             return _deny(said.get("permissionDecisionReason"))
         by_shell.append((shell, said, command_hook.last_rules()))
+    held = _persons_own(command)
+    if held:
+        return held
     asks = counted_asks(by_shell) or [(command, shell, said, rules) for shell, said, rules in by_shell
                                       if shell == "PowerShell" and said.get("permissionDecision") == "ask"
                                       and rules & _READER_FAILED]
+    for _, _, said, rules in asks:
+        if rules & _HELD_RULES:
+            return _deny(said.get("permissionDecisionReason"))
     if asks:
         _, shell, said, _ = asks[0]
         return _asked(said, lambda: judge(shell, {"command": command}, _UNATTENDED), cwd)
     return None
 
 
-def main() -> int:
+# --- undo -------------------------------------------------------------------------------------
+
+def _snapshot(payload: dict, out: dict | None, room: float) -> None:
+    """Undo on: a snapshot before a shell command not refused, in the `room` seconds left
+    (`copilot_hook.snapshot_in_time`), as for a PowerShell call on Windows, where agy runs it there."""
+    if (out or {}).get("decision") == "deny" or payload.get("hookEventName") != "PreToolUse":
+        return
+    call = payload.get("toolCall")
+    args = call.get("args") if isinstance(call, dict) and call.get("name") == "run_command" else None
+    command = args.get("CommandLine") if isinstance(args, dict) else None
+    if not isinstance(command, str):
+        return
+    roots = payload.get("workspacePaths") or [None]
+    from boxdawn_guard.copilot_hook import snapshot_in_time
+    snapshot_in_time({"tool_name": "PowerShell" if os.name == "nt" else "Bash", "tool_input": {"command": command},
+                      "cwd": payload.get("cwd") or roots[0], "session_id": payload.get("conversationId")},
+                     None, room)
+
+
+def _read() -> object:
+    # Bytes: see `command_hook.main`. `-sig`: a shell that pipes the input on may put a BOM first.
+    stdin = sys.stdin
+    raw = stdin.buffer.read().decode("utf-8-sig") if hasattr(stdin, "buffer") else stdin.read()
+    return json.loads(raw or "{}")
+
+
+def start_main() -> int:
+    """The `SessionStart` hook: with undo on, the project's first snapshot; with snapshots kept, the
+    clean-up of projects not used for a while. Both in the background (`gemini_hook.start_main`): agy
+    waits for this process, not for them. A subagent's session (its conversation not the root one) adds
+    nothing. Prints nothing."""
+    try:
+        payload = _read()
+        if not isinstance(payload, dict):
+            return 0
+        root = payload.get("rootConversationId")
+        if root is not None and root != payload.get("conversationId"):
+            return 0
+        roots = payload.get("workspacePaths") or [None]
+        cwd = payload.get("cwd") or roots[0]
+        data = _as_guard()
+        from boxdawn_guard import undo
+        from boxdawn_guard.copilot_hook import undo_on
+        if isinstance(cwd, str) and cwd.strip() and undo_on(data):
+            undo.in_background("undo-start", undo.project_of({"cwd": cwd}))
+        if os.path.isdir(os.path.join(data, "undo")):
+            undo.in_background("undo-clean")
+    except Exception:  # noqa: BLE001 - a session must open whatever happens here
+        pass
+    return 0
+
+
+def prompt_answer(payload: dict) -> dict | None:
+    """The `PreInvocation` answer for the person's `/boxdawn-guard:undo`: the note, shown to the person, and
+    the turn ended before the model is called. None for anything else: another prompt, a later model call
+    of the turn (agy hands every one the same prompt), or a subagent's (the model's words). Every model
+    call comes here: any other ends at the first look, with no file read."""
+    if payload.get("hookEventName") != "PreInvocation":
+        return None
+    number = payload.get("invocationNum")
+    if type(number) is not int or number != 0:
+        return None
+    root = payload.get("rootConversationId")
+    if root is not None and root != payload.get("conversationId"):
+        return None
+    text = payload.get("lastUserInput")
+    if not isinstance(text, str) or text.lstrip()[:len(_UNDO)].lower() != _UNDO:
+        return None
+    asked = _UNDO_PROMPT.fullmatch(text.strip())
+    if asked is None:
+        return None  # `/boxdawn-guard:undone`
+    roots = payload.get("workspacePaths") or [None]
+    _as_guard()
+    from boxdawn_guard.copilot_hook import _undo_note
+    note = _undo_note({"cwd": payload.get("cwd") or roots[0]}, (asked.group(1) or "").strip().lower(),
+                      "Antigravity CLI", _UNDO, head="Boxdawn guard undo:", restore=_restore_lines)
+    return {"injectSteps": [{"errorMessage": {"userMessage": note}}], "terminationBehavior": "terminate"}
+
+
+def prompt_main() -> int:
+    """The `PreInvocation` hook: prints nothing for any model call but the one `prompt_answer` answers."""
+    try:
+        payload = _read()
+        out = prompt_answer(payload) if isinstance(payload, dict) else None
+    except Exception:  # noqa: BLE001 - a call that cannot be read is not the person's undo
+        out = None
+    if out:
+        sys.stdout.write(json.dumps(out))
+    return 0
+
+
+def main(deadline: float | None = None) -> int:
+    """`deadline`: seconds from the hook's start (`hook_time.Answer`; its own by default). The decision
+    once made: past the deadline, during the snapshot, that one is given, not a deny."""
     # Not done in time (`hook_time.Answer`): a deny, as for a guard that fails. Who is there to
     # approve an ask is found among the processes above this one (`_nobody_asks`): too slow to wait on.
-    answer = hook_time.Answer(lambda: _deny("Boxdawn guard: the check took too long; refusing"))
+    answer = hook_time.Answer(lambda: _deny("Boxdawn guard: the check took too long; refusing"), deadline)
+    payload = None
     try:
-        # Bytes: see `command_hook.main`. `-sig`: a shell that pipes the input on may put a BOM first.
-        stdin = sys.stdin
-        raw = stdin.buffer.read().decode("utf-8-sig") if hasattr(stdin, "buffer") else stdin.read()
-        payload = json.loads(raw or "{}")
+        payload = _read()
         out = decide(payload) if isinstance(payload, dict) else _deny(
             "Boxdawn guard: Antigravity sent an input the guard cannot read; refusing")
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a command through
         out = _deny(f"Boxdawn guard: failed ({type(exc).__name__}); refusing")
+        payload = None
+    answer.decided(out or None)
+    if isinstance(payload, dict):
+        try:
+            _snapshot(payload, out, answer.left())
+        except Exception:  # noqa: BLE001 - a snapshot that fails must not stop or change a command
+            pass
     answer.say(out or None)
     return 0

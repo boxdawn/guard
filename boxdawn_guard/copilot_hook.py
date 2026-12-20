@@ -27,6 +27,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
 
 from boxdawn_guard import hook_time
 
@@ -52,10 +53,15 @@ _SHELL_INPUT = ("write_powershell", "write_bash")
 # else they get no decision, as before.
 _FILE_TOOLS = ("create", "edit", "str_replace_editor", "apply_patch")
 # The guard's prompt hooks run by hand: given a prompt that says `off`, they make the file that turns
-# snapshots off (`_undo_note`), which only the person's undo command should; and the line of Gemini CLI's
-# `/undo:off` and `/undo:on` (`gemini_hook.undo_main`). One pattern for every host that has the file. As usually
-# written: not a wall.
-OWN_SWITCH = re.compile(r"(?i)(?<![\w.-])(?:copilot|droid|codex)-prompt(?![\w.-])|gemini-undo[\"']?\s+[\"']?(?:off|on)\b")
+# snapshots off (`_undo_note`), which only the person's undo command should; the line of Gemini CLI's
+# `/undo:off` and `/undo:on` (`gemini_hook.undo_main`); and the undo skill's words with `off`, which a session
+# the agent starts (`agy -p`, `codex exec`, `copilot -p`) hands its own prompt hook as the person's: where a
+# prompt ends (a quote, a bracket, a separator, the line's end), not in prose ("undo off by default"). Not `on`,
+# which turns them back on, and which prose has ("undo on Windows"). One pattern for every host that has the
+# file. As usually written: not a wall.
+OWN_SWITCH = re.compile(r"(?im)(?<![\w.-])(?:copilot|droid|codex|agy)-prompt(?![\w.-])"
+                        r"|gemini-undo[\"']?\s+[\"']?(?:off|on)\b"
+                        r"|boxdawn-guard:undo[\"']?\s+[\"']?off(?=[^\S\r\n]*(?:[\"'`)\]\\;&|\r]|$))")
 SWITCH = "this turns the guard's snapshots off or on, which only the person's `{}` and `{}` do"
 SWITCH_BY_HAND = "type `{}` or `{}` yourself if you mean it"
 
@@ -264,11 +270,14 @@ def droid_prompt_context(payload: dict) -> str | None:
 
 
 def _undo_note(payload: dict, word: str, host: str, command: str, *, program: str | None = None,
-               sep: str = " ", by: str = "the guard's prompt hook") -> str:
+               sep: str = " ", by: str = "the guard's prompt hook", head: str | None = None,
+               restore: Callable[[str], list[str]] | None = None) -> str:
     """The note for the undo skill or command, run with `word` (the person's words, in small letters).
     `program`: the one the restore line runs (`_restore_head`); `sep`: between the command and `off` or
-    `on` as the person types them; `by`: what put the note in the prompt."""
-    head = f"Boxdawn guard undo (put here by {by}, not typed by the person):"
+    `on` as the person types them; `by`: what put the note in the prompt; `head`: its first line in place of
+    the one that says so (a note shown to the person only); `restore`: the lines in place of the restore line,
+    given the project folder."""
+    head = head or f"Boxdawn guard undo (put here by {by}, not typed by the person):"
     try:
         data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
         if not data_dir:
@@ -297,7 +306,8 @@ def _undo_note(payload: dict, word: str, host: str, command: str, *, program: st
             + (". The person's words were not `off` or `on`, so snapshots were not turned off or on: only "
                f"`{command}{sep}off` and `{command}{sep}on` do that" if word else ""),
             f"Project folder: {project}",
-            f"Restore line: {_restore_head(data_dir, program)}<n> {_quoted(project)}",
+            *(restore(project) if restore else
+              [f"Restore line: {_restore_head(data_dir, program)}<n> {_quoted(project)}"]),
             "Snapshot list (`undo list`):",
             _listed(project),
         ])

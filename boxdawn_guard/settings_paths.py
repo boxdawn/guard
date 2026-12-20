@@ -492,12 +492,12 @@ def _copilot_config(text: str, named: tuple) -> bool:
     return any(a == ".copilot" and b == "installed-plugins" for a, b in zip(parts, parts[1:]))
 
 
-# Copilot CLI, Factory Droid, Gemini CLI and OpenAI Codex turn this guard's snapshots off with a file in its data
-# folder (`copilot_hook.UNDO_OFF`), which their hook names in `CLAUDE_PLUGIN_DATA` (Gemini CLI's `gemini_hook` sets
-# it). There that folder is held as the host's own settings are, and a file or folder made in it counts too
-# (`command_guard._Judge._made_in_data`). Claude Code turns snapshots off in its settings and keeps the folder in
-# `.claude/plugins`.
-_DATA_HOSTS = ("copilot", "droid", "gemini", "codex")
+# Copilot CLI, Factory Droid, Gemini CLI, OpenAI Codex and Antigravity CLI turn this guard's snapshots off with a
+# file in its data folder (`copilot_hook.UNDO_OFF`), which their hook names in `CLAUDE_PLUGIN_DATA` (Gemini CLI's
+# `gemini_hook` and Antigravity's `agy_hook` set it). There that folder is held as the host's own settings are, and a
+# file or folder made in it counts too (`command_guard._Judge._made_in_data`). Claude Code turns snapshots off in its
+# settings and keeps the folder in `.claude/plugins`.
+_DATA_HOSTS = ("copilot", "droid", "gemini", "codex", "agy")
 
 
 def data_host() -> Optional[str]:
@@ -568,14 +568,14 @@ def changes_guard_program(path: str, *, cwd: str, home: str, windows: bool = os.
 
 # The hosts whose file tools `command_guard.evaluate_file_tool` judges for the guard's data folder: Copilot CLI's
 # and Gemini CLI's own hooks read that folder themselves (`copilot_hook`, `gemini_hook`).
-_OWN_FOLDER_HOSTS = ("codex", "droid")
+_OWN_FOLDER_HOSTS = ("codex", "droid", "agy")
 
 
 def writes_own_folder(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> Optional[str]:
-    """For a file tool in OpenAI Codex or Factory Droid: `"data"` for a path in the guard's data folder; in Codex
-    `"program"` for one in its program (`_codex_caches`). Read as `writes_guard_off` reads a path and, unlike it,
-    also by where it leads on this disk (a link in the project to either folder), with the folders read the same
-    two ways; else, and in any other host, None."""
+    """For a file tool in OpenAI Codex, Factory Droid or Antigravity CLI: `"data"` for a path in the guard's data
+    folder; in Codex `"program"` for one in its program (`_codex_caches`). Read as `writes_guard_off` reads a path
+    and, unlike it, also by where it leads on this disk (a link in the project to either folder), with the folders
+    read the same two ways; else, and in any other host, None."""
     data = _data_dir() if data_host() in _OWN_FOLDER_HOSTS else None
     if not data:
         return None

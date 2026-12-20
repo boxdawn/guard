@@ -1168,6 +1168,7 @@ RULE_IDS = frozenset({
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused", "script.too_slow",
     "claude.plugin_off", "claude.settings", "droid.settings", "opencode.settings", "code.encoded", "disk.erase",
     "backup.delete", "cron.change", "gemini.settings", "ln.hard_outside", "copilot.settings", "codex.settings",
+    "agy.settings",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -2262,7 +2263,7 @@ def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rule
     judge = _Judge(cwd=cwd, home=home, rules=rules)
     judge.workdirs = [judge.cwd]
     for path in paths:
-        # In OpenAI Codex and Factory Droid this guard's own folders are that and nothing else:
+        # In OpenAI Codex, Factory Droid and Antigravity CLI this guard's own folders are that and nothing else:
         # `CLAUDE_PLUGIN_DATA` there is the host's, not a Claude Code plugin's (`claude_dirs`).
         place = writes_own_folder(path, cwd=cwd, home=home) if tool in WRITING_TOOLS else None
         if place:
@@ -3741,6 +3742,8 @@ class _Judge:
             self.flag("ask", "gemini.settings", reason, target)
         elif host == "codex":
             self.flag("ask", "codex.settings", reason, target)
+        elif host == "agy":
+            self.flag("ask", "agy.settings", reason, target)
 
     def _program_change(self, named: str, glob: bool, looked: Optional[tuple] = None) -> bool:
         """As `_data_change`, for this guard's program in OpenAI Codex (`settings_paths.changes_guard_program`)."""

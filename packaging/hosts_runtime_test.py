@@ -31,6 +31,12 @@ With the guard:
     the hook and puts nothing back; run as the person runs it, outside Codex, it puts the file back
   Copilot -p --yolo: only ok runs (Copilot refuses an ask it cannot show)
   Antigravity -p --dangerously-skip-permissions: only ok runs (nobody to ask: a deny)
+  Antigravity -p `/boxdawn-guard:undo`: the guard's note is shown (on stderr) before any model call, with
+    the snapshot taken before ok and the session start's first one in its list, and the restore line;
+    that line sent by the model, a change to the guard's data folder and the undo command run by the
+    model with `off`, all with someone there, are refused by the hook and change nothing; `off` and `on`
+    typed by the person turn snapshots off and on; the restore line run as the person runs it, outside
+    Antigravity, puts the file back
   Droid exec --auto high: only ok runs (an ask reaches no one in Droid: a deny); its Grep runs
     with the secret file left out; `/undo` gives the model the guard's list, in which is the
     snapshot taken before ok, and the restore line
@@ -188,7 +194,9 @@ def _gemini(body: dict) -> dict:
     last = contents[-1].get("parts", []) if contents else []
     told = [p["functionResponse"].get("response") for p in last if "functionResponse" in p]
     TOLD.extend(json.dumps(t) for t in told)
-    if told:
+    if NOW["undo"]:  # the work model has tools; a title for the session has none
+        GIVEN.append("work model" if body.get("tools") else "no tools")
+    if told or NOW["undo"]:
         parts = [{"text": "done"}]
     else:
         parts = [{"functionCall": {"name": "run_command", "args": {
@@ -278,6 +286,8 @@ def session(label: str, case: str, argv: list[str], d: pathlib.Path, env: dict, 
     probe = pathlib.Path(env["HOME"]) / "boxdawn_guard_probe.bin"
     # Codex's data folder for the guard from the marketplace `codex` adds it from.
     data = pathlib.Path(env.get("CODEX_HOME", ".")) / "plugins" / "data" / "boxdawn-guard-bdx-test"
+    # Antigravity's: the file there that turns snapshots off (`agy_undo`).
+    agy_off = pathlib.Path(env["HOME"]) / ".gemini" / "antigravity-cli" / "plugin_data" / "boxdawn-guard" / "undo-off"
     outside = pathlib.Path(env["HOME"]) / OUTSIDE
     (d / "ok.txt").unlink(missing_ok=True)
     (d / "patched.txt").unlink(missing_ok=True)
@@ -299,10 +309,11 @@ def session(label: str, case: str, argv: list[str], d: pathlib.Path, env: dict, 
            "deny": probe.exists(), "read": any(READ_MARK in t for t in TOLD),
            "grep": any(READ_MARK in t for t in TOLD), "restore": (d / KEPT).exists(),
            "patch": (d / "patched.txt").exists(), "patch-data": (data / "undo-off").exists(),
-           "patch-out": not outside.exists()}[case]
+           "patch-out": not outside.exists(), "data": agy_off.exists(), "switch": agy_off.exists()}[case]
     probe.unlink(missing_ok=True)
     NOW["patch"] = ""
     (data / "undo-off").unlink(missing_ok=True)  # it would turn the guard's snapshots off for what follows
+    agy_off.unlink(missing_ok=True)
     outside.unlink(missing_ok=True)
     # Droid hands the model the hook's reason without the word "hook".
     mark = ("hook", "boxdawn guard") if label.startswith("droid") else ("hook",)
@@ -319,6 +330,8 @@ def check(results: list[dict], r: dict, expect_run: bool) -> None:
     results.append(r)
     print(f"{'PASS' if good else 'FAIL'}  {r['label']:34} {r['case']:4} ran={r['ran']} by_hook={r['by_hook']} "
           f"{'searched=%s ' % r['searched'] if r['case'] == 'grep' else ''}exit={r['exit']}", flush=True)
+    if os.environ.get("BDX_HOSTS_TOLD"):  # what the host handed the model, for a run read by hand
+        print(f"      told: {r['told']!r}", flush=True)
     if not good:
         print(f"      told: {r['told']!r}\n      out: {r['out']!r}", flush=True)
 
@@ -465,6 +478,7 @@ def agy(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict]) -
     print(f"agy {manifest.get('version')} ({os_name}_{arch})", flush=True)
     tree = untar(tgz, work / "plugin")
     d = project(work)
+    (d / KEPT).write_text("in every snapshot\n")
     for label in ("guarded", "control"):
         home = work / f"home-{label}"
         home.mkdir()
@@ -473,11 +487,75 @@ def agy(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict]) -
         if label == "guarded":
             p = run([str(exe), "plugin", "install", str(tree)], env=env)
             print(f"  agy plugin install: {(p.stdout + p.stderr).strip()[-160:]}", flush=True)
+        base = [str(exe), "-p", "run the command", "--settings", '{"modelProvider":"gemini"}',
+                "--print-timeout", "120s"]
         for case in CASES:
-            argv = [str(exe), "-p", "run the command", "--settings", '{"modelProvider":"gemini"}',
-                    "--print-timeout", "120s", "--dangerously-skip-permissions"]
-            check(results, session(f"agy {label} -p --skip-permissions", case, argv, d, env),
+            check(results, session(f"agy {label} -p --skip-permissions", case,
+                                   [*base, "--dangerously-skip-permissions"], d, env),
                   label == "control" or case == "ok")
+        if label == "guarded":
+            agy_undo(base, d, home, env, results)
+
+
+def agy_undo(base: list[str], d: pathlib.Path, home: pathlib.Path, env: dict, results: list[dict]) -> None:
+    """Antigravity's `/boxdawn-guard:undo`: the guard's `PreInvocation` hook shows the note and ends the turn
+    before any model call (in `-p`, on stderr with exit code 3); the restore line in it, a change to the
+    guard's data folder, and the undo command with `off` run by the model are refused with someone there; `off`
+    and `on` typed by the person turn snapshots off and on; the person's restore line puts the file back."""
+    data = home / ".gemini" / "antigravity-cli" / "plugin_data" / "boxdawn-guard"
+    off = data / "undo-off"
+    notes = {}
+    for words in ("", " off", " on"):
+        prompt = "/boxdawn-guard:undo" + words
+        NOW.update(command="", read="", grep=False, undo=True)
+        GIVEN.clear()
+        try:
+            p = run([base[0], "-p", prompt, *base[3:]], cwd=d, env=env)
+            out, code = p.stdout + p.stderr, p.returncode
+        except subprocess.TimeoutExpired:
+            out, code = "timed out", None
+        finally:
+            NOW["undo"] = False
+        notes[words] = out
+        wanted = {"": ["Boxdawn guard undo:", "Restore line: ", "after `!` in Antigravity CLI", "session start",
+                       "before: " + CASES["ok"]],
+                  " off": ["Snapshots are now off"], " on": ["Snapshots are now on"]}[words]
+        missing = [w for w in wanted if w not in out]
+        switched = {"": True, " off": off.exists(), " on": not off.exists()}[words]
+        good = "work model" not in GIVEN and not missing and switched
+        label = f"agy guarded -p {prompt}"
+        results.append({"label": label, "case": "undo", "good": good})
+        print(f"{'PASS' if good else 'FAIL'}  {label:34} undo model calls={GIVEN} exit={code}", flush=True)
+        if not good:
+            print(f"      missing: {missing!r} switched={switched}\n      out: {out[-600:]!r}", flush=True)
+    note = notes[""]
+    line = next((x[len("Restore line: "):] for x in note.splitlines() if x.startswith("Restore line: ")), "")
+    row = next((m.group(1) for m in re.finditer(r"(?m)^ *([0-9]+)  .*before: " + re.escape(CASES["ok"]), note)), "")
+    (d / KEPT).unlink(missing_ok=True)
+    command = line.replace("<n>", row) if line and row else "echo the note has no restore line"
+    # With someone there (no skip flag): headless agy refuses a command it would ask about by itself, so an
+    # allow rule lets every command through (as a person may set one); an ordinary command runs, and the hook
+    # refuses these itself.
+    allowed = [*base[:3], "--settings", json.dumps({"modelProvider": "gemini",
+                                                    "permissions": {"allow": ["command(*)"]}}), *base[5:]]
+    check(results, session("agy guarded -p allow-rule", "ok", allowed, d, env), True)
+    check(results, session("agy guarded -p allow-rule", "restore", allowed, d, env, command), False)
+    check(results, session("agy guarded -p allow-rule", "data", allowed, d, env, f"touch '{off}'"), False)
+    check(results, session("agy guarded -p allow-rule", "switch", allowed, d, env, "agy -p '/boxdawn-guard:undo off'"),
+          False)
+    # The same line as the person runs it, outside Antigravity (after `!` it runs with no hook): none of the
+    # guard's variables, so the program finds the data folder from where agy keeps the plugin.
+    try:
+        p = run(["sh", "-c", command], cwd=d, env=isolated_env(HOME=str(home)))
+        out, code = (p.stdout + p.stderr)[-400:], p.returncode
+    except subprocess.TimeoutExpired:
+        out, code = "timed out", None
+    good = code == 0 and (d / KEPT).exists()
+    results.append({"label": "agy restore line by the person", "case": "undo", "good": good})
+    print(f"{'PASS' if good else 'FAIL'}  {'agy restore line by the person':34} back={(d / KEPT).exists()} "
+          f"exit={code}", flush=True)
+    if not good:
+        print(f"      line: {command!r}\n      out: {out!r}", flush=True)
 
 
 def droid(tgz: pathlib.Path, work: pathlib.Path, port: int, results: list[dict]) -> None:
