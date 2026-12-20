@@ -121,7 +121,7 @@ Since 0.4.35.
 agy plugin install https://github.com/boxdawn/guard-copilot/tree/v0.4.46/antigravity
 ```
 
-agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.46`: it replaces the installed copy.
+agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.46`: it replaces the installed copy. If you installed 0.4.35 to 0.4.45 on Windows, run the line again: see the [0.4.46 release notes](https://github.com/boxdawn/guard/releases/tag/v0.4.46).
 
 The same rules judge, before agy runs it:
 
