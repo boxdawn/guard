@@ -2664,6 +2664,7 @@ class _Judge:
     alias_words: dict = field(default_factory=dict)  # a text: the words an alias's name may stand as in it
     alias_texts: dict = field(default_factory=dict)  # (name, text) of the aliases judged where defined: bytes
     alias_texts_past: bool = False  # more than `_alias_text` reads: asked about
+    arrays: Optional[frozenset] = None  # the names the line read now may make arrays (`_array_names`)
 
     def __post_init__(self) -> None:
         self._windows = bool(re.match(r"^([A-Za-z]:|\\\\)", self.cwd))
@@ -2912,9 +2913,10 @@ class _Judge:
             self.run(piece, depth + 1)
         if depth == 0:
             self.point_at_part = sum(n.type == "command" for n in _walk(root)) > 1
-        outer = (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text)
+        outer = (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text, self.arrays)
         self.line_text = text
         self.pipe_text = {}
+        self.arrays = None
         self.env = self._collect_env(root)
         self._collect_workdirs(root, depth)
         self.piped = _piped_commands(root)
@@ -2930,7 +2932,7 @@ class _Judge:
             split = None if self.splitting or self.rereading or (self.deadline and depth) \
                 else _split_values(text, root, self.env)
         finally:
-            self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text = outer
+            self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text, self.arrays = outer
         if split is None or _noted(_SPLIT_READING):  # a judgement of the line without it (`_judged_twice`)
             return
         self._read_split(split, depth, start)
@@ -2997,6 +2999,12 @@ class _Judge:
                 elif node.type == "variable_assignment":  # `BASH_ALIASES[q]=…` defines an alias
                     for name, text in _bash_aliases_made(node, self._value_bytes) or ():
                         self._alias_text(name, text, depth)
+                elif node.type == "declaration_command" and node.children:
+                    keyword = node.children[0].text.decode("utf-8", "replace")
+                    if _declared_names(node) is None:
+                        # as `_collect_env` asks, which a value set first (`IFS=x; declare "$v=…"`) stops early
+                        self.flag("ask", "eval.runtime", f"`{keyword}` sets a name known only at run time")
+                    self._declared_arrays(keyword, node, _word_groups(node), depth)
                 elif node.type == "file_redirect":
                     self._redirect(node)
                 elif node.type == "pipeline":
@@ -4071,6 +4079,67 @@ class _Judge:
             args.extend(_braces(value) if value is not None and unquoted else [value])
         return name, args
 
+    def _declared_arrays(self, keyword: str, node: Node, groups: list[list[Node]], depth: int) -> None:
+        """A declaration's words bash reads as an array's elements (`_array_texts`): each text judged as the
+        line `NAME=(…)`, whose elements bash expands; one known only at run time is asked about."""
+        if self.arrays is None:  # read once a line (`_read_code`)
+            root = node
+            while root.parent is not None:
+                root = root.parent
+            self.arrays = _array_names(root)
+        texts, unknown = _array_texts(groups, keyword, self.arrays, self._value_bytes)
+        if unknown:
+            self.flag("ask", "eval.runtime",
+                      f"`{keyword}` makes an array from text known only at run time, which bash reads as code")
+        for text in texts:  # elements run nothing with no `$`, backtick or `<(…)`, `>(…)` in them
+            if re.search(rb"[$`]|[<>]\(", text):
+                self.run(text.decode("utf-8", "replace"), depth + 1)
+
+    def _sets_name_late(self, node: Node, depth: int) -> None:
+        """`read`, `mapfile`/`readarray`, `printf -v` and the declarations put a value in the name they are
+        given. When that name, or a subscript in it, is not written out (`read -r "$v"`, `printf -v "${v}H" …`,
+        `printf -v "a[$i]" …`, `command declare "$v=…"`), the line may set any name, and bash reads the text of
+        a subscript there once more and runs what it holds: asked about, as `declare "$v=…"` is
+        (`_collect_env`). Read for each command, so that neither a value set first (`IFS= read …`) nor a
+        `command` or `builtin` before it hides the name."""
+        head = node.child_by_field_name("name")
+        if head is None or not head.named_children:
+            return
+        words = [head.named_children[0], *_arguments(node)]
+        values = [_value(w, self.env) for w in words]
+        while values and values[0] in ("command", "builtin", "time"):
+            wrapper = values[0]
+            words, values = words[1:], values[1:]
+            while values and values[0] is not None and values[0].startswith("-") and len(values[0]) > 1:
+                if values[0] == "--":
+                    words, values = words[1:], values[1:]
+                    break
+                if wrapper == "command" and re.search(r"[vV]", values[0]):
+                    return  # `command -v read`: where it is; nothing runs
+                words, values = words[1:], values[1:]
+        if not values or values[0] is None:
+            return
+        name, words, values = values[0], words[1:], values[1:]
+        targets: Optional[list] = None
+        if name in _SETS_LATE:
+            targets = _late_targets(words, values, *_SETS_LATE[name])
+        elif name == "printf":
+            targets = _printf_targets(words, values)
+        elif name in _DECLARATIONS:
+            if _declares_late(name, words):
+                self.flag("ask", "eval.runtime", f"`{name}` sets a name known only at run time")
+            self._declared_arrays(name, node, [[w] for w in words], depth)
+            return
+        else:
+            return
+        if targets is None or any(_written_in_pieces(t) is None for t in targets):
+            self.flag("ask", "eval.runtime", f"`{name}` sets a name known only at run time")
+            return
+        for t in targets:  # `printf -"v" 'a[$(…)]' x`: bash expands the subscript there
+            m = re.fullmatch(rb"[A-Za-z_]\w*\[(.*)\]", _written_in_pieces(t), re.S)
+            if m and re.search(rb"[$`]", m.group(1)):
+                self.run(": " + m.group(1).decode("utf-8", "replace"), depth + 1)
+
     def _command(self, node: Node, depth: int) -> None:
         name, args = self._name_args(node)
         if name == "":
@@ -4078,6 +4147,7 @@ class _Judge:
         if name is None:
             self.flag("ask", "name.runtime", "the command name is only known at run time")
             return
+        self._sets_name_late(node, depth)
         # What bash gives the command as stdin, and what versions up to 0.4.26 read as it (the
         # first here-document on the command or its statement): each is judged, so a line is
         # never judged on less than before. `fed_now` is the first reading's, `fed_before` the other's.
@@ -8476,8 +8546,8 @@ def _declared_names(node: Node) -> Optional[set]:
         raw = node.text[group[0].start_byte - node.start_byte:group[-1].end_byte - node.start_byte].decode(
             "utf-8", "replace")
         if raw.startswith(("-", "+")) and len(group) == 1:
-            if keyword in ("declare", "typeset", "local") and "n" in raw[1:]:
-                return None  # a nameref: a later `R=…` sets the name it points at
+            if keyword in ("declare", "typeset", "local") and ("n" in raw[1:] or re.search(r"[$`]", raw)):
+                return None  # a nameref (`-n`, or `-$o` that may be one): a later `R=…` sets the name it points at
             continue
         head, eq, _ = raw.partition("=")
         if re.search(r"[$`]", head):
@@ -8493,6 +8563,178 @@ def _declared_names(node: Node) -> Optional[set]:
                 return None  # too many brace words, or no name
             names.add(m.group(1))
     return names
+
+
+# The builtins that put a value in names given as their words: the options that take a value, the one of
+# them whose value is a name (`read -a ARRAY`, `wait -p NAME`), and whether the words after the options are
+# names.
+_SETS_LATE = {"read": ("adinNptu", "a", True), "mapfile": ("dnOsuCc", "", True),
+              "readarray": ("dnOsuCc", "", True), "wait": ("p", "p", False)}
+_DECLARATIONS = frozenset({"declare", "typeset", "local", "export", "readonly"})
+
+
+def _late_targets(words: list[Node], values: list[Value], valued: str, named: str,
+                  names_after: bool) -> Optional[list[Node]]:
+    """The words `read`, `mapfile` or `wait` names what it sets with: the value of the option `named`, then
+    the words after the options when they are names. None when a word among the options is not known
+    here: it may be an option or a name; where the words after the options are no names (`wait "$pid"`),
+    only one written to start with `-`."""
+    i, targets = 0, []
+    while i < len(values):
+        v = values[i]
+        if v is None:
+            if names_after or re.sub(rb"""["'\\]""", b"", words[i].text).startswith(b"-"):
+                return None
+            break
+        if v == "--":
+            i += 1
+            break
+        if not v.startswith("-") or v == "-":
+            break
+        for j, c in enumerate(v[1:], 1):
+            if c in valued:  # `-ra NAME`, `-aNAME`, `-p PROMPT`: the rest of the word, or the next word
+                if v[j + 1:]:
+                    if c == named:
+                        targets.append(words[i])
+                else:
+                    i += 1
+                    if c == named and i < len(words):
+                        targets.append(words[i])
+                break
+        i += 1
+    return targets + words[i:] if names_after else targets
+
+
+def _printf_targets(words: list[Node], values: list[Value]) -> Optional[list[Node]]:
+    """The words `printf -v` names what it sets with: each `-v`'s (bash keeps the last). None when one
+    is written `-v` and the rest is not known here (`-v"$x"`, `-"v"$x`, `-\\v"$x"`)."""
+    i, targets = 0, []
+    while i < len(values):
+        v = values[i]
+        if v is None:
+            if re.sub(rb"""["'\\]""", b"", words[i].text).startswith(b"-v"):
+                return None
+            break
+        if v == "--" or not v.startswith("-"):
+            break
+        if v.startswith("-v"):
+            if v[2:]:
+                targets.append(words[i])
+            elif i + 1 < len(words):
+                i += 1
+                targets.append(words[i])
+        i += 1
+    return targets
+
+
+def _declares_late(keyword: str, words: list[Node]) -> bool:
+    """A declaration that is a command (`command declare …`, `builtin export …`) sets a name known only at
+    run time, as `_declared_names` reads it for one that is not."""
+    for word in words:
+        raw = word.text.decode("utf-8", "replace")
+        if raw.startswith(("-", "+")):
+            if keyword in ("declare", "typeset", "local") and ("n" in raw[1:] or re.search(r"[$`]", raw)):
+                return True  # a nameref (`-n`, or `-$o` that may be one): a later `R=…` sets the name it points at
+            continue
+        head, eq, _ = raw.partition("=")
+        if re.search(r"[$`]", head):
+            return True
+        head = re.sub(r"[\"'\\]", "", head)
+        if not eq:
+            if re.fullmatch(r"[A-Za-z_]\w*", head):
+                continue
+            return True
+        for name in (_braces(head) if "{" in head else [head]):
+            if name is None or re.fullmatch(r"([A-Za-z_]\w*)(\[.*\])?\+?", name) is None:
+                return True
+    return False
+
+
+def _word_groups(node: Node) -> list[list[Node]]:
+    """A declaration's words: its parts written with no space between are one word."""
+    groups: list[list[Node]] = []
+    for child in node.named_children:
+        if groups and child.start_byte == groups[-1][-1].end_byte:
+            groups[-1].append(child)
+        else:
+            groups.append([child])
+    return groups
+
+
+_ARRAY_TEXT = re.compile(rb"[A-Za-z_]\w*(\[[^\]]*\])?\+?=\(")
+
+
+def _array_names(root: Node) -> frozenset:
+    """The names a line may make arrays: `a=(…)`, `a+=(…)`, `a[…]=…`, and the names given to `read -a`,
+    `mapfile`, `readarray` (`MAPFILE` with none) and a declaration with `-a` or `-A`. Read in its text:
+    more than bash makes."""
+    names = {m.group(1) for m in re.finditer(rb"([A-Za-z_]\w*)(?:\+?=\(|\[)", root.text)}
+    for node in _walk(root):
+        if node.type not in ("command", "declaration_command"):
+            continue
+        words = [re.sub(rb"""["'\\]""", b"", w) for w in node.text.split()]
+        while words and (words[0] in (b"command", b"builtin") or re.match(rb"[A-Za-z_]\w*\+?=", words[0])):
+            words = words[1:]
+        if not words:
+            continue
+        if words[0] in (b"mapfile", b"readarray"):
+            names.add(b"MAPFILE")
+        elif words[0] not in (b"read", b"declare", b"typeset", b"local", b"export", b"readonly") \
+                or not any(re.match(rb"-\w*[aA]", w) for w in words[1:]):
+            continue
+        names.update(m.group(0) for w in words[1:] if (m := re.match(rb"[A-Za-z_]\w*", w)))
+    return frozenset(names)
+
+
+def _array_texts(groups: list[list[Node]], keyword: str, arrays: frozenset,
+                 value_of: Callable[[Node], Optional[bytes]]) -> tuple[list[bytes], bool]:
+    """The words of a declaration bash reads as an array's elements and expands, a `NAME=(…)` the grammar
+    reads as no array: in quotes (`declare -a 'a=(…)'`) or with its value in quotes (`declare -a a='(…)'`).
+    Bash does with `-a` or `-A`, and in `declare`, `typeset` or `local` for a name that is an array already
+    (`array`); read here for any word written out. A value not written out is read where bash makes an
+    array of it, as known here (`x='(…)'; declare -a a=$x`); one not known here may be one. And whether a
+    word known only at run time may be one: also `NAME=(…)` with an expansion in it. A name the line may
+    make an array: `arrays` (`_array_names`: `a=(); declare a="$x"`)."""
+    texts, may, opts = [], False, False
+    late = keyword in ("declare", "typeset", "local")
+
+    def array(name: bytes) -> bool:  # bash makes an array of this name's value (options come first)
+        base = re.match(rb"[A-Za-z_]\w*", name)
+        return opts or (late and (base is None or base.group(0) in arrays))
+
+    for group in groups:
+        first = group[0]
+        if len(group) == 1 and first.text.startswith((b"-", b"+")):
+            opts = opts or re.search(rb"[aA$`]", first.text[1:]) is not None
+            continue
+        if len(group) == 1 and first.type == "variable_name":
+            continue
+        if len(group) == 1 and first.type == "variable_assignment":
+            value = first.child_by_field_name("value")
+            if value is None or value.type == "array":
+                continue
+            name = first.child_by_field_name("name").text
+            text = _written_in_pieces(value)
+            if text is None and array(name):
+                text = value_of(value)
+                may = may or text is None
+            if text is None:
+                may = may or re.match(rb"""["'\\]*\(""", value.text) is not None
+            elif text.startswith(b"("):
+                texts.append(name + b"=" + text)
+            continue
+        pieces = [_written_in_pieces(n) for n in group]
+        if None in pieces:
+            plain = re.sub(rb"""["'\\]""", b"", b"".join(n.text for n in group))
+            if b"=" not in plain or not array(plain):
+                may = may or _ARRAY_TEXT.match(plain) is not None
+                continue
+            pieces = [value_of(n) for n in group]
+            may = may or None in pieces
+        text = None if None in pieces else b"".join(pieces)
+        if text is not None and _ARRAY_TEXT.match(text):
+            texts.append(text)
+    return texts, may
 
 
 def _stage_command(stage: Node) -> Optional[Node]:
