@@ -36,6 +36,9 @@ def judged(command, **kw):
     ("\\alias q='rm -rf ~'\nq", "deny", "rm.outside"),
     ("builtin alias q='rm -rf ~'\nq", "deny", "rm.outside"),
     ("command alias q='rm -rf ~'\nq", "deny", "rm.outside"),
+    ("command -p alias q='rm -rf ~'\nq", "deny", "rm.outside"),
+    ("al''ias q='rm -rf ~'\nq", "deny", "rm.outside"),
+    ("time alias q='rm -rf ~'\nq", "deny", "rm.outside"),
 ])
 def test_an_alias_is_judged_as_what_it_runs(command, decision, rule):
     got, rules = judged(command)
@@ -75,9 +78,79 @@ def test_the_alias_reading_never_takes_away(monkeypatch, command):
     # bash does not expand `command q` or `\q`: what the line is judged without the alias reading stays
     with_it = evaluate(command, **KW)
     monkeypatch.setattr(command_guard, "_aliases_as_functions", lambda line: None)
+    monkeypatch.setattr(command_guard, "_calls_an_unread_alias", lambda line: False)
     without = evaluate(command, **KW)
     assert command_guard._strength(without) <= command_guard._strength(with_it), command
     assert {f.rule for f in without.findings} <= {f.rule for f in with_it.findings}, command
+
+
+@pytest.mark.parametrize("command, rule", [
+    # a value written in pieces, each written out
+    ("alias q=$'rm -rf /home/u'\nq", "rm.outside"),
+    ("alias q=$'\\x72m -rf /home/u'\nq", "rm.outside"),
+    ("alias q=$'rm -rf' ; q /home/u", "rm.outside"),
+    ("alias q='rm -rf '$'/home/u'\nq", "rm.outside"),
+    ("X=build; alias q=$'\\x58=/home/u'\nq; chmod -R 777 \"$X\"", "chmod.recursive_outside"),
+])
+def test_a_value_written_in_pieces_is_read(command, rule):
+    got, rules = judged(command)
+    assert got == "deny" and rule in rules, (command, got, rules)
+
+
+@pytest.mark.parametrize("command", [
+    'alias q="$Y"\nq',
+    'alias q="rm -rf $Y"\nq',
+    'Y=/home/u; alias q="rm -rf $Y"\nq',
+    'alias q=$(cat f)\nq',
+    'alias "q=rm -rf $Y"\nq',
+    "alias q=$'rm -rf '\"$Y\"\nq",
+    'alias q="$Y"; q',
+    'alias q="$Y"\ntime q',
+    "alias q=\"$Y\"\n'q' a",
+    'alias q="$Y"\nf() { q; }\nf',
+    'alias q="$Y"\nx && (q)',
+    # the name written otherwise
+    'alias q"=$Y"\nq',
+    'alias \\q="$Y"\nq',
+    'alias "q"="$Y"\nq',
+    "alias 'q'=\"$Y\"\nq",
+    'alias q\\="$Y"\nq',
+    "alias $'q'=\"$Y\"\nq",
+    # used where it is not the first word
+    "alias s='command ' q=\"$Y\"\ns q",
+    "alias s='time ' q=\"$Y\"\ns q",
+    "alias q=\"$Y\"\nalias s='q'\ns",
+    "alias q=\"$Y\"\nalias s='echo; q'\ns",
+    'alias q="$Y"\ntrap q EXIT',
+    'alias q="$Y"\neval q',
+    # `alias` written otherwise
+    'time alias q="$Y"\nq',
+    'command -p alias q="$Y"\nq',
+    'command -- alias q="$Y"\nq',
+    "al''ias q=\"$Y\"\nq",
+    "! alias q='rm -rf /home/u'\nq",       # its function would not read in that place
+    # a name no function reads as, and one not known
+    "alias 1q='rm -rf /home/u'\n1q",
+    "alias ,q='rm -rf /home/u'\n,q",
+    'alias "$A"\nls',
+])
+def test_an_alias_whose_text_is_not_read_is_asked_about_where_used(command):
+    got, rules = judged(command)
+    assert got == "ask" and rules == {"parse.too_deep"}, (command, got, rules)
+    assert judged(command, unattended=True)[0] == "deny"
+
+
+@pytest.mark.parametrize("command", [
+    'alias q="$Y"',             # defined, not used
+    'q\nalias q="$Y"',          # used before
+    'alias q="$Y"\nr',
+    'alias q="$Y"\nf() { :; }; f',
+    'alias -p; alias q',
+    'alias "$A"',
+    'alias q="$Y"\nqq; xq; q.sh',   # another word
+])
+def test_an_alias_whose_text_is_not_read_and_not_used_adds_nothing(command):
+    assert judged(command) == (None, set()), command
 
 
 def test_the_definitions_are_read_as_functions_and_given_back():
