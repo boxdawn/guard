@@ -1453,12 +1453,19 @@ _strength_most = (_LEVEL["deny"], True)
 
 # A function defined on the line (`f() { cp "$@"; }`, `function f { … }`) and called there.
 _DEFINES_FUNCTION = re.compile(r"\(\s*\)|\bfunction\s")
-# An alias defined on the line (`alias q='rm -rf'`): read as a function (`_aliases_as_functions`).
-_DEFINES_ALIAS = re.compile(r"""\ba["'\\]*l["'\\]*i["'\\]*a["'\\]*s\b""")  # `al''ias` too
+# An alias defined on the line (`alias q='rm -rf'`, `BASH_ALIASES[q]='rm -rf'`): read as a function
+# (`_aliases_as_functions`), and its text where it is defined (`_Judge._alias_text`).
+_BASH_ALIASES = r"""B["'\\]*A["'\\]*S["'\\]*H["'\\]*_["'\\]*A["'\\]*L["'\\]*I["'\\]*A["'\\]*S["'\\]*E["'\\]*S"""
+_DEFINES_ALIAS = re.compile(r"""\ba["'\\]*l["'\\]*i["'\\]*a["'\\]*s\b|""" + _BASH_ALIASES)  # `al''ias` too
+_NAMES_BASH_ALIASES = re.compile(_BASH_ALIASES.encode())
+_ALIAS_ELEMENT = re.compile(rb"\[([^\]]*)\]=(.*)", re.S)  # `[q]=V` in `BASH_ALIASES=(…)`
+_ALIAS_TEXTS_MOST = 256  # alias texts judged where they are defined, for one line: more, the line is asked about
+_ALIAS_TEXT_BYTES_MOST = 32000  # and their bytes, as the bodies the reading of functions puts in
 _ALIAS_NAME = re.compile(rb"[A-Za-z_][\w.+@:-]*")  # a name that also reads as a function's
 _ALIAS_ANY_NAME = re.compile(rb"""[^\s;&|()<>`'"\\$/=]+""")  # a name bash takes for an alias
 _ALIAS_QUOTES = re.compile(rb"""\$(?=['"])|["'\\]""")
 _ALIAS_WORDS = re.compile(rb"""[^\s;&|()<>`'"=]+""")  # where an alias's name may stand as a word
+_ALIAS_WORDS_SPLIT = re.compile(rb"""[^\s;&|()<>`'"=\\{},]+""")  # and as a piece of one: `eval \q`, `eval {q,}`
 _UNREAD_ALIAS = "an alias this line uses stands for text this guard does not read"
 _TIMED = re.compile(r"\btime\b")
 # `$X{a,b}`, `export Y={a,b}` (`_braces_first`): where a word's braces are made into words before its
@@ -1657,8 +1664,8 @@ def _timed_assignments(command: str) -> Optional[str]:
 
 
 def _aliases_as_functions(command: str) -> Optional[tuple[str, list[str]]]:
-    """The line with each `alias NAME=VALUE` on it read as the function `NAME() { VALUE "$@" }`:
-    a later `NAME words` runs `VALUE words`, as the shell puts an alias's
+    """The line with each `alias NAME=VALUE` on it (and `BASH_ALIASES[NAME]=VALUE`, `_alias_definitions`)
+    read as the function `NAME() { VALUE "$@" }`: a later `NAME words` runs `VALUE words`, as the shell puts an alias's
     text in place of its name. With it, those definitions as written: an alias does nothing until
     it is used, so they are not judged as a function's body is (`_aliases_inlined`). None when it
     defines none. Read whether the shell expands aliases or not (bash only with `shopt -s
@@ -1696,11 +1703,23 @@ def _aliases_as_functions(command: str) -> Optional[tuple[str, list[str]]]:
 
 
 def _alias_definitions(root: Node):
-    """Each `alias NAME=VALUE` under `root`, in the order of the text: its command, NAME, and VALUE
-    as the shell gives it, or None when this guard does not write it out (`alias q="rm -rf $Y"`: the
-    text the line has then, run as code where the alias is used) or no function reads as NAME. NAME is
-    b"" where it is not known (`alias "$A"`)."""
+    """Each alias defined under `root`: `alias NAME=VALUE` (its command), and each that an assignment
+    to BASH_ALIASES makes (`BASH_ALIASES[NAME]=VALUE`, `BASH_ALIASES+=([NAME]=VALUE …)`: bash makes an
+    alias of each element; the assignment); with NAME, and VALUE as the shell gives it, or None when
+    this guard does not write it out (`alias q="rm -rf $Y"`: the text the line has then, run as code
+    where the alias is used) or no function reads as NAME. NAME is b"" where it is not known
+    (`alias "$A"`, `BASH_ALIASES[$K]=…`), and at any other place BASH_ALIASES is written
+    (`printf -v 'BASH_ALIASES[q]' …`): it may define one there (the leaf at that place); not where
+    it is only read (`${BASH_ALIASES[q]}`, `${#BASH_ALIASES[@]}`: a `${…}` with no `=`)."""
+    assigned = set()  # where an assignment read here names BASH_ALIASES
     for n in _walk(root):
+        if n.type == "variable_assignment":
+            made = _bash_aliases_made(n, _written_in_pieces)
+            if made is not None:
+                assigned.add(_assigned_name(n).start_byte)
+                for name, value in made:
+                    yield n, name, (value if value is None or _ALIAS_NAME.fullmatch(name) else None)
+            continue
         head = n.child_by_field_name("name") if n.type == "command" else None
         if head is None or not head.named_children:
             continue
@@ -1712,10 +1731,7 @@ def _alias_definitions(root: Node):
         if not words or _value(words[0]) != "alias":  # `\alias`, `'alias'` too
             continue
         for word in words[1:]:
-            text = _written_out(word)
-            if text is None and word.type == "concatenation":  # `q=$'\x72m -rf'`: of pieces each written out
-                pieces = [_written_out(c) for c in word.children]
-                text = None if None in pieces else b"".join(pieces)
+            text = _written_in_pieces(word)
             if text is None:  # the name as written, its quotes and `\` left out (`q"=$Y"`); b"": not known
                 plain = _ALIAS_QUOTES.sub(b"", word.text)
                 name = plain.split(b"=", 1)[0] if b"=" in plain else b""
@@ -1726,6 +1742,61 @@ def _alias_definitions(root: Node):
                     yield n, name, value
                 elif _ALIAS_ANY_NAME.fullmatch(name):  # `1q`, `,q`: bash takes it, no function reads as it
                     yield n, name, None
+    for m in _NAMES_BASH_ALIASES.finditer(root.text):
+        if m.start() in assigned:
+            continue
+        leaf = root.descendant_for_byte_range(m.start(), m.end())
+        up = leaf
+        while up is not None and up.type not in ("expansion", "simple_expansion", "command", "program"):
+            up = up.parent
+        if up is not None and up.type in ("expansion", "simple_expansion") and b"=" not in up.text:
+            continue  # read, not set
+        yield leaf, b"", None
+
+
+def _written_in_pieces(word: Node) -> Optional[bytes]:
+    """`_written_out`, or a concatenation of pieces each written out (`q=$'\\x72m -rf'`)."""
+    text = _written_out(word)
+    if text is None and word.type == "concatenation":
+        pieces = [_written_out(c) for c in word.children]
+        text = None if None in pieces else b"".join(pieces)
+    return text
+
+
+def _assigned_name(n: Node) -> Optional[Node]:
+    """The name a `variable_assignment` sets: `X` of `X=…` and of `X[k]=…`."""
+    name = n.child_by_field_name("name")
+    if name is not None and name.type == "subscript":
+        return name.named_children[0] if name.named_children else None
+    return name
+
+
+def _bash_aliases_made(n: Node, value_of: Callable[[Node], Optional[bytes]]) -> Optional[list]:
+    """The aliases an assignment to BASH_ALIASES makes, as (NAME, VALUE), each as `value_of` gives it
+    (VALUE None, NAME b"": not known): one for `BASH_ALIASES[NAME]=VALUE`, one for each element of
+    `BASH_ALIASES=(…)` and `+=(…)`. `BASH_ALIASES[NAME]+=…` adds to the text it has: not known. None
+    when `n` sets another name."""
+    base = _assigned_name(n)
+    if base is None or base.text != b"BASH_ALIASES":
+        return None
+    name, value = n.child_by_field_name("name"), n.child_by_field_name("value")
+    adds = any(c.type == "+=" for c in n.children)
+    if name.type == "subscript":
+        index = name.child_by_field_name("index")
+        key = None if index is None else value_of(index)
+        text = None if value is None or adds else value_of(value)
+        return [(key if key is not None and _ALIAS_ANY_NAME.fullmatch(key) else b"", text)]
+    if value is None or value.type != "array":
+        return [(b"", None)]  # `BASH_ALIASES=x` sets the alias `0`
+    made = []
+    for element in value.named_children:  # one not `[k]=v` (`(k v …)` is a key, then its text): not known
+        written = value_of(element)
+        m = None if written is None else _ALIAS_ELEMENT.fullmatch(written)
+        if m is None:
+            made.append((b"", None))
+        else:
+            made.append((m.group(1) if _ALIAS_ANY_NAME.fullmatch(m.group(1)) else b"", m.group(2)))
+    return made
 
 
 def _alias_function(name: bytes, value: Optional[bytes]) -> Optional[bytes]:
@@ -1743,7 +1814,8 @@ def _calls_an_unread_alias(command: str) -> bool:
     """After it defines an alias whose text `_aliases_as_functions` does not read (`alias q="$Y"`),
     the line has its name as a word: that text runs as code wherever the shell takes it as the alias
     (a command's first word, after an alias that ends in a blank, in another alias's text, `eval q`,
-    `trap q`). One whose name is not known: any command after it. Not read either: one whose
+    `trap q`). One whose name is not known (`alias "$A"`, BASH_ALIASES written where no assignment
+    to it is read: `_alias_definitions`): any command after it. Not read either: one whose
     function `_aliases_as_functions` leaves out, as the line would not read with it in place."""
     if not _DEFINES_ALIAS.search(command):
         return False
@@ -1757,16 +1829,17 @@ def _calls_an_unread_alias(command: str) -> bool:
     for n, name, value in _alias_definitions(root):
         function = _alias_function(name, value)
         if function is None or function.decode("utf-8", "replace") not in kept:
-            unread.setdefault(name, n.end_byte)
+            unread[name] = min(unread.get(name, n.end_byte), n.end_byte)  # not in order: BASH_ALIASES elsewhere
     if b"" in unread and any(c.type == "command" and c.start_byte >= unread[b""] for c in _walk(root)):
         return True
     named = {name: end for name, end in unread.items() if name}
     if not named:
         return False
-    for word in _ALIAS_WORDS.finditer(root.text, min(named.values())):  # one pass, not one per name
-        end = named.get(word.group())
-        if end is not None and word.start() >= end and root.text[word.end():word.end() + 1] != b"=":
-            return True
+    for words in (_ALIAS_WORDS, _ALIAS_WORDS_SPLIT):  # one pass each, not one per name
+        for word in words.finditer(root.text, min(named.values())):
+            end = named.get(word.group())
+            if end is not None and word.start() >= end and root.text[word.end():word.end() + 1] != b"=":
+                return True
     return False
 
 
@@ -2587,6 +2660,10 @@ class _Judge:
     floor_keeps: bool = True
     code_read: set = field(default_factory=set)
     floor_open: int = 0
+    typed: str = ""  # the code first read at depth 0: the line typed here
+    alias_words: dict = field(default_factory=dict)  # a text: the words an alias's name may stand as in it
+    alias_texts: dict = field(default_factory=dict)  # (name, text) of the aliases judged where defined: bytes
+    alias_texts_past: bool = False  # more than `_alias_text` reads: asked about
 
     def __post_init__(self) -> None:
         self._windows = bool(re.match(r"^([A-Za-z]:|\\\\)", self.cwd))
@@ -2816,6 +2893,7 @@ class _Judge:
             self.flag("ask", "parse.unreadable", "the shell syntax could not be read")
         if depth == 0:
             self.floor_keeps = not _OUTPUT_TURNS.search(text)
+            self.typed = self.typed or text
         found = _value_as_code(root, self.floor_keeps)
         self.floor_holds += found.holds  # for the floor (`_read`)
         self.floor_reads = self.floor_reads or found.reads
@@ -2916,6 +2994,9 @@ class _Judge:
             try:
                 if node.type == "command":
                     self._command(node, depth)
+                elif node.type == "variable_assignment":  # `BASH_ALIASES[q]=…` defines an alias
+                    for name, text in _bash_aliases_made(node, self._value_bytes) or ():
+                        self._alias_text(name, text, depth)
                 elif node.type == "file_redirect":
                     self._redirect(node)
                 elif node.type == "pipeline":
@@ -4141,6 +4222,51 @@ class _Judge:
                 a is None or a not in _BASH_BUILTINS for a in args if a != "--")):
             # `enable -f x.so name`; `enable x` loads a builtin x from a file when there is none
             self.flag("ask", "source.script", "`enable` loads code from a file into this shell")
+        if name == "alias":  # `alias q='rm -rf ~'`: the text runs where q is used
+            for a in args:
+                if a is not None and "=" in a:
+                    alias, text = a.split("=", 1)
+                    self._alias_text(alias.encode("utf-8", "replace"), text.encode("utf-8", "replace"), depth)
+
+    def _alias_text(self, name: bytes, text: Optional[bytes], depth: int) -> None:
+        """An alias defined here (`alias q='rm -rf ~'`, `BASH_ALIASES[q]=…`) whose name the line has as
+        a word elsewhere (`_names_a_word`): its text judged here, as code, as `trap`'s is. The shell
+        runs that text wherever it takes the name for the alias: a command's first word, after an
+        alias that ends in a blank, `eval q`, `trap q`, in another alias's text. The text alone: what
+        the words around it where it is used add is read by the reading of aliases as functions
+        (`_aliases_inlined`), as far as it goes. Not when the line has the name nowhere else: an alias
+        ends with the shell that defines it. A text not known here is left to `_calls_an_unread_alias`.
+        Past `_ALIAS_TEXTS_MOST` texts or `_ALIAS_TEXT_BYTES_MOST` bytes (each counted once, however
+        often the code is read), the line is asked about."""
+        if not name or text is None or not text.strip() or not self._names_a_word(name):
+            return
+        if not self.alias_texts_past and (name, text) not in self.alias_texts:
+            self.alias_texts[name, text] = len(text)
+            if len(self.alias_texts) > _ALIAS_TEXTS_MOST or sum(self.alias_texts.values()) > _ALIAS_TEXT_BYTES_MOST:
+                self.alias_texts_past = True
+                self.flag("ask", "parse.too_deep", _UNREAD_ALIAS)
+        if not self.alias_texts_past:
+            self.run(text.decode("utf-8", "replace"), depth + 1)
+
+    def _names_a_word(self, name: bytes) -> bool:
+        """`name` stands as a word, or a piece of one (`_ALIAS_WORDS`, `_ALIAS_WORDS_SPLIT`), in the code
+        judged now or in the line typed, not as a name given a value (`q=…`). The words of each text
+        are found once."""
+        for text in dict.fromkeys((self.line_text, self.typed)):
+            words = self.alias_words.get(text)
+            if words is None:
+                data = text.encode("utf-8", "replace")
+                words = self.alias_words[text] = frozenset(
+                    w.group() for pattern in (_ALIAS_WORDS, _ALIAS_WORDS_SPLIT) for w in pattern.finditer(data)
+                    if data[w.end():w.end() + 1] != b"=")
+            if name in words:
+                return True
+        return False
+
+    def _value_bytes(self, node: Node) -> Optional[bytes]:
+        """`_value` here, as bytes (`_bash_aliases_made`)."""
+        value = _value(node, self.env)
+        return None if value is None else value.encode("utf-8", "replace")
 
     def _judge(self, name: Value, args: list[Value], depth: int, *,
                stdin_fed: bool = False, stdin_text: Value = None) -> None:
