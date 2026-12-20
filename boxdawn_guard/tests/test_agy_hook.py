@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -371,6 +372,17 @@ def test_agy_reads_its_own_manifest_and_root_hooks():
     (hook,) = entry["hooks"]
     # sh where there is one, else cmd's .cmd; both from the plugin folder agy runs the hook in.
     assert hook["command"] == 'sh scripts/agy-hook || "scripts/agy-hook.cmd"'
+
+
+def test_the_readme_installs_this_release_in_agy():
+    # agy has no update command and installs the tag the line names, so a line left on an older
+    # tag keeps giving new installs that release.
+    with open(os.path.join(_PLUGIN, ".antigravity-plugin", "plugin.json"), encoding="utf-8") as f:
+        tag = "v" + json.load(f)["version"]
+    with open(os.path.join(os.path.dirname(_PLUGIN), "README.md"), encoding="utf-8") as f:
+        readme = f.read()
+    assert re.findall(r"guard-copilot/tree/(v[\d.]+)/antigravity", readme) == [tag]
+    assert re.findall(r"in place of `(v[\d.]+)`", readme) == [tag]
 
 
 def test_a_claude_code_install_imported_into_agy_keeps_the_guard():
