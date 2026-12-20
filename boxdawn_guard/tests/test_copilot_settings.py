@@ -44,6 +44,7 @@ def judged(command, cwd=CWD, home=HOME):
     "mv ~/.copilot/settings.json /tmp/old.json",
     "rm -rf ~/.copilot/installed-plugins/boxdawn",
     "cp /tmp/h.json ~/.copilot/installed-plugins/boxdawn/boxdawn-guard/hooks/hooks.json",
+    "cp /tmp/h.json ~/.copilot/installed-plugins/boxdawn/boxdawn-guard/com.github.copilot/hooks/hooks.json",
     "mv x.json ~/.copilot",
     "cp /tmp/s.json .github/copilot/settings.json",
     "echo '{\"disableAllHooks\": true}' > .github/copilot/settings.local.json",
@@ -122,6 +123,7 @@ def test_the_rest_of_copilot_is_quiet(command):
     "~/.copilot/settings.json", HOME + "/.copilot/settings.json", ".github/copilot/settings.json",
     ".github/copilot/settings.local.json", "sub/.github/copilot/settings.json",
     "~/.copilot/installed-plugins/boxdawn/boxdawn-guard/hooks/hooks.json",
+    "~/.copilot/installed-plugins/boxdawn/boxdawn-guard/com.github.copilot/hooks/hooks.json",
 ])
 def test_a_file_tool_asks_in_every_host(path):
     for tool in ("Write", "Edit"):

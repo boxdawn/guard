@@ -104,12 +104,24 @@ def test_a_stuck_guard_is_refused_before_copilot_gives_up(monkeypatch, capsys):
     assert out["permissionDecision"] == "deny"
 
 
-def test_the_plugin_manifest_has_no_schema():
-    # With `$schema` Copilot reads hooks only under com.github.copilot/, so ours
-    # would stop running, with no warning, and every command would go through.
-    path = os.path.join(os.path.dirname(__file__), "..", "..", "plugin-copilot", "plugin.json")
-    with open(path, encoding="utf-8") as f:
-        assert "$schema" not in json.load(f)
+def test_the_hooks_are_where_an_agent_plugins_manifest_has_copilot_read_them():
+    # This test said the manifest had no `$schema` until 0.4.46: with one, Copilot reads hooks only from
+    # com.github.copilot/hooks/hooks.json, so ours at hooks/hooks.json would have stopped running, with no
+    # warning, and every command would have gone through. The manifest now names Agent Plugins 1.0.0 (what
+    # awesome-copilot's listing checks: that exact `$schema`, and none of the fields outside it, `displayName`
+    # among them), and the hooks are in that folder. Measured 12-20 with Copilot 1.0.106, 1.0.121, 1.0.128 and
+    # 1.0.129: each ran the three hooks from there once, with CLAUDE_PLUGIN_ROOT and CLAUDE_PLUGIN_DATA set and the
+    # same data folder as before; a hooks/hooks.json beside it is not read at all, so none is kept.
+    root = os.path.join(os.path.dirname(__file__), "..", "..", "plugin-copilot")
+    with open(os.path.join(root, "plugin.json"), encoding="utf-8") as f:
+        manifest = json.load(f)
+    assert manifest["$schema"] == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+    assert set(manifest) <= {"$schema", "name", "version", "description", "author", "homepage", "repository",
+                             "license", "keywords", "extensions"}
+    with open(os.path.join(root, "com.github.copilot", "hooks", "hooks.json"), encoding="utf-8") as f:
+        assert set(json.load(f)["hooks"]) == {"sessionStart", "preToolUse", "userPromptSubmitted"}
+    assert not os.path.exists(os.path.join(root, "hooks"))
+    assert not os.path.exists(os.path.join(root, "hooks.json"))
 
 
 def test_the_copilot_plugin_carries_the_same_version():

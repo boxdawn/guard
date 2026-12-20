@@ -247,7 +247,8 @@ def test_the_skill_starts_with_the_mark_the_hook_looks_for():
 
 
 def test_the_prompt_hook_is_registered():
-    path = os.path.join(os.path.dirname(__file__), "..", "..", "plugin-copilot", "hooks", "hooks.json")
+    path = os.path.join(os.path.dirname(__file__), "..", "..", "plugin-copilot", "com.github.copilot", "hooks",
+                        "hooks.json")
     with open(path, encoding="utf-8") as f:
         hooks = json.load(f)["hooks"]
     (entry,) = hooks["userPromptSubmitted"]
