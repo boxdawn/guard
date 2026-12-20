@@ -143,7 +143,9 @@ def test_a_value_written_in_pieces_is_read(command, rule):
     "printf -v 'BASH_ALIASES[q]' 'rm -rf /home/u'\nq",
     "declare 'BASH_ALIASES[q]=rm -rf /home/u'\nq",
     "read 'BASH_ALIASES[q]' <<< 'rm -rf /home/u'\nq",
-    'echo "${!BASH_ALIASES[@]}"; ls',
+    ': "${BASH_ALIASES[q]:=rm -rf /home/u}"\nq',
+    # its name a piece of a word
+    'alias q="$Y"\neval \\q',
 ])
 def test_an_alias_whose_text_is_not_read_is_asked_about_where_used(command):
     got, rules = judged(command)
@@ -160,6 +162,8 @@ def test_an_alias_whose_text_is_not_read_is_asked_about_where_used(command):
     'alias "$A"',
     'alias q="$Y"\nqq; xq; q.sh',   # another word
     'echo "${!BASH_ALIASES[@]}"',  # no command after it
+    'echo "${!BASH_ALIASES[@]}"; ls',  # read, not set
+    'echo "${#BASH_ALIASES[@]}" $BASH_ALIASES; ls',
 ])
 def test_an_alias_whose_text_is_not_read_and_not_used_adds_nothing(command):
     assert judged(command) == (None, set()), command
@@ -175,6 +179,14 @@ def test_an_alias_whose_text_is_not_read_and_not_used_adds_nothing(command):
     "alias q='rm -rf /home/u'\neval \"q\"",
     "alias q='rm -rf /home/u'\ntrap q EXIT",
     "alias q='rm -rf /home/u'\nalias s='echo; q'\ns",
+    # its name a piece of a word the shell makes into it
+    "alias q='rm -rf /home/u'\neval \\q",
+    "alias q='rm -rf /home/u'\neval q\\;",
+    "alias q='rm -rf /home/u'\ntrap \\q EXIT",
+    "alias q='rm -rf /home/u'\neval {q,}",
+    "alias q='rm -rf /home/u'\neval q{,}",
+    "alias e='eval ' q='rm -rf /home/u'\ne \\q",
+    "BASH_ALIASES[q]='rm -rf /home/u'\neval \\q",
     # defined in code the line hands on
     "eval \"alias q='rm -rf /home/u'\"\nq",
     "bash -i <<'E'\nalias q='rm -rf /home/u'\nq\nE",
@@ -225,11 +237,20 @@ def test_judging_an_alias_text_where_it_is_defined_never_takes_away(monkeypatch,
 def test_past_so_many_alias_texts_the_line_is_asked_about(monkeypatch):
     monkeypatch.setattr(command_guard, "_ALIAS_TEXTS_MOST", 3)
 
-    def line(n):
-        return "".join(f"alias a{i}='ls'\n" for i in range(n)) + "".join(f"eval a{i}\n" for i in range(n))
+    def line(n, defined="alias a{i}='ls'"):
+        return "".join(defined.format(i=i) + "\n" for i in range(n)) + "".join(f"eval a{i}\n" for i in range(n))
     assert judged(line(3)) == (None, set())
     assert judged(line(4)) == ("ask", {"parse.too_deep"})
     assert judged(line(4), unattended=True)[0] == "deny"
+    # each text counted once, though the code is read again (a value put in a name bash sets)
+    assert judged(line(3, "BASH_ALIASES[a{i}]='ls'")) == (None, set())
+    assert judged(line(4, "BASH_ALIASES[a{i}]='ls'")) == ("ask", {"parse.too_deep"})
+
+
+def test_past_so_many_bytes_of_alias_texts_the_line_is_asked_about(monkeypatch):
+    monkeypatch.setattr(command_guard, "_ALIAS_TEXT_BYTES_MOST", 40)
+    assert judged("alias a='echo 1; echo 2; echo 3'\neval a") == (None, set())
+    assert judged("alias a='echo 1; echo 2; echo 3; echo 4; echo 5; echo 6'\neval a") == ("ask", {"parse.too_deep"})
 
 
 def test_the_definitions_are_read_as_functions_and_given_back():

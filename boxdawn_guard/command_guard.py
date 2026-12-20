@@ -1460,10 +1460,12 @@ _DEFINES_ALIAS = re.compile(r"""\ba["'\\]*l["'\\]*i["'\\]*a["'\\]*s\b|""" + _BAS
 _NAMES_BASH_ALIASES = re.compile(_BASH_ALIASES.encode())
 _ALIAS_ELEMENT = re.compile(rb"\[([^\]]*)\]=(.*)", re.S)  # `[q]=V` in `BASH_ALIASES=(…)`
 _ALIAS_TEXTS_MOST = 256  # alias texts judged where they are defined, for one line: more, the line is asked about
+_ALIAS_TEXT_BYTES_MOST = 32000  # and their bytes, as the bodies the reading of functions puts in
 _ALIAS_NAME = re.compile(rb"[A-Za-z_][\w.+@:-]*")  # a name that also reads as a function's
 _ALIAS_ANY_NAME = re.compile(rb"""[^\s;&|()<>`'"\\$/=]+""")  # a name bash takes for an alias
 _ALIAS_QUOTES = re.compile(rb"""\$(?=['"])|["'\\]""")
 _ALIAS_WORDS = re.compile(rb"""[^\s;&|()<>`'"=]+""")  # where an alias's name may stand as a word
+_ALIAS_WORDS_SPLIT = re.compile(rb"""[^\s;&|()<>`'"=\\{},]+""")  # and as a piece of one: `eval \q`, `eval {q,}`
 _UNREAD_ALIAS = "an alias this line uses stands for text this guard does not read"
 _TIMED = re.compile(r"\btime\b")
 # `$X{a,b}`, `export Y={a,b}` (`_braces_first`): where a word's braces are made into words before its
@@ -1707,14 +1709,14 @@ def _alias_definitions(root: Node):
     this guard does not write it out (`alias q="rm -rf $Y"`: the text the line has then, run as code
     where the alias is used) or no function reads as NAME. NAME is b"" where it is not known
     (`alias "$A"`, `BASH_ALIASES[$K]=…`), and at any other place BASH_ALIASES is written
-    (`printf -v 'BASH_ALIASES[q]' …`): it may define one there (the leaf at that place)."""
-    assigned = []  # where an assignment read here names BASH_ALIASES
+    (`printf -v 'BASH_ALIASES[q]' …`): it may define one there (the leaf at that place); not where
+    it is only read (`${BASH_ALIASES[q]}`, `${#BASH_ALIASES[@]}`: a `${…}` with no `=`)."""
+    assigned = set()  # where an assignment read here names BASH_ALIASES
     for n in _walk(root):
         if n.type == "variable_assignment":
             made = _bash_aliases_made(n, _written_in_pieces)
             if made is not None:
-                base = _assigned_name(n)
-                assigned.append((base.start_byte, base.end_byte))
+                assigned.add(_assigned_name(n).start_byte)
                 for name, value in made:
                     yield n, name, (value if value is None or _ALIAS_NAME.fullmatch(name) else None)
             continue
@@ -1741,8 +1743,15 @@ def _alias_definitions(root: Node):
                 elif _ALIAS_ANY_NAME.fullmatch(name):  # `1q`, `,q`: bash takes it, no function reads as it
                     yield n, name, None
     for m in _NAMES_BASH_ALIASES.finditer(root.text):
-        if not any(lo <= m.start() and m.end() <= hi for lo, hi in assigned):
-            yield root.descendant_for_byte_range(m.start(), m.end()), b"", None
+        if m.start() in assigned:
+            continue
+        leaf = root.descendant_for_byte_range(m.start(), m.end())
+        up = leaf
+        while up is not None and up.type not in ("expansion", "simple_expansion", "command", "program"):
+            up = up.parent
+        if up is not None and up.type in ("expansion", "simple_expansion") and b"=" not in up.text:
+            continue  # read, not set
+        yield leaf, b"", None
 
 
 def _written_in_pieces(word: Node) -> Optional[bytes]:
@@ -1826,10 +1835,11 @@ def _calls_an_unread_alias(command: str) -> bool:
     named = {name: end for name, end in unread.items() if name}
     if not named:
         return False
-    for word in _ALIAS_WORDS.finditer(root.text, min(named.values())):  # one pass, not one per name
-        end = named.get(word.group())
-        if end is not None and word.start() >= end and root.text[word.end():word.end() + 1] != b"=":
-            return True
+    for words in (_ALIAS_WORDS, _ALIAS_WORDS_SPLIT):  # one pass each, not one per name
+        for word in words.finditer(root.text, min(named.values())):
+            end = named.get(word.group())
+            if end is not None and word.start() >= end and root.text[word.end():word.end() + 1] != b"=":
+                return True
     return False
 
 
@@ -2652,7 +2662,8 @@ class _Judge:
     floor_open: int = 0
     typed: str = ""  # the code first read at depth 0: the line typed here
     alias_words: dict = field(default_factory=dict)  # a text: the words an alias's name may stand as in it
-    alias_texts: int = 0  # alias texts judged where they are defined (`_alias_text`)
+    alias_texts: dict = field(default_factory=dict)  # (name, text) of the aliases judged where defined: bytes
+    alias_texts_past: bool = False  # more than `_alias_text` reads: asked about
 
     def __post_init__(self) -> None:
         self._windows = bool(re.match(r"^([A-Za-z]:|\\\\)", self.cwd))
@@ -4221,27 +4232,33 @@ class _Judge:
         """An alias defined here (`alias q='rm -rf ~'`, `BASH_ALIASES[q]=…`) whose name the line has as
         a word elsewhere (`_names_a_word`): its text judged here, as code, as `trap`'s is. The shell
         runs that text wherever it takes the name for the alias: a command's first word, after an
-        alias that ends in a blank, `eval q`, `trap q`, in another alias's text. Not when the line has
-        the name nowhere else: an alias ends with the shell that defines it. A text not known here is
-        left to `_calls_an_unread_alias`; past `_ALIAS_TEXTS_MOST` texts, the line is asked about."""
+        alias that ends in a blank, `eval q`, `trap q`, in another alias's text. The text alone: what
+        the words around it where it is used add is read by the reading of aliases as functions
+        (`_aliases_inlined`), as far as it goes. Not when the line has the name nowhere else: an alias
+        ends with the shell that defines it. A text not known here is left to `_calls_an_unread_alias`.
+        Past `_ALIAS_TEXTS_MOST` texts or `_ALIAS_TEXT_BYTES_MOST` bytes (each counted once, however
+        often the code is read), the line is asked about."""
         if not name or text is None or not text.strip() or not self._names_a_word(name):
             return
-        self.alias_texts += 1
-        if self.alias_texts > _ALIAS_TEXTS_MOST:
-            if self.alias_texts == _ALIAS_TEXTS_MOST + 1:
+        if not self.alias_texts_past and (name, text) not in self.alias_texts:
+            self.alias_texts[name, text] = len(text)
+            if len(self.alias_texts) > _ALIAS_TEXTS_MOST or sum(self.alias_texts.values()) > _ALIAS_TEXT_BYTES_MOST:
+                self.alias_texts_past = True
                 self.flag("ask", "parse.too_deep", _UNREAD_ALIAS)
-            return
-        self.run(text.decode("utf-8", "replace"), depth + 1)
+        if not self.alias_texts_past:
+            self.run(text.decode("utf-8", "replace"), depth + 1)
 
     def _names_a_word(self, name: bytes) -> bool:
-        """`name` stands as a word (`_ALIAS_WORDS`) in the code judged now or in the line typed, not as
-        a name given a value (`q=…`). The words of each text are found once."""
+        """`name` stands as a word, or a piece of one (`_ALIAS_WORDS`, `_ALIAS_WORDS_SPLIT`), in the code
+        judged now or in the line typed, not as a name given a value (`q=…`). The words of each text
+        are found once."""
         for text in dict.fromkeys((self.line_text, self.typed)):
             words = self.alias_words.get(text)
             if words is None:
                 data = text.encode("utf-8", "replace")
                 words = self.alias_words[text] = frozenset(
-                    w.group() for w in _ALIAS_WORDS.finditer(data) if data[w.end():w.end() + 1] != b"=")
+                    w.group() for pattern in (_ALIAS_WORDS, _ALIAS_WORDS_SPLIT) for w in pattern.finditer(data)
+                    if data[w.end():w.end() + 1] != b"=")
             if name in words:
                 return True
         return False
