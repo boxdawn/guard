@@ -17,6 +17,7 @@ or ask, on any rules, also goes to the record kept on this machine only
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import posixpath
 import re
@@ -267,16 +268,21 @@ def _grep_without_secrets(tool_input: dict, ends: tuple[int, ...], cwd: str | No
 
 # Grok Build reads Claude Code plugins and runs their hooks, with its own tool names and input
 # keys (docs.grok.com/build/features/hooks; measured with grok 2.0.9 on Linux). Its shell runs
-# commands under `sh` on Linux and macOS; on Windows it may be PowerShell or Git Bash, which the
-# input does not say, so there its shell calls stay unread.
+# commands under `sh` on Linux and macOS. On Windows it runs them in PowerShell or in Git Bash,
+# and the input does not say which (measured with grok 2.0.25: Windows PowerShell when grok was
+# started from PowerShell, Git Bash when started from Git Bash; a setting of the session can choose
+# too), so there a shell call is judged under both sets of rules (`_both_shells`).
 _GROK_TOOLS = {"run_terminal_command": "Bash", "read_file": "Read", "grep": "Grep",
                "search_replace": "Edit", "write": "Write",
                # named in Grok's docs, not measured: the hashline file tools and the Cursor preset's shell
                "hashline_read": "Read", "hashline_grep": "Grep", "Shell": "Bash"}
-_GROK_SHELL_READ = os.name != "nt"
+_GROK_SHELL_READ = os.name != "nt"  # the shell is `sh`: judged as Bash; else as both (`_both_shells`)
 _GROK_PATHS = ("file_path", "target_file", "path")
 _GROK_CD = "_bdx_grok_cd"  # the `cd -- … && ` put in front for judging, taken off what goes back
 _GROK_CUT = "_bdx_grok_cut"  # Grok cut a string in the input short (`toolInputTruncated`)
+_GROK_BOTH = "_bdx_grok_both"  # Windows: each shell's name with what is put in front of the line for it
+# The PowerShell reader did not read the line (as `agy_hook._READER_FAILED`): its ask counts on its own.
+_READER_FAILED = frozenset({"guard.crashed", "parse.too_deep"})
 
 
 # Factory Droid runs Claude Code plugins' hooks too, with its own names for two tools and the same
@@ -342,19 +348,25 @@ def _as_claude(payload):
     tool_input = payload.get("tool_input")
     tool_input = dict(tool_input) if isinstance(tool_input, dict) else {}
     if tool == "Bash":
-        if not _GROK_SHELL_READ:
-            return payload
         # Grok gives the folder the command runs in as `cwd` (measured: never `working_directory`)
         # and the project as `workspaceRoot`. Judged against the project, as the `cd` it amounts
         # to; absolute, so the line means the same where it runs.
+        paths = posixpath if _GROK_SHELL_READ else ntpath
         base = payload.get("cwd") or os.getcwd()
         there = base
         folder, command = tool_input.get("working_directory"), tool_input.get("command")
         if isinstance(folder, str) and folder.strip():
-            there = posixpath.join(base, posixpath.expanduser(folder.strip()))
-        there = posixpath.normpath(there)
+            there = paths.join(base, paths.expanduser(folder.strip()))
+        there = paths.normpath(there)
         root = payload.get("workspaceRoot")
-        project = posixpath.normpath(root if isinstance(root, str) and root.strip() else base)
+        project = paths.normpath(root if isinstance(root, str) and root.strip() else base)
+        if not _GROK_SHELL_READ:
+            # The `cd` in each shell's own words; none where the line runs in the project itself.
+            moved = paths.normcase(there) != paths.normcase(project)
+            quoted = re.sub("(['‘’‚‛])", r"\1\1", there)  # PowerShell's single quotes
+            prefixes = (("PowerShell", f"Set-Location -LiteralPath '{quoted}'; " if moved else ""),
+                        ("Bash", f"OLDPWD= && cd -- {shlex.quote(there.replace(chr(92), '/'))} && " if moved else ""))
+            return {**payload, "tool_name": tool, "tool_input": tool_input, "cwd": project, _GROK_BOTH: prefixes}
         if isinstance(command, str) and there != project:
             # `OLDPWD=` in front: a `cd -` in the command is not taken for a way back to the
             # project, where Grok's shell never was (the folder before is known only at run time).
@@ -401,7 +413,11 @@ def decide(payload: dict) -> dict | None:
     _last_verdict = None
     _cuts_before = hook_time.cuts
     payload = _as_claude(payload)
-    out = _decide(payload)
+    if isinstance(payload, dict) and payload.get(_GROK_BOTH) and isinstance(
+            (payload.get("tool_input") or {}).get("command"), str):
+        out = _both_shells(payload)
+    else:
+        out = _decide(payload)
     if isinstance(payload, dict) and payload.get(_GROK_CUT) and not _path_judged(payload) and \
             (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
         # Grok cut a string in this input short: what runs is not what was read.
@@ -423,7 +439,9 @@ def decide(payload: dict) -> dict | None:
     return out
 
 
-def _decide(payload: dict) -> dict | None:
+def _decide(payload: dict, alone: bool = True) -> dict | None:
+    """`alone`: this judging is the answer. Not so for one shell of two (`_both_shells`): then nothing is
+    recorded and no snapshot stands in for an ask, as the answer is not known yet."""
     tool = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
     if _from_droid(payload):
@@ -511,9 +529,9 @@ def _decide(payload: dict) -> dict | None:
             reasons = [*(verdict.reasons if asked else []), "this puts the project's files back from a snapshot"]
             if where["unattended"] and "nobody is present to approve it" not in reasons:
                 reasons.append("nobody is present to approve it")
-            if asked and bundle_exp is not None:
+            if alone and asked and bundle_exp is not None:
                 block_log.record(data_dir, verdict, tool=tool, exp=bundle_exp)
-            if asked:
+            if alone and asked:
                 judgment_log.record(data_dir, verdict, tool=tool)
             # A line let through as it is would have had secret files kept out of its grep: so here too.
             kept_out = {} if asked or tool != "Bash" or verdict is None else \
@@ -530,7 +548,7 @@ def _decide(payload: dict) -> dict | None:
         if tool == "Bash":
             return _grep_without_secrets(tool_input, verdict.grep_ends, payload.get("cwd"))
         return _search_without_secrets(tool, tool_input, payload.get("cwd"), droid)
-    if not droid and _undo_can_take(payload, tool, verdict):
+    if alone and not droid and _undo_can_take(payload, tool, verdict):
         payload[_SNAPSHOT_TAKEN] = True  # one snapshot per call: `_snapshot_before` takes no second one
         try:
             row = undo.before_command(payload, data_dir)
@@ -539,9 +557,10 @@ def _decide(payload: dict) -> dict | None:
         if row is not None and not any(row.get(k) for k in ("too_large", "unreadable", "special")) \
                 and _left_out_untracked(undo.project_of(payload), row):
             return None  # every file git would rewrite is in that snapshot: no need to ask
-    if bundle_exp is not None:
+    if alone and bundle_exp is not None:
         block_log.record(data_dir, verdict, tool=tool, exp=bundle_exp)
-    judgment_log.record(data_dir, verdict, tool=tool)
+    if alone:
+        judgment_log.record(data_dir, verdict, tool=tool)
     return {"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": verdict.decision,
@@ -549,6 +568,65 @@ def _decide(payload: dict) -> dict | None:
             _for_droid(verdict.reasons, payload) if droid else
             _named_as(verdict.reasons, _CODEX_PATCH) if tool == _CODEX_PATCH else verdict.reasons, verdict.places),
     }}
+
+
+def _both_shells(payload: dict) -> dict | None:
+    """A Grok shell call on Windows, where the input does not say whether PowerShell or Git Bash runs it:
+    judged under both sets of rules, as in Grok Build desktop (`cursor_hook`) and agy. A deny from either
+    is a deny. An ask is one `codex_hook.counted_asks` keeps, or PowerShell's when its reader did not read
+    the line (as in agy); with nobody to approve it, it is judged again in the session's mode, as Codex
+    does, and denied. Nothing is rewritten (no `grep` kept off the secret files: it may not be bash that
+    runs it), no snapshot stands in for an ask, and the verdict given is the one recorded."""
+    global _last_verdict, _cuts_before, _unattended
+    from boxdawn_guard.codex_hook import counted_asks
+    command = payload["tool_input"]["command"]
+    data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
+    rules, bundle_exp = load_stored(data_dir)
+    mode = payload.get("permission_mode")
+    unattended = mode in rules.unattended_modes
+    cuts_before = _cuts_before  # `last_rules` after this call: a line cut short in either shell's reading
+
+    def judge(shell: str, prefix: str, as_mode) -> tuple[dict, frozenset, Verdict | None]:
+        global _last_verdict, _cuts_before, _unattended
+        _last_verdict, _cuts_before = None, hook_time.cuts
+        one = {k: v for k, v in payload.items() if k != _GROK_BOTH}
+        one.update(tool_name=shell, permission_mode=as_mode,
+                   tool_input={**payload["tool_input"], "command": prefix + command})
+        out = _decide(one, alone=False)
+        _unattended = unattended  # for the timer's answer (`_late`), whatever mode this one was judged in
+        return (out or {}).get("hookSpecificOutput", {}), last_rules(), _last_verdict
+
+    _unattended = unattended
+    by_shell, judged = [], {}
+    for shell, prefix in payload[_GROK_BOTH]:
+        said, found, verdict = judge(shell, prefix, "default")  # someone there: an ask stays an ask
+        by_shell.append((shell, said, found))
+        judged[shell] = (prefix, said, verdict)
+    chosen = next((shell for shell, said, _ in by_shell if said.get("permissionDecision") == "deny"), None)
+    if chosen is None:
+        asks = counted_asks(by_shell) or [
+            (command, shell, said, found) for shell, said, found in by_shell
+            if shell == "PowerShell" and said.get("permissionDecision") == "ask" and found & _READER_FAILED]
+        chosen = asks[0][1] if asks else None
+    if chosen is None:
+        _last_verdict, _cuts_before = None, cuts_before
+        return None
+    prefix, said, verdict = judged[chosen]
+    if unattended and said.get("permissionDecision") == "ask":
+        again, _, again_verdict = judge(chosen, prefix, mode)
+        if again.get("permissionDecision") == "deny":
+            said, verdict = again, again_verdict
+        else:
+            said = {"permissionDecision": "deny", "permissionDecisionReason":
+                    (said.get("permissionDecisionReason") or "Boxdawn guard") + "; nobody is present to approve it"}
+    _last_verdict, _cuts_before = verdict, cuts_before
+    if verdict is not None and verdict.decision is not None:
+        if bundle_exp is not None:
+            block_log.record(data_dir, verdict, tool=chosen, exp=bundle_exp)
+        judgment_log.record(data_dir, verdict, tool=chosen)
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                   "permissionDecision": said.get("permissionDecision"),
+                                   "permissionDecisionReason": said.get("permissionDecisionReason")}}
 
 
 def _named_as(reasons, named: str):
