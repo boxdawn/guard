@@ -55,7 +55,10 @@ def test_an_alias_is_judged_as_what_it_runs(command, decision, rule):
     "alias gp='git push'\ngp origin main",
     "alias rm='rm -i'",  # defined, not used: an alias does nothing by itself
     "alias q='rm -rf ~'",
-    "q\nalias q='rm -rf ~'",  # used before it is defined
+    "alias kd='kubectl delete'",
+    "alias kd='kubectl delete' gst='git stash'\necho done",
+    "BASH_ALIASES[q]='rm -rf ~'",
+    "alias ls='rm -rf ~'\necho ok",
 ])
 def test_an_alias_that_runs_nothing_risky_adds_nothing(command):
     assert judged(command) == (None, set()), command
@@ -100,7 +103,6 @@ def test_a_value_written_in_pieces_is_read(command, rule):
 @pytest.mark.parametrize("command", [
     'alias q="$Y"\nq',
     'alias q="rm -rf $Y"\nq',
-    'Y=/home/u; alias q="rm -rf $Y"\nq',
     'alias q=$(cat f)\nq',
     'alias "q=rm -rf $Y"\nq',
     "alias q=$'rm -rf '\"$Y\"\nq",
@@ -128,11 +130,20 @@ def test_a_value_written_in_pieces_is_read(command, rule):
     'command -p alias q="$Y"\nq',
     'command -- alias q="$Y"\nq',
     "al''ias q=\"$Y\"\nq",
-    "! alias q='rm -rf /home/u'\nq",       # its function would not read in that place
+    "! alias q=\"$Y\"\nq",       # its function would not read in that place
     # a name no function reads as, and one not known
-    "alias 1q='rm -rf /home/u'\n1q",
-    "alias ,q='rm -rf /home/u'\n,q",
+    "alias 1q=\"$Y\"\n1q",
+    "alias ,q=\"$Y\"\n,q",
     'alias "$A"\nls',
+    # BASH_ALIASES: an element whose name or text is not known, or set otherwise than by an assignment
+    "BASH_ALIASES[$K]='rm -rf /home/u'\nq",
+    "BASH_ALIASES[q]=\"$Y\"\nq",
+    "BASH_ALIASES[q]+=' -rf /home/u'\nq",
+    "BASH_ALIASES=(q 'rm -rf /home/u')\nq",
+    "printf -v 'BASH_ALIASES[q]' 'rm -rf /home/u'\nq",
+    "declare 'BASH_ALIASES[q]=rm -rf /home/u'\nq",
+    "read 'BASH_ALIASES[q]' <<< 'rm -rf /home/u'\nq",
+    'echo "${!BASH_ALIASES[@]}"; ls',
 ])
 def test_an_alias_whose_text_is_not_read_is_asked_about_where_used(command):
     got, rules = judged(command)
@@ -148,9 +159,77 @@ def test_an_alias_whose_text_is_not_read_is_asked_about_where_used(command):
     'alias -p; alias q',
     'alias "$A"',
     'alias q="$Y"\nqq; xq; q.sh',   # another word
+    'echo "${!BASH_ALIASES[@]}"',  # no command after it
 ])
 def test_an_alias_whose_text_is_not_read_and_not_used_adds_nothing(command):
     assert judged(command) == (None, set()), command
+
+
+@pytest.mark.parametrize("command", [
+    # used where the reading of aliases as functions does not look: its text, judged where it is defined
+    "alias s='command ' q='rm -rf /home/u'\ns q",
+    "alias s='env ' q='rm -rf /home/u'\ns q",
+    "alias s='nohup ' q='rm -rf /home/u'\ns q",
+    "alias s='xargs ' q='rm -rf /home/u'\ns q",
+    "alias q='rm -rf /home/u'\neval q",
+    "alias q='rm -rf /home/u'\neval \"q\"",
+    "alias q='rm -rf /home/u'\ntrap q EXIT",
+    "alias q='rm -rf /home/u'\nalias s='echo; q'\ns",
+    # defined in code the line hands on
+    "eval \"alias q='rm -rf /home/u'\"\nq",
+    "bash -i <<'E'\nalias q='rm -rf /home/u'\nq\nE",
+    "bash -c $'shopt -s expand_aliases\\nalias q=\\'rm -rf /home/u\\'\\nq'",
+    # a text known where it is defined, and names no function reads as
+    'Y=/home/u; alias q="rm -rf $Y"\nq',
+    "! alias q='rm -rf /home/u'\nq",
+    "alias 1q='rm -rf /home/u'\n1q",
+    "alias ,q='rm -rf /home/u'\n,q",
+    "alias -g X='rm -rf /home/u'\necho X",  # zsh's alias anywhere on a line
+    # read more widely than bash: the name anywhere else on the line, before the definition too
+    "q\nalias q='rm -rf /home/u'",
+    "alias q='rm -rf /home/u'; unalias q",
+    # BASH_ALIASES: each element an alias
+    "BASH_ALIASES[q]='rm -rf /home/u'\nq",
+    "BASH_ALIASES[q]='rm -rf /home/u'\neval q",
+    "BASH_ALIASES+=([q]='rm -rf /home/u' [r]=ls)\nq",
+    'BASH_ALIASES=([q]="rm -rf /home/u")\nq',
+    "declare -A BASH_ALIASES=([q]='rm -rf /home/u')\nq",
+    "declare BASH_ALIASES[q]='rm -rf /home/u'\nq",
+    "A=1 BASH_ALIASES[q]='rm -rf /home/u'\nq",
+    "BASH_ALIASES[\"q\"]='rm -rf /home/u'\nq",
+    "BASH_ALIASES[q]=$'\\x72m -rf /home/u'\nq",
+    'X=/home/u; BASH_ALIASES[q]="rm -rf $X"\nq',
+])
+def test_an_alias_text_is_judged_where_it_is_defined_when_the_line_names_it(command):
+    got, rules = judged(command)
+    assert got == "deny" and "rm.outside" in rules, (command, got, rules)
+
+
+@pytest.mark.parametrize("command", [
+    "alias s='command ' q='rm -rf'\ns q ~",  # its text completed by the words where it is used
+    "alias q='rm -rf'\neval q ~",
+    "alias q='git push'\nq --force origin main",
+    "alias ll='ls -la' py='python3'\nll; py --version",
+    "alias q='rm -rf /home/u'\nq; ls",
+    "BASH_ALIASES[q]='rm -rf /home/u'\nq",
+    "alias kd='kubectl delete'\nkd pod x",
+])
+def test_judging_an_alias_text_where_it_is_defined_never_takes_away(monkeypatch, command):
+    with_it = evaluate(command, **KW)
+    monkeypatch.setattr(command_guard._Judge, "_alias_text", lambda self, name, text, depth: None)
+    without = evaluate(command, **KW)
+    assert command_guard._strength(without) <= command_guard._strength(with_it), command
+    assert {f.rule for f in without.findings} <= {f.rule for f in with_it.findings}, command
+
+
+def test_past_so_many_alias_texts_the_line_is_asked_about(monkeypatch):
+    monkeypatch.setattr(command_guard, "_ALIAS_TEXTS_MOST", 3)
+
+    def line(n):
+        return "".join(f"alias a{i}='ls'\n" for i in range(n)) + "".join(f"eval a{i}\n" for i in range(n))
+    assert judged(line(3)) == (None, set())
+    assert judged(line(4)) == ("ask", {"parse.too_deep"})
+    assert judged(line(4), unattended=True)[0] == "deny"
 
 
 def test_the_definitions_are_read_as_functions_and_given_back():
