@@ -82,6 +82,8 @@ _TABLE = (
     ("this line names a builtin or setting through which the shell runs code it is given",
      "이 줄에 셸이 받은 코드를 실행하게 하는 명령이나 설정이 들어 있습니다"),
     ("`{}` sets a name known only at run time", "`{0}`: 실행해야만 알 수 있는 이름에 값을 넣습니다"),
+    ("`{}` makes an array from text known only at run time, which bash reads as code",
+     "`{0}`: 실행해야만 알 수 있는 글로 배열을 만들고, bash 는 그 글을 코드로 읽습니다"),
     ("`export` changes how words are split (`IFS`)", "`export`: 낱말을 나누는 기준(`IFS`)을 바꿉니다"),
     ("`export` sets a value written in a form this guard does not read",
      "`export`: 이 차단기가 읽지 못하는 꼴로 값을 넣습니다"),
