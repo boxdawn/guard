@@ -2261,12 +2261,17 @@ def _judged_twice(judged: Callable[[], Optional[Verdict]]) -> Optional[Verdict]:
     in the background, the line is judged again with that reading alone, as 0.4.37 judged it;
     only where either judgement met a value split into words, once more with both readings. Each
     judgement reads scripts in its own time, so the reading with values split never takes the
-    time the background reading needs. Each is used where it decides more (`_stronger_of`)."""
-    verdict, seen = _judged_without(judged, {_BACKGROUND_READING, _SPLIT_READING})
+    time the background reading needs. Each is used where it decides more (`_stronger_of`).
+    The readings of `_LATER_READINGS` are left out of all these and done in a judgement after them,
+    where one would be done: what those find, and the time they take, come after."""
+    verdict, seen = _judged_without(judged, {_BACKGROUND_READING, _SPLIT_READING} | _LATER_READINGS)
     if _BACKGROUND_READING in seen:
-        verdict, more = _judged_again(verdict, judged, {_SPLIT_READING})
+        verdict, more = _judged_again(verdict, judged, {_SPLIT_READING} | _LATER_READINGS)
         seen |= more
     if _SPLIT_READING in seen:
+        verdict, more = _judged_again(verdict, judged, set(_LATER_READINGS))
+        seen |= more
+    if seen & _LATER_READINGS:
         verdict, _ = _judged_again(verdict, judged, set())
     return verdict
 
@@ -2428,10 +2433,13 @@ def _value(node: Node, env: dict | None = None) -> Value:
 # The second reading `evaluate` gives a line: `$'…'` decoded and `$(echo …)` replaced by
 # what it prints, where every word is known. Only ever added to the first reading.
 _FOLD: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_fold", default=False)
-# Set while a line is judged without some of two second readings, the background reading of
-# `_Judge.run` and the reading with values split of `_Judge._read` (`_judged_twice`): which are
-# not done, and a set where each that would have been done is noted instead (`_noted`).
+# Set while a line is judged without some second readings, the background reading of `_Judge.run`,
+# the reading with values split of `_Judge._read`, that reading where a command is named by a value
+# that splits, and the reading without comments in backticks of `_Judge.run` (`_judged_twice`): which
+# are not done, and a set where each that would have been done is noted instead (`_noted`).
 _BACKGROUND_READING, _SPLIT_READING = "background", "split"
+_NAME_SPLIT_READING, _COMMENT_READING = "name split", "comment"
+_LATER_READINGS = frozenset({_NAME_SPLIT_READING, _COMMENT_READING})
 _SECOND_READINGS: contextvars.ContextVar[Optional[tuple[frozenset, set]]] = contextvars.ContextVar(
     "bdx_second_readings", default=None)
 
@@ -2727,7 +2735,7 @@ class _Judge:
             self.puts_shell_set = outer
         if "`" in text and "#" in text and self._rereads_here(depth):
             cut = _backtick_comments_out(text)
-            if cut is not None and _parse(text).root_node.has_error:
+            if cut is not None and _parse(text).root_node.has_error and not _noted(_COMMENT_READING):
                 # a comment inside backticks ends there for bash (`` echo `# x`; rm … ``), where the grammar reads
                 # it to the end of the line and loses what follows: the line read once more with it taken out
                 self._read_again(start, lambda: self._read_first_way(cut, depth), by_line=True)
@@ -2967,17 +2975,21 @@ class _Judge:
             self._judge_tree(root, depth, 1)
             # in a script read from disk, only its own text: a reading inside it could leave it
             # unfinished; and not again inside the reading with values split
-            # a command named by a value bash splits (`C='rm -rf /x'; $C`) leaves the values unknown, as it may
-            # be `eval` or `read`: the reading with values split takes them as they were before it
-            split = None if self.splitting or self.rereading or (self.deadline and depth) \
-                else _split_values(text, root, self.env) or (
-                    self.env_split is not None and _split_values(text, root, self.env_split)) or None
+            split = name_split = None
+            if not (self.splitting or self.rereading or (self.deadline and depth)):
+                split = _split_values(text, root, self.env)
+                if split is None and self.env_split is not None:
+                    # a command named by a value bash splits (`C='rm -rf /x'; $C`) leaves the values unknown, as
+                    # it may be `eval` or `read`: this reading takes them as they were before it
+                    name_split = _split_values(text, root, self.env_split)
         finally:
             (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text, self.arrays,
              self.env_split) = outer
-        if split is None or _noted(_SPLIT_READING):  # a judgement of the line without it (`_judged_twice`)
-            return
-        self._read_split(split, depth, start)
+        # each not done in a judgement of the line without it (`_judged_twice`)
+        if split is not None and not _noted(_SPLIT_READING):
+            self._read_split(split, depth, start)
+        elif name_split is not None and not _noted(_NAME_SPLIT_READING):
+            self._read_split(name_split, depth, start)
 
     def _read_split(self, text: str, depth: int, start: int) -> None:
         """Read once more the code `_split_values` gave, after the code it came from. That reading

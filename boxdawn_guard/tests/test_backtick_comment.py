@@ -58,6 +58,28 @@ def test_reading_without_the_comments_never_takes_away(monkeypatch, command):
     assert {f.rule for f in without.findings} <= {f.rule for f in with_it.findings}, command
 
 
+@pytest.mark.parametrize("command,later", [
+    ("echo ok `# x`; rm -rf ~/", True),
+    ("C='rm -rf /home/u'; $C", True),
+    ("echo ok `# x`; C='rm -rf /home/u'; $C", True),
+    ("A='-rf /home/u'; rm $A", False),  # the reading with values split as before: no judgement after it
+    ("rm -rf build", False),
+])
+def test_these_readings_come_in_a_judgement_after_the_others(monkeypatch, command, later):
+    # what the judgements before find, and when, is as before: a line cut short for time keeps it
+    offs = []
+    real = command_guard._judged_without
+
+    def spy(judged, off):
+        offs.append(frozenset(off))
+        return real(judged, off)
+
+    monkeypatch.setattr(command_guard, "_judged_without", spy)
+    evaluate(command, **KW)
+    assert all(off >= command_guard._LATER_READINGS for off in offs[:-1]), offs
+    assert (offs[-1] == frozenset()) == later and (later or offs[-1] >= command_guard._LATER_READINGS), offs
+
+
 @pytest.mark.parametrize("text,expected", [
     ("echo ok `# ok`; ls", "echo ok `:`; ls"),
     ("echo `a # b`; ls", "echo `a `; ls"),
