@@ -219,6 +219,10 @@ _NAMES_SET_ELSEWHERE = re.compile(r"(?i)\bpsvariable\s*\.\s*set\b|\bvariable:|\[
 _FILE_OBJECT = re.compile(r"(?i)(?:\.|::)\s*((Delete|Move|Copy)(?:File|Folder|Directory))\s*\(")
 _INFO_TYPE = re.compile(r"(?i)\[\s*(?:system\.)?io\.(?:file|directory)info\s*\]")
 _NEW_INFO = re.compile(r"(?i)\[\s*(?:system\.)?io\.(?:file|directory)info\s*\]\s*::\s*new\s*\(")
+# `Remove-Item`'s path as an item a listing handed on: `$_`, `$f.FullName`, `-LiteralPath $_.PSPath`, after
+# `-Recurse` or `-Force`. Not `$_.Name`: that is a name in the current folder.
+_LISTED_ARG = re.compile(r"(?i)(?:\s+-(?:r[a-z]*|fo[a-z]*)\b)*\s+(?:-(?:pa[a-z]*|literalpath|lp|pspath)\s*:?\s*)?"
+                         r"(?P<d>\$\{?(?P<v>\w+)\}?)(?:\.(?:fullname|pspath))?(?=[\s;|})]|$)")
 _DEFINES = re.compile(r"(?i)\b(?:function|filter|workflow)\s+(?:\w+:)?([\w-]+)")
 _FOREACH_COMMANDS = frozenset({"foreach-object", "%", "foreach"})
 _BLOCK_COMMANDS = _FOREACH_COMMANDS | {"where-object", "?", "where"}
@@ -596,7 +600,8 @@ class _PowerShell:
                 fed_a_secret = fed_a_secret or any(j._named_secrets(name, a) for a in readings)
                 listed_a_secret = listed_a_secret or (name in secret_files.METADATA_ONLY and any(
                     a is not None and not a.startswith("-") and j._is_secret(a) for r in readings for a in r))
-            for read in (lambda: self._dotnet(text), lambda: self._item_methods(text, tree, depth)):
+            for read in (lambda: self._dotnet(text), lambda: self._item_methods(text, tree, depth),
+                         lambda: self._listed_removals(text, tree)):
                 try:
                     read()
                 except _OutOfTime:
@@ -719,10 +724,12 @@ class _PowerShell:
         self.j._aside(lambda: self._command(again, depth))
 
     # values ─────────────────────────────────────────────────────────────
-    def _collect_env(self, tree: dict) -> dict:
+    def _collect_env(self, tree: dict, item_clears: bool = True) -> dict:
         """Only `$x = …` as a top-level statement holds; any other way of
         setting a name (nested, +=, foreach, ++, -OutVariable) leaves it
-        unknown, and a command that can set any name clears them all."""
+        unknown, and a command that can set any name clears them all.
+        `item_clears`: an item command whose path is not known (`Remove-Item $x`, which may
+        be `env:TEMP`) clears them all too; False only where a reading may only add."""
         if _sets_any_name(tree):
             return {}
         # A read-only name keeps its value: the assignment fails and the line goes on.
@@ -742,7 +749,7 @@ class _PowerShell:
             env.setdefault(name, []).append((a["pos"], self._value_in(a["value"], a["pos"], env)))
         for name in poisoned:
             env.pop(name, None)
-        for c in tree["commands"]:
+        for c in tree["commands"] if item_clears else ():
             if _canonical(c["name"]) not in _ITEMS:
                 continue
             for e in c["elems"]:
@@ -1604,6 +1611,52 @@ class _PowerShell:
                        f"`{raw}` reaches outside the project: `{t}`", "outside")
             elif where == "cwd" and hard:
                 j.flag("ask", "rm.project_root", f"`{raw}` removes the whole project directory", "project_root")
+
+    def _listed_removals(self, text: str, tree: dict) -> None:
+        """`gci x | % { Remove-Item $_.FullName -Recurse }`, `gci x | Remove-Item -Recurse`, `foreach ($f in gci x)
+        { Remove-Item $f }`: what is deleted is what the listing hands on, so a listing outside the project is a
+        delete outside it. `_remove_item` reads such a target as known only at run time (`rm.runtime`), and that
+        stays: this only adds `rm.outside`, which a script's judge passes on as it does not pass on `rm.runtime`
+        (`command_guard._Judge._read_script_at`). Since it only adds, the names are read as if no `Remove-Item`
+        of the line had removed one (`_collect_env(item_clears=False)`): the listing is read before the deletes."""
+        code, _ = _member_code(text)
+        commands = sorted(tree["commands"], key=lambda c: c["start"])
+        if _sets_any_name(tree) or any(a["var"] is None for a in tree["assignments"]):
+            return
+        assigned: dict = {}
+        for a in tree["assignments"]:
+            assigned.setdefault(_var_key(a["var"]), []).append(a)
+        outer = self.env
+        self.env = self._collect_env(tree, item_clears=False)
+        try:
+            self._listed_removals_in(text, code, commands, assigned)
+        finally:
+            self.env = outer
+
+    def _listed_removals_in(self, text: str, code: str, commands: list, assigned: dict) -> None:
+        for c in commands:
+            raw = c["name"]
+            if _canonical(raw) != "remove-item" or self._redefined(c):
+                continue
+            b = self._bind(c, "remove-item")
+            given = [*(b.get("path") or []), *(b.get("literalpath") or [])]
+            if given and None not in given or b.get("whatif") is True:
+                continue  # a path written out is judged by `_remove_item`
+            items = None
+            if not given and c["pipe_index"] > 0:
+                items = self._piped_items(text, code, c, commands)
+            else:
+                end = c["start"] + len(raw)
+                if code[c["start"]:end].lower() != raw.lower():
+                    continue
+                m = _LISTED_ARG.match(code, end)
+                if m is not None:
+                    items = self._variable_items(text, code, assigned, m.group("v"), m.start("d"), commands)
+            hard = b.get("recurse") is True or b.get("force") is True
+            for t in items or []:
+                if t is not None and self._where(t) == "outside":
+                    self.j.flag("deny" if hard else "ask", "rm.outside",
+                                f"`{raw}` reaches outside the project: `{t}`", "outside")
 
     def _clear_content(self, c, b, raw, depth) -> None:
         j = self.j

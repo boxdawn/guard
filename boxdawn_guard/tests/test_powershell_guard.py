@@ -509,6 +509,52 @@ def test_a_crash_reading_item_methods_leaves_the_rest_of_the_line_read(monkeypat
 
 
 @needs_helper
+@pytest.mark.parametrize("command, decision", [
+    (r"Get-ChildItem $env:TEMP -Force | ? { $_.LastWriteTime -lt $d } | % { Remove-Item $_.FullName -Recurse -Force }",
+     "deny"),
+    (r"Get-ChildItem C:\Users\me\Documents | Remove-Item -Recurse -Force", "deny"),
+    (r"foreach ($f in Get-ChildItem ~) { Remove-Item $f.FullName -Recurse }", "deny"),
+    (r"gci ~\Documents | % { Remove-Item -LiteralPath $_.PSPath -Recurse }", "deny"),
+    (r"gci ~\Documents | % { ri $_ }", "ask"),
+])
+def test_removing_what_a_listing_outside_the_project_hands_on_is_a_remove_outside(command, decision):
+    # The target is still known only at run time; where the listing is is said besides.
+    v = judge(command)
+    assert (v.decision, [f.rule for f in v.findings]) == (decision, ["rm.runtime", "rm.outside"])
+
+
+@needs_helper
+@pytest.mark.parametrize("command", [
+    r"Get-ChildItem .\build | % { Remove-Item $_.FullName -Recurse -Force }",
+    r"Get-ChildItem C:\Windows\Temp | % { Remove-Item $_.Name -Force }",  # a name in the current folder
+    r"Get-ChildItem $env:TEMP\mine | Remove-Item -Recurse",
+    r"Get-ChildItem $p | % { Remove-Item $_.FullName -Recurse }",
+])
+def test_removing_what_a_listing_inside_or_unknown_hands_on_stays_as_it_was(command):
+    assert [f.rule for f in judge(command).findings] == ["rm.runtime"]
+
+
+@needs_helper
+@pytest.mark.parametrize("line", [
+    "cat > clean.ps1 <<'EOF'\n"
+    "Get-ChildItem $env:TEMP -Force | % { Remove-Item $_.FullName -Recurse -Force }\n"
+    "EOF\n"
+    "powershell -NoProfile -File clean.ps1",
+])
+def test_a_script_that_removes_what_a_listing_outside_hands_on_is_asked_about(line):
+    # A script's judge passes on no `rm.runtime` (how scripts clean up): the place listed is what counts.
+    v = judge_bash(line)
+    assert v.decision == "ask" and {"script.refused", "rm.outside"} <= {f.rule for f in v.findings}, v.reasons
+
+
+@needs_helper
+def test_a_powershell_script_written_then_run_that_removes_a_listing_outside_is_asked_about():
+    v = judge("Set-Content -Path .\\clean.ps1 -Value 'Get-ChildItem $env:TEMP | % { Remove-Item $_.FullName "
+              "-Recurse -Force }'\n& .\\clean.ps1")
+    assert v.decision == "ask" and {"script.refused", "rm.outside"} <= {f.rule for f in v.findings}, v.reasons
+
+
+@needs_helper
 @pytest.mark.parametrize("command", [
     # the method named another way
     r"(Get-Item C:\Users\me\Documents).'Delete'($true)",
