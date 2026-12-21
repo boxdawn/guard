@@ -1461,6 +1461,9 @@ _NAMES_BASH_ALIASES = re.compile(_BASH_ALIASES.encode())
 _ALIAS_ELEMENT = re.compile(rb"\[([^\]]*)\]=(.*)", re.S)  # `[q]=V` in `BASH_ALIASES=(…)`
 _ALIAS_TEXTS_MOST = 256  # alias texts judged where they are defined, for one line: more, the line is asked about
 _ALIAS_TEXT_BYTES_MOST = 32000  # and their bytes, as the bodies the reading of functions puts in
+_ALIAS_USES_MOST = 256  # texts an alias used is read as (`_Judge._alias_used`), for one line: more, the same
+_ALIAS_USE_BYTES_MOST = 32000  # and their bytes
+_ALIAS_UNKNOWN_WORD = '"${_bdx_word_not_known}"'  # a word not known here, in the text an alias is read as
 _ALIAS_NAME = re.compile(rb"[A-Za-z_][\w.+@:-]*")  # a name that also reads as a function's
 _ALIAS_ANY_NAME = re.compile(rb"""[^\s;&|()<>`'"\\$/=]+""")  # a name bash takes for an alias
 _ALIAS_QUOTES = re.compile(rb"""\$(?=['"])|["'\\]""")
@@ -2664,6 +2667,11 @@ class _Judge:
     alias_words: dict = field(default_factory=dict)  # a text: the words an alias's name may stand as in it
     alias_texts: dict = field(default_factory=dict)  # (name, text) of the aliases judged where defined: bytes
     alias_texts_past: bool = False  # more than `_alias_text` reads: asked about
+    alias_table: dict = field(default_factory=dict)  # an alias's name, as `_program` gives it: its texts so far
+    alias_expanding: frozenset = frozenset()  # the aliases whose text is being read now (`_alias_used`)
+    alias_uses: set = field(default_factory=set)  # the texts read for an alias used (`_alias_used`)
+    alias_use_bytes: int = 0
+    alias_uses_past: bool = False  # more than `_alias_used` reads: asked about
     arrays: Optional[frozenset] = None  # the names the line read now may make arrays (`_array_names`)
 
     def __post_init__(self) -> None:
@@ -4307,7 +4315,12 @@ class _Judge:
         (`_aliases_inlined`), as far as it goes. Not when the line has the name nowhere else: an alias
         ends with the shell that defines it. A text not known here is left to `_calls_an_unread_alias`.
         Past `_ALIAS_TEXTS_MOST` texts or `_ALIAS_TEXT_BYTES_MOST` bytes (each counted once, however
-        often the code is read), the line is asked about."""
+        often the code is read), the line is asked about. A text known here is also kept, under its name, for
+        where the alias is used (`_alias_used`)."""
+        if name and text is not None:
+            texts = self.alias_table.setdefault(self._program(name.decode("utf-8", "replace")), [])
+            if text.decode("utf-8", "replace") not in texts:
+                texts.append(text.decode("utf-8", "replace"))
         if not name or text is None or not text.strip() or not self._names_a_word(name):
             return
         if not self.alias_texts_past and (name, text) not in self.alias_texts:
@@ -4317,6 +4330,52 @@ class _Judge:
                 self.flag("ask", "parse.too_deep", _UNREAD_ALIAS)
         if not self.alias_texts_past:
             self.run(text.decode("utf-8", "replace"), depth + 1)
+
+    def _alias_used(self, name: str, args: list[Value], depth: int) -> None:
+        """A command named as an alias defined before it here (`_alias_text` keeps them; in code this line
+        hands on, `eval q ~`, `trap 'q ~' EXIT`, too): also judged as the text the shell puts in its place,
+        with the command's words after it (`_alias_lines`), as code. That reading only adds: the command is
+        judged as it is as well. Read more widely than bash expands: wherever a command is so named (after
+        `command`, `sudo` …, quoted, in a child shell). The alias's own name is not read again in its text.
+        Each text is read once; past `_ALIAS_USES_MOST` texts or `_ALIAS_USE_BYTES_MOST` bytes, the line is
+        asked about."""
+        for line, names in self._alias_lines(name, args, frozenset({name})):
+            if self.alias_uses_past:
+                return
+            if line in self.alias_uses:
+                continue
+            self.alias_uses.add(line)
+            self.alias_use_bytes += len(line)
+            if len(self.alias_uses) > _ALIAS_USES_MOST or self.alias_use_bytes > _ALIAS_USE_BYTES_MOST:
+                self.alias_uses_past = True
+                self.flag("ask", "parse.too_deep", _UNREAD_ALIAS)
+                return
+            outer = self.alias_expanding
+            self.alias_expanding = outer | names
+            try:
+                self.run(line, depth + 1)
+            finally:
+                self.alias_expanding = outer
+
+    def _alias_lines(self, name: str, args: list[Value], names: frozenset) -> list[tuple[str, frozenset]]:
+        """The texts an alias used reads as, each with the aliases read in it: each text kept for `name`, then
+        the words (`args`) as this guard knows them, one not known read as unknown. After a text that ends in
+        a blank, the word after it is read as an alias too when it names one (`alias s='command '` ⏎ `s q ~`,
+        `alias q='rm -rf ' h='~'` ⏎ `q h`), as bash reads it. At most `_ALIAS_USES_MOST` + 1 texts."""
+        lines: list[tuple[str, frozenset]] = []
+        after = self._program(args[0]) if args else None
+        for text in self.alias_table[name]:
+            if text[-1:] in (" ", "\t") and after in self.alias_table and after not in names:
+                for tail, more in self._alias_lines(after, args[1:], names | {after}):
+                    lines.append((text + tail, more))
+                    if len(lines) > _ALIAS_USES_MOST:
+                        return lines
+            else:
+                words = [_ALIAS_UNKNOWN_WORD if a is None else shlex.quote(a) for a in args]
+                lines.append((" ".join([text, *words]), names))
+            if len(lines) > _ALIAS_USES_MOST:
+                return lines
+        return lines
 
     def _names_a_word(self, name: bytes) -> bool:
         """`name` stands as a word, or a piece of one (`_ALIAS_WORDS`, `_ALIAS_WORDS_SPLIT`), in the code
@@ -4348,6 +4407,8 @@ class _Judge:
             self.flag("ask", "name.runtime", "the command name is only known at run time")
             return
         name = self._program(name)  # `env /bin/rm`, `sudo /usr/bin/rm`, `nohup RM`
+        if name in self.alias_table and name not in self.alias_expanding:
+            self._alias_used(name, args, depth)
         if r.custom:
             self._custom(name, args)
 
