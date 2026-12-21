@@ -8,6 +8,7 @@ import io
 import json
 import os
 import shutil
+import sys
 import time
 
 import pytest
@@ -72,7 +73,9 @@ def test_other_prompts_end_at_the_first_look(project, monkeypatch, capsys):
     payload = json.dumps({"session_id": "s", "cwd": project, "prompt": "fix it " * 150_000})
 
     def hook():
-        monkeypatch.setattr("sys.stdin", io.StringIO(payload))
+        # Set here, not with monkeypatch, which keeps each value it replaces until the test ends (thirty texts
+        # of a megabyte here): a cost of this test's, not of the hook's. The monkeypatch above puts stdin back.
+        sys.stdin = io.StringIO(payload)
         assert copilot_hook.droid_prompt_main() == 0
 
     def read():
