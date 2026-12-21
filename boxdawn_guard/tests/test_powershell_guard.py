@@ -545,8 +545,12 @@ def test_removing_what_a_listing_outside_the_project_hands_on_is_a_remove_outsid
     # a name used again: the items are those of the listing the removal is in
     r"foreach ($f in gci $env:TEMP) { Write-Output $f }; foreach ($f in gci .\old) { Remove-Item $f.FullName -Recurse }",
     r"$f = Get-Item $env:TEMP; Write-Output $f; $f = Get-Item .\build; Remove-Item $f -Recurse",
-    # in `catch`, `$_` is the error
+    # in `catch` and `trap`, `$_` is the error; in a `switch`, the value switched on
     r"gci $env:TEMP | % { try { Write-Output $_ } catch { Remove-Item $_ -Recurse } }",
+    r"gci $env:TEMP | % { trap { Remove-Item $_ -Recurse; continue }; Write-Output $_.Name }",
+    r"gci ~\Downloads -Directory | % { switch ('obj', 'bin') { default { Remove-Item $_ -Recurse } } }",
+    # `-Name` hands on names, removed in the current folder
+    r"Get-ChildItem ~\Downloads -Name | % { Remove-Item $_ -Recurse }",
 ])
 def test_removing_what_a_listing_inside_or_unknown_hands_on_stays_as_it_was(command):
     assert [f.rule for f in judge(command).findings] == ["rm.runtime"]

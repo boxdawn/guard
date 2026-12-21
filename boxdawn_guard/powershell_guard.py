@@ -223,6 +223,16 @@ _NEW_INFO = re.compile(r"(?i)\[\s*(?:system\.)?io\.(?:file|directory)info\s*\]\s
 # switches (`-Recurse`, `-Force`, `-Confirm:$false`) and `-ErrorAction x`. Not `$_.Name`: a name in the current folder.
 _PATH_MEMBER = re.compile(r"(?i)\.(?:fullname|pspath)")
 _LISTED_MAX = 64  # `Remove-Item`s of one text `_listed_removals` follows
+_LISTED_TIME = 0.5  # seconds `_listed_removals` may take on one text
+# The word before a block's `(…)` or before its `{`, for `_listed_in`.
+_STATEMENT_WORD = re.compile(r"(?i)\b(foreach|if|elseif|while)\s*\Z")
+_BARE_WORD = re.compile(r"(?i)\b(else|try|finally|catch)(?:\s*\[[^\]]*\])*\s*\Z")
+
+
+def _word_before(pattern: re.Pattern, code: str, end: int) -> Optional[re.Match]:
+    """`pattern` ending at `end`, looked for in the 200 characters before it, not the whole text (which made each
+    block cost as much as the text is long). `\\b` still sees the character before the window."""
+    return pattern.search(code, max(0, end - 200), end)
 _LISTED_ARG = re.compile(r"(?i)(?:\s+(?:-(?:r[a-z]*|fo[a-z]*|confirm|whatif|verbose)(?::\s*\$\w+)?"
                          r"|-(?:erroraction|ea|warningaction|wa)\s*:?\s*\w+)\b)*"
                          r"\s+(?:-(?:pa[a-z]*|literalpath|lp|pspath)\s*:?\s*)?"
@@ -1539,6 +1549,8 @@ class _PowerShell:
 
     def _items_of(self, c: dict, name: str) -> Optional[list]:
         if name in _ITEM_GETTERS:
+            if self.listing_roots and any("p" in e and "name".startswith(e["p"].lower()) for e in c["elems"]):
+                return None  # `-Name` hands on names, which `Remove-Item` reads in the current folder
             if _ITEM_GETTERS[name] != ("path",) and not self.listing_roots \
                     and any("p" in e and _recurses(e["p"]) for e in c["elems"]):
                 return [None]  # as `Remove-Item -Recurse -Include`, it walks through links below the path
@@ -1665,7 +1677,7 @@ class _PowerShell:
 
     def _listed_removals_in(self, text: str, code: str, commands: list, assigned: dict) -> None:
         said: set = set()
-        left = _LISTED_MAX
+        left, stop = _LISTED_MAX, time.monotonic() + _LISTED_TIME
         for c in commands:
             raw = c["name"]
             if _canonical(raw) != "remove-item" or self._redefined(c):
@@ -1675,7 +1687,7 @@ class _PowerShell:
             if given and None not in given or b.get("whatif") is True:
                 continue  # a path written out is judged by `_remove_item`
             left -= 1
-            if left < 0:
+            if left < 0 or time.monotonic() > stop:
                 return  # following one costs as much as the line is long: this reading only adds, so it stops
             items = None
             if not given and c["pipe_index"] > 0:
@@ -1713,13 +1725,15 @@ class _PowerShell:
             brace = _opening(code, pos, "{")
             if brace is None:
                 break
-            head = code[:brace].rstrip()
-            start = _opening(code, len(head) - 1) if head.endswith(")") else None
-            word = re.search(r"(?i)\b(foreach|if|elseif|while)\s*$", code[:start]) if start is not None \
-                else re.search(r"(?i)\b(else|try|finally|catch)(?:\s*\[[^\]]*\])*\s*$", head)
+            end = brace
+            while end and code[end - 1].isspace():
+                end -= 1
+            start = _opening(code, end - 1) if end and code[end - 1] == ")" else None
+            word = _word_before(_STATEMENT_WORD, code, start) if start is not None \
+                else _word_before(_BARE_WORD, code, end)
             if word is None:
                 if piped:
-                    break  # the block given to a command (`% {…}`), or another's
+                    break  # the block given to a command (`% {…}`), or another's (`switch`, `trap`)
                 pos = brace
                 continue
             kind = word.group(1).lower()
@@ -1728,9 +1742,13 @@ class _PowerShell:
             if kind == "foreach" and not piped:
                 m = re.compile(r"(?i)\s*\$\{?" + re.escape(var) + r"\}?\s+in\b").match(code, start + 1)
                 if m is not None:
-                    return self._listed_value(text, code, assigned, m.end(), len(head) - 1, commands, depth)
+                    return self._listed_value(text, code, assigned, m.end(), end - 1, commands, depth)
             pos = word.start()
         if piped:
+            brace = _opening(code, pos, "{")
+            owner = None if brace is None else next((c for c in reversed(commands) if c["start"] < brace), None)
+            if owner is None or not _one_command(code, owner["start"], brace):
+                return None  # not a block given to the command: there `$_` may be anything
             return self._variable_items(text, code, assigned, var, pos, commands)
         made = assigned.get(name) or []
         if len(made) != 1 or made[0]["op"] != "Equals" or made[0]["pos"] > at:
@@ -1740,7 +1758,8 @@ class _PowerShell:
             return None
         items = self._listed_value(text, code, assigned, m.end(), _statement_end(code, m.end(), len(code)), commands,
                                    depth)
-        return items if items is not None or not made[0]["top"] else             self._variable_items(text, code, assigned, var, at, commands)
+        return items if items is not None or not made[0]["top"] else \
+            self._variable_items(text, code, assigned, var, at, commands)
 
     def _listed_value(self, text: str, code: str, assigned: dict, a: int, b: int, commands: list,
                       depth: int) -> Optional[list]:
