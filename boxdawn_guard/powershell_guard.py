@@ -219,6 +219,24 @@ _NAMES_SET_ELSEWHERE = re.compile(r"(?i)\bpsvariable\s*\.\s*set\b|\bvariable:|\[
 _FILE_OBJECT = re.compile(r"(?i)(?:\.|::)\s*((Delete|Move|Copy)(?:File|Folder|Directory))\s*\(")
 _INFO_TYPE = re.compile(r"(?i)\[\s*(?:system\.)?io\.(?:file|directory)info\s*\]")
 _NEW_INFO = re.compile(r"(?i)\[\s*(?:system\.)?io\.(?:file|directory)info\s*\]\s*::\s*new\s*\(")
+# `Remove-Item`'s path as an item a listing handed on: `$_`, `$f.FullName`, `-LiteralPath $_.PSPath`, after
+# switches (`-Recurse`, `-Force`, `-Confirm:$false`) and `-ErrorAction x`. Not `$_.Name`: a name in the current folder.
+_PATH_MEMBER = re.compile(r"(?i)\.(?:fullname|pspath)")
+_LISTED_MAX = 64  # `Remove-Item`s of one text `_listed_removals` follows
+_LISTED_TIME = 0.5  # seconds `_listed_removals` may take on one text
+# The word before a block's `(…)` or before its `{`, for `_listed_in`.
+_STATEMENT_WORD = re.compile(r"(?i)\b(foreach|if|elseif|while)\s*\Z")
+_BARE_WORD = re.compile(r"(?i)\b(else|try|finally|catch)(?:\s*\[[^\]]*\])*\s*\Z")
+
+
+def _word_before(pattern: re.Pattern, code: str, end: int) -> Optional[re.Match]:
+    """`pattern` ending at `end`, looked for in the 200 characters before it, not the whole text (which made each
+    block cost as much as the text is long). `\\b` still sees the character before the window."""
+    return pattern.search(code, max(0, end - 200), end)
+_LISTED_ARG = re.compile(r"(?i)(?:\s+(?:-(?:r[a-z]*|fo[a-z]*|confirm|whatif|verbose)(?::\s*\$\w+)?"
+                         r"|-(?:erroraction|ea|warningaction|wa)\s*:?\s*\w+)\b)*"
+                         r"\s+(?:-(?:pa[a-z]*|literalpath|lp|pspath)\s*:?\s*)?"
+                         r"(?P<d>\$\{?(?P<v>\w+)\}?)(?:\.(?:fullname|pspath))?(?=[\s;|})]|$)")
 _DEFINES = re.compile(r"(?i)\b(?:function|filter|workflow)\s+(?:\w+:)?([\w-]+)")
 _FOREACH_COMMANDS = frozenset({"foreach-object", "%", "foreach"})
 _BLOCK_COMMANDS = _FOREACH_COMMANDS | {"where-object", "?", "where"}
@@ -508,6 +526,8 @@ class _PowerShell:
         # `Set-Alias` on this line: (where, name or None when unknown, command or None)
         self.aliases: list[tuple[int, Optional[str], Value]] = []
         self._defined: tuple = (None, set(), False, False, False)  # `_facts`
+        # `_listed_removals`: a listing that walks below its path (`-Recurse`) still stands for where it starts
+        self.listing_roots = False
 
     def run(self, text: str, depth: int) -> None:
         """A `known_env` value the code around this code may have changed (`$env:TEMP = $HOME;
@@ -596,7 +616,8 @@ class _PowerShell:
                 fed_a_secret = fed_a_secret or any(j._named_secrets(name, a) for a in readings)
                 listed_a_secret = listed_a_secret or (name in secret_files.METADATA_ONLY and any(
                     a is not None and not a.startswith("-") and j._is_secret(a) for r in readings for a in r))
-            for read in (lambda: self._dotnet(text), lambda: self._item_methods(text, tree, depth)):
+            for read in (lambda: self._dotnet(text), lambda: self._item_methods(text, tree, depth),
+                         lambda: self._listed_removals(text, tree)):
                 try:
                     read()
                 except _OutOfTime:
@@ -719,10 +740,13 @@ class _PowerShell:
         self.j._aside(lambda: self._command(again, depth))
 
     # values ─────────────────────────────────────────────────────────────
-    def _collect_env(self, tree: dict) -> dict:
+    def _collect_env(self, tree: dict, item_clears: bool = True) -> dict:
         """Only `$x = …` as a top-level statement holds; any other way of
         setting a name (nested, +=, foreach, ++, -OutVariable) leaves it
-        unknown, and a command that can set any name clears them all."""
+        unknown, and a command that can set any name clears them all.
+        `item_clears`: an item command whose path is not known (`Remove-Item $x`, which may
+        be `env:TEMP`) clears them all too. False only where a reading may only add: there a
+        `Remove-Item` of a path not known does not, and one that names `env:` does."""
         if _sets_any_name(tree):
             return {}
         # A read-only name keeps its value: the assignment fails and the line goes on.
@@ -743,12 +767,14 @@ class _PowerShell:
         for name in poisoned:
             env.pop(name, None)
         for c in tree["commands"]:
-            if _canonical(c["name"]) not in _ITEMS:
+            name = _canonical(c["name"])
+            if name not in _ITEMS:
                 continue
             for e in c["elems"]:
                 parts = [] if "p" in e else e.get("vs", [e.get("v")]) if "splat" not in e else [None]
                 values = [self._value_in(v, c["start"], env) for v in parts]
-                if any(v is None or v.lower().startswith("variable:") for v in values):
+                if any(v.lower().startswith(("variable:",) if item_clears else ("variable:", "env:"))
+                       if v is not None else item_clears or name != "remove-item" for v in values):
                     return {}
         return env
 
@@ -1442,7 +1468,10 @@ class _PowerShell:
             lead += 1
         if lead < b and code[lead] == "(":
             close = _close_paren(code, lead)
-            return None if code[close + 1:b].strip() else self._expression_items(text, code, lead + 1, close, commands)
+            rest = code[close + 1:b].strip()
+            if rest and not (self.listing_roots and _PATH_MEMBER.fullmatch(rest)):  # `(gci x).FullName`: its paths
+                return None
+            return self._expression_items(text, code, lead + 1, close, commands)
         new = _NEW_INFO.match(code, lead, b)
         if new is not None:
             return None if code[_close_paren(code, new.end() - 1) + 1:b].strip() else \
@@ -1485,7 +1514,24 @@ class _PowerShell:
         name = _canonical(step["name"])
         if name in _PASSES_ITEMS:
             return True
+        if self.listing_roots and self._hands_paths(step, name):
+            return True
         return name in ("select-object", "select") and set(self._bind(step, "select-object", _SELECT_SPEC)) <= _SELECT_KEEPS
+
+    def _hands_paths(self, step: dict, name: str) -> bool:
+        """For `_listed_removals`: a step that hands on each item's path (`% FullName`, `ForEach-Object -MemberName
+        PSPath`, `Select-Object -ExpandProperty FullName`), which `Remove-Item` takes as the item."""
+        if name in _FOREACH_COMMANDS:
+            params = [e["p"].lower() for e in step["elems"] if "p" in e]
+            values = [e["v"] for e in step["elems"] if "v" in e]
+            return all("membername".startswith(p) for p in params) and len(values) == 1 and len(values[0]) == 1 \
+                and isinstance(values[0][0], str) and _PATH_MEMBER.fullmatch("." + values[0][0]) is not None
+        if name in ("select-object", "select"):
+            b = self._bind(step, "select-object", _SELECT_SPEC)
+            expand = b.get("expandproperty") or []
+            return len(expand) == 1 and isinstance(expand[0], str) and _PATH_MEMBER.fullmatch("." + expand[0]) \
+                is not None and set(b) - {"expandproperty"} <= _SELECT_KEEPS
+        return False
 
     def _redefined(self, c: dict) -> bool:
         """An alias or a function of this line may make `c` anything."""
@@ -1503,7 +1549,10 @@ class _PowerShell:
 
     def _items_of(self, c: dict, name: str) -> Optional[list]:
         if name in _ITEM_GETTERS:
-            if _ITEM_GETTERS[name] != ("path",) and any("p" in e and _recurses(e["p"]) for e in c["elems"]):
+            if self.listing_roots and any("p" in e and "name".startswith(e["p"].lower()) for e in c["elems"]):
+                return None  # `-Name` hands on names, which `Remove-Item` reads in the current folder
+            if _ITEM_GETTERS[name] != ("path",) and not self.listing_roots \
+                    and any("p" in e and _recurses(e["p"]) for e in c["elems"]):
                 return [None]  # as `Remove-Item -Recurse -Include`, it walks through links below the path
             b = self._bind(c, name, (_ITEM_PARAMS, _PATH_ALIASES, _ITEM_GETTERS[name]))
             paths = [*(b.get("path") or []), *(b.get("literalpath") or [])]
@@ -1604,6 +1653,122 @@ class _PowerShell:
                        f"`{raw}` reaches outside the project: `{t}`", "outside")
             elif where == "cwd" and hard:
                 j.flag("ask", "rm.project_root", f"`{raw}` removes the whole project directory", "project_root")
+
+    def _listed_removals(self, text: str, tree: dict) -> None:
+        """`gci x | % { Remove-Item $_.FullName -Recurse }`, `gci x | Remove-Item -Recurse`, `foreach ($f in gci x)
+        { Remove-Item $f }`: what is deleted is what the listing hands on, so a listing outside the project is a
+        delete outside it. `_remove_item` reads such a target as known only at run time (`rm.runtime`), and that
+        stays: this only adds `rm.outside`, which a script's judge passes on as it does not pass on `rm.runtime`
+        (`command_guard._Judge._read_script_at`). Since it only adds, the names are read as if no `Remove-Item`
+        of the line had removed one (`_collect_env(item_clears=False)`): the listing is read before the deletes."""
+        code, _ = _member_code(text)
+        commands = sorted(tree["commands"], key=lambda c: c["start"])
+        if _sets_any_name(tree) or any(a["var"] is None for a in tree["assignments"]):
+            return
+        assigned: dict = {}
+        for a in tree["assignments"]:
+            assigned.setdefault(_var_key(a["var"]), []).append(a)
+        outer = self.env, self.listing_roots
+        self.env, self.listing_roots = self._collect_env(tree, item_clears=False), True
+        try:
+            self._listed_removals_in(text, code, commands, assigned)
+        finally:
+            self.env, self.listing_roots = outer
+
+    def _listed_removals_in(self, text: str, code: str, commands: list, assigned: dict) -> None:
+        said: set = set()
+        left, stop = _LISTED_MAX, time.monotonic() + _LISTED_TIME
+        for c in commands:
+            raw = c["name"]
+            if _canonical(raw) != "remove-item" or self._redefined(c):
+                continue
+            b = self._bind(c, "remove-item")
+            given = [*(b.get("path") or []), *(b.get("literalpath") or [])]
+            if given and None not in given or b.get("whatif") is True:
+                continue  # a path written out is judged by `_remove_item`
+            left -= 1
+            if left < 0 or time.monotonic() > stop:
+                return  # following one costs as much as the line is long: this reading only adds, so it stops
+            items = None
+            if not given and c["pipe_index"] > 0:
+                items = self._piped_items(text, code, c, commands)
+                if items is None:  # `$files | Remove-Item`, `% { $_ | Remove-Item }`
+                    a = _statement_start(code, c["start"])
+                    var = re.fullmatch(r"\s*(\$)\{?(\w+)\}?\s*", code[a:(_top_bars(code, a, c["start"]) or [a])[0]])
+                    if var is not None:
+                        items = self._listed_in(text, code, assigned, var.group(2), a + var.start(1), commands)
+            else:
+                end = c["start"] + len(raw)
+                if code[c["start"]:end].lower() != raw.lower():
+                    continue
+                m = _LISTED_ARG.match(code, end)
+                if m is not None:
+                    items = self._listed_in(text, code, assigned, m.group("v"), m.start("d"), commands)
+            hard = b.get("recurse") is True or b.get("force") is True
+            for t in items or []:
+                if t is not None and (raw, t, hard) not in said and self._where(t) == "outside":
+                    said.add((raw, t, hard))
+                    self.j.flag("deny" if hard else "ask", "rm.outside",
+                                f"`{raw}` reaches outside the project: `{t}`", "outside")
+
+    def _listed_in(self, text: str, code: str, assigned: dict, var: str, at: int, commands: list,
+                   depth: int = 0) -> Optional[list]:
+        """The items `$var` at `at` stands for, for `_listed_removals`: for `$_` what comes down the pipe to the
+        command whose block `at` is in (through `if`, `while`, `foreach`, `try` blocks in it); for another name the
+        listing of the `foreach ($var in …)` whose block `at` is in, or of its one `$var = …` before `at` (`$p =
+        $_.FullName` followed once more). Not every assignment of the line: a name used again for another listing
+        would name the wrong one."""
+        name = _var_key(var)
+        piped = name in ("_", "psitem")
+        pos = at
+        while True:
+            brace = _opening(code, pos, "{")
+            if brace is None:
+                break
+            end = brace
+            while end and code[end - 1].isspace():
+                end -= 1
+            start = _opening(code, end - 1) if end and code[end - 1] == ")" else None
+            word = _word_before(_STATEMENT_WORD, code, start) if start is not None \
+                else _word_before(_BARE_WORD, code, end)
+            if word is None:
+                if piped:
+                    break  # the block given to a command (`% {…}`), or another's (`switch`, `trap`)
+                pos = brace
+                continue
+            kind = word.group(1).lower()
+            if piped and kind == "catch":
+                return None  # there `$_` is the error
+            if kind == "foreach" and not piped:
+                m = re.compile(r"(?i)\s*\$\{?" + re.escape(var) + r"\}?\s+in\b").match(code, start + 1)
+                if m is not None:
+                    return self._listed_value(text, code, assigned, m.end(), end - 1, commands, depth)
+            pos = word.start()
+        if piped:
+            brace = _opening(code, pos, "{")
+            owner = None if brace is None else next((c for c in reversed(commands) if c["start"] < brace), None)
+            if owner is None or not _one_command(code, owner["start"], brace):
+                return None  # not a block given to the command: there `$_` may be anything
+            return self._variable_items(text, code, assigned, var, pos, commands)
+        made = assigned.get(name) or []
+        if len(made) != 1 or made[0]["op"] != "Equals" or made[0]["pos"] > at:
+            return None
+        m = re.compile(r"(?i)\$\{?" + re.escape(var) + r"\}?\s*=(?!=)").search(code, made[0]["pos"])
+        if m is None:
+            return None
+        items = self._listed_value(text, code, assigned, m.end(), _statement_end(code, m.end(), len(code)), commands,
+                                   depth)
+        return items if items is not None or not made[0]["top"] else \
+            self._variable_items(text, code, assigned, var, at, commands)
+
+    def _listed_value(self, text: str, code: str, assigned: dict, a: int, b: int, commands: list,
+                      depth: int) -> Optional[list]:
+        """`code[a:b]` for `_listed_in`: another name (`$files`, `$_.FullName`) followed once, or what it lists."""
+        other = re.compile(r"\s*(\$)\{?(\w+)\}?(?:\.(?:fullname|pspath))?\s*", re.I).fullmatch(code, a, b)
+        if other is not None:
+            return None if depth else self._listed_in(text, code, assigned, other.group(2), other.start(1), commands,
+                                                      depth + 1)
+        return self._expression_items(text, code, a, b, commands)
 
     def _clear_content(self, c, b, raw, depth) -> None:
         j = self.j

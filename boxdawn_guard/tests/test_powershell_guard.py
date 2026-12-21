@@ -509,6 +509,86 @@ def test_a_crash_reading_item_methods_leaves_the_rest_of_the_line_read(monkeypat
 
 
 @needs_helper
+@pytest.mark.parametrize("command, decision", [
+    (r"Get-ChildItem $env:TEMP -Force | ? { $_.LastWriteTime -lt $d } | % { Remove-Item $_.FullName -Recurse -Force }",
+     "deny"),
+    (r"Get-ChildItem C:\Users\me\Documents | Remove-Item -Recurse -Force", "deny"),
+    (r"foreach ($f in Get-ChildItem ~) { Remove-Item $f.FullName -Recurse }", "deny"),
+    (r"gci ~\Documents | % { Remove-Item -LiteralPath $_.PSPath -Recurse }", "deny"),
+    (r"gci ~\Documents | % { ri $_ }", "ask"),
+    # a listing that walks below its path still starts there
+    (r"Get-ChildItem $env:TEMP -Recurse -File | Remove-Item -Force", "deny"),
+    # the items' paths handed on
+    (r"Get-ChildItem $env:TEMP | Select-Object -ExpandProperty FullName | Remove-Item -Recurse", "deny"),
+    (r"gci $env:TEMP | % FullName | ri -r -fo", "deny"),
+    # the listing kept in a name first
+    ("$files = Get-ChildItem $env:TEMP\n$files | Remove-Item -Recurse -Force", "deny"),
+    ("$files = Get-ChildItem $env:TEMP\nforeach ($f in $files) { Remove-Item $f.FullName -Recurse -Force }", "deny"),
+    (r"gci $env:TEMP | % { $p = $_.FullName; Remove-Item $p -Recurse -Force }", "deny"),
+    # the removal in an `if` of the block, and switches before the path
+    (r"gci $env:TEMP | % { if (((Get-Date) - $_.LastWriteTime).Days -gt 7) { Remove-Item $_.FullName -Recurse -Force } }",
+     "deny"),
+    (r"gci $env:TEMP | % { Remove-Item -Force -ErrorAction SilentlyContinue -Path $_.FullName -Recurse }", "deny"),
+])
+def test_removing_what_a_listing_outside_the_project_hands_on_is_a_remove_outside(command, decision):
+    # The target is still known only at run time; where the listing is is said besides.
+    v = judge(command)
+    assert (v.decision, [f.rule for f in v.findings]) == (decision, ["rm.runtime", "rm.outside"])
+
+
+@needs_helper
+@pytest.mark.parametrize("command", [
+    r"Get-ChildItem .\build | % { Remove-Item $_.FullName -Recurse -Force }",
+    r"Get-ChildItem C:\Windows\Temp | % { Remove-Item $_.Name -Force }",  # a name in the current folder
+    r"Get-ChildItem $env:TEMP\mine | Remove-Item -Recurse",
+    r"Get-ChildItem $p | % { Remove-Item $_.FullName -Recurse }",
+    # a name used again: the items are those of the listing the removal is in
+    r"foreach ($f in gci $env:TEMP) { Write-Output $f }; foreach ($f in gci .\old) { Remove-Item $f.FullName -Recurse }",
+    r"$f = Get-Item $env:TEMP; Write-Output $f; $f = Get-Item .\build; Remove-Item $f -Recurse",
+    # in `catch` and `trap`, `$_` is the error; in a `switch`, the value switched on
+    r"gci $env:TEMP | % { try { Write-Output $_ } catch { Remove-Item $_ -Recurse } }",
+    r"gci $env:TEMP | % { trap { Remove-Item $_ -Recurse; continue }; Write-Output $_.Name }",
+    r"gci ~\Downloads -Directory | % { switch ('obj', 'bin') { default { Remove-Item $_ -Recurse } } }",
+    # `-Name` hands on names, removed in the current folder
+    r"Get-ChildItem ~\Downloads -Name | % { Remove-Item $_ -Recurse }",
+])
+def test_removing_what_a_listing_inside_or_unknown_hands_on_stays_as_it_was(command):
+    assert [f.rule for f in judge(command).findings] == ["rm.runtime"]
+
+
+@needs_helper
+def test_an_env_name_an_item_command_sets_is_not_read_as_before_for_a_listed_removal():
+    rules = [f.rule for f in judge(r"Set-Item -Path env:TEMP -Value .\tmp; gci $env:TEMP | Remove-Item -Recurse").findings]
+    assert "rm.outside" not in rules
+
+
+@needs_helper
+def test_one_listing_removed_many_times_is_said_once():
+    v = judge("; ".join([r"foreach ($f in Get-ChildItem ~\Documents) { Remove-Item $f -Recurse }"] * 200))
+    assert [f.rule for f in v.findings].count("rm.outside") == 1
+
+
+@needs_helper
+@pytest.mark.parametrize("line", [
+    "cat > clean.ps1 <<'EOF'\n"
+    "Get-ChildItem $env:TEMP -Force | % { Remove-Item $_.FullName -Recurse -Force }\n"
+    "EOF\n"
+    "powershell -NoProfile -File clean.ps1",
+])
+def test_a_script_that_removes_what_a_listing_outside_hands_on_is_asked_about(line):
+    # A script's judge passes on no `rm.runtime` (how scripts clean up): the place listed is what counts.
+    v = judge_bash(line)
+    assert v.decision == "ask" and {"script.refused", "rm.outside"} <= {f.rule for f in v.findings}, v.reasons
+
+
+@needs_helper
+def test_a_powershell_script_written_then_run_that_removes_a_listing_outside_is_asked_about():
+    v = judge("Set-Content -Path .\\clean.ps1 -Value 'Get-ChildItem $env:TEMP | % { Remove-Item $_.FullName "
+              "-Recurse -Force }'\n& .\\clean.ps1")
+    assert v.decision == "ask" and {"script.refused", "rm.outside"} <= {f.rule for f in v.findings}, v.reasons
+
+
+@needs_helper
 @pytest.mark.parametrize("command", [
     # the method named another way
     r"(Get-Item C:\Users\me\Documents).'Delete'($true)",
