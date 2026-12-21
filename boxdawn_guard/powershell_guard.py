@@ -222,6 +222,7 @@ _NEW_INFO = re.compile(r"(?i)\[\s*(?:system\.)?io\.(?:file|directory)info\s*\]\s
 # `Remove-Item`'s path as an item a listing handed on: `$_`, `$f.FullName`, `-LiteralPath $_.PSPath`, after
 # switches (`-Recurse`, `-Force`, `-Confirm:$false`) and `-ErrorAction x`. Not `$_.Name`: a name in the current folder.
 _PATH_MEMBER = re.compile(r"(?i)\.(?:fullname|pspath)")
+_LISTED_MAX = 64  # `Remove-Item`s of one text `_listed_removals` follows
 _LISTED_ARG = re.compile(r"(?i)(?:\s+(?:-(?:r[a-z]*|fo[a-z]*|confirm|whatif|verbose)(?::\s*\$\w+)?"
                          r"|-(?:erroraction|ea|warningaction|wa)\s*:?\s*\w+)\b)*"
                          r"\s+(?:-(?:pa[a-z]*|literalpath|lp|pspath)\s*:?\s*)?"
@@ -1664,6 +1665,7 @@ class _PowerShell:
 
     def _listed_removals_in(self, text: str, code: str, commands: list, assigned: dict) -> None:
         said: set = set()
+        left = _LISTED_MAX
         for c in commands:
             raw = c["name"]
             if _canonical(raw) != "remove-item" or self._redefined(c):
@@ -1672,6 +1674,9 @@ class _PowerShell:
             given = [*(b.get("path") or []), *(b.get("literalpath") or [])]
             if given and None not in given or b.get("whatif") is True:
                 continue  # a path written out is judged by `_remove_item`
+            left -= 1
+            if left < 0:
+                return  # following one costs as much as the line is long: this reading only adds, so it stops
             items = None
             if not given and c["pipe_index"] > 0:
                 items = self._piped_items(text, code, c, commands)
