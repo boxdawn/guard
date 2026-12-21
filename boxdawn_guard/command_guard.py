@@ -1469,6 +1469,9 @@ _ALIAS_QUOTES = re.compile(rb"""\$(?=['"])|["'\\]""")
 _ALIAS_WORDS = re.compile(rb"""[^\s;&|()<>`'"=]+""")  # where an alias's name may stand as a word
 _ALIAS_WORDS_SPLIT = re.compile(rb"""[^\s;&|()<>`'"=\\{},]+""")  # and as a piece of one: `eval \q`, `eval {q,}`
 _UNREAD_ALIAS = "an alias this line uses stands for text this guard does not read"
+_RESERVED_ALIAS = "this line defines an alias named as one of the shell's reserved words"
+_SHELL_RESERVED = frozenset(b"! [[ ]] { } case coproc do done elif else esac fi for function if in select then time "
+                            b"until while".split())  # bash's reserved words (`_alias_text`)
 _TIMED = re.compile(r"\btime\b")
 # `$X{a,b}`, `export Y={a,b}` (`_braces_first`): where a word's braces are made into words before its
 # values are read (bash does not make them in `X=…`, `[[ ]]`).
@@ -2666,13 +2669,13 @@ class _Judge:
     alias_words: dict = field(default_factory=dict)  # a text: the words an alias's name may stand as in it
     alias_texts: dict = field(default_factory=dict)  # (name, text) of the aliases judged where defined: bytes
     alias_texts_past: bool = False  # more than `_alias_text` reads: asked about
-    alias_table: dict = field(default_factory=dict)  # an alias's name, as `_program` gives it: its texts so far
+    alias_table: dict = field(default_factory=dict)  # an alias's name, as written: its texts so far
     alias_expanding: frozenset = frozenset()  # the aliases whose text is being read now (`_alias_used`)
     alias_uses: set = field(default_factory=set)  # the texts read for an alias used, with stdin (`_alias_used`)
     alias_use_bytes: int = 0
     alias_uses_past: bool = False  # more than `_alias_used` reads: asked about
-    commands_named: set = field(default_factory=set)  # names of commands judged when no alias had the name
-    alias_after_use: bool = False  # an alias defined under such a name: the line is read once more (`run`)
+    commands_named: set = field(default_factory=set)  # names commands judged were written as (`_alias_head`)
+    alias_after_use: bool = False  # an alias text kept under such a name: the line is read once more (`run`)
     arrays: Optional[frozenset] = None  # the names the line read now may make arrays (`_array_names`)
 
     def __post_init__(self) -> None:
@@ -4224,10 +4227,10 @@ class _Judge:
         self.raw_args = [a.text.decode("utf-8", "replace") for a in _arguments(node)]
         try:
             key, words = self._alias_head(node)
+            if key is not None:
+                self.commands_named.add(key)
             if key in self.alias_table and key not in self.alias_expanding:
                 self._alias_used(node, key, words, depth)
-            elif key is not None:
-                self.commands_named.add(key)
             self._judge(name, args, depth, stdin_fed=fed, stdin_text=text)
             for more in extra:
                 self._judge_also(name, args, depth, more)
@@ -4328,9 +4331,12 @@ class _Judge:
         Past `_ALIAS_TEXTS_MOST` texts or `_ALIAS_TEXT_BYTES_MOST` bytes (each counted once, however
         often the code is read), the line is asked about. A text known here is also kept, under its name, for
         where the alias is used (`_alias_used`); when a command so named was judged before it (`trap 'q ~'
-        EXIT` ⏎ `alias q=…`, a loop), the line is read once more (`run`)."""
+        EXIT` ⏎ `alias q=…`, a loop), the line is read once more (`run`). An alias named as a reserved word
+        of the shell (`_SHELL_RESERVED`) is asked about."""
+        if name in _SHELL_RESERVED:
+            self.flag("ask", "parse.too_deep", _RESERVED_ALIAS)
         if name and text is not None:
-            key = self._program(name.decode("utf-8", "replace"))
+            key = name.decode("utf-8", "replace")
             texts = self.alias_table.setdefault(key, [])
             if text.decode("utf-8", "replace") not in texts:
                 texts.append(text.decode("utf-8", "replace"))
@@ -4398,7 +4404,7 @@ class _Judge:
         one: quoted, with `\\`, `$`, `/` … (`_ALIAS_ANY_NAME`)."""
         if word is None or word.type != "word" or not _ALIAS_ANY_NAME.fullmatch(word.text):
             return None
-        return self._program(word.text.decode("utf-8", "replace"))
+        return word.text.decode("utf-8", "replace")
 
     def _alias_lines(self, name: str, words: list[Node], names: frozenset):
         """The texts an alias used reads as, each with the aliases read in it, one at a time: each text kept for

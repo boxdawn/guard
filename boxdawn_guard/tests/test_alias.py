@@ -270,6 +270,8 @@ def test_judging_an_alias_text_where_it_is_defined_never_takes_away(monkeypatch,
     ("trap 'q ~' EXIT\nalias q='rm -rf'", "rm.outside"),
     ("trap 'q ~' EXIT\neval \"alias q='rm -rf'\"", "rm.outside"),
     ("for i in 1 2; do\n  eval 'q ~'\n  alias q='rm -rf'\ndone", "rm.outside"),
+    ("alias q='echo hi'\ntrap 'q ~' EXIT\nalias q='rm -rf'", "rm.outside"),
+    ("alias q='echo hi'\nfor i in 1 2; do eval 'q ~'; alias q='rm -rf'; done", "rm.outside"),
 ])
 def test_an_alias_used_is_judged_as_its_text_with_the_words_after_it(command, rule):
     got, rules = judged(command)
@@ -286,9 +288,26 @@ def test_an_alias_used_is_judged_as_its_text_with_the_words_after_it(command, ru
     "alias a='b' b='a'\neval a",  # each other's: read once each
     "alias s='command ' h='~'\ns ls h",
     "alias q='echo '\nq q q",
+    "alias LS='rm -rf'\nls ~",
+    "alias q.exe='rm -rf'\nq ~",
 ])
 def test_an_alias_used_whose_text_runs_nothing_risky_adds_nothing(command):
     assert judged(command) == (None, set()), command
+
+
+@pytest.mark.parametrize("command", [
+    "alias do='do echo'\nfor x in 1; do hi; done",
+    "alias then='then echo'\nif true; then hi; fi",
+    "alias else='else echo'\nif false; then :; else hi; fi",
+    "alias done='echo; done'\nfor x in 1; do :\ndone",
+    "BASH_ALIASES[do]='do echo'\nfor x in 1; do hi; done",
+])
+def test_a_line_that_defines_an_alias_named_as_a_reserved_word_is_asked_about(command):
+    assert judged(command) == ("ask", {"parse.too_deep"}), command
+
+
+def test_an_alias_named_like_a_reserved_word_but_not_one_adds_nothing():
+    assert judged("alias dox='ls -la'\ndox") == (None, set())
 
 
 def test_an_alias_used_on_a_pipe_into_a_shell_is_asked_about():
