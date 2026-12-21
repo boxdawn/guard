@@ -6995,12 +6995,43 @@ _IFS_BLANKS = re.compile(r"[ \t\n]+")  # what bash splits a value at, with IFS a
 _NAME_BYTE = re.compile(rb"\w")
 
 
+_COMMAND_BEFORE = re.compile(r"(?:^|[;&|(\n{!]|\b(?:then|do|else|elif|if|while|until|time))[ \t]*$")
+_COMMAND_AFTER = re.compile(r"[ \t]*(?:$|[;&|)\n}])")
+
+
+def _starts_comment(s: str, k: int) -> bool:
+    """Whether the `#` at `s[k]` starts a word, and so a comment, as bash reads it: first, or after a blank
+    or an operator; after a `)` that ends a subshell, not one that ends `$( )`, `<( )` or `>( )` (the word
+    goes on)."""
+    if k == 0 or s[k - 1] in " \t\n;&|(<>":
+        return True
+    if s[k - 1] != ")":
+        return False
+    depth = 0
+    for m in range(k - 1, -1, -1):
+        depth += {")": 1, "(": -1}.get(s[m], 0)
+        if depth == 0:
+            return not (m and s[m - 1] in "$<>")
+    return False
+
+
+def _quoted_end(s: str, i: int) -> int:
+    """Where the single-quoted string starting at `s[i]` ends (its closing quote, or the end of `s`): in
+    `$'…'` a backslash escapes the next character."""
+    ansi = i > 0 and s[i - 1] == "$" and not (i > 1 and s[i - 2] == "\\")
+    j = i + 1
+    while j < len(s) and s[j] != "'":
+        j += 2 if ansi and s[j] == "\\" else 1
+    return min(j, len(s) - 1)
+
+
 def _backtick_comments_out(text: str) -> Optional[str]:
     """`text` with each comment inside a backtick substitution taken out (`` echo `# x`; rm … ``): bash ends
     the substitution at the next backtick and reads a comment in it up to there, where the grammar reads it to
-    the end of the line. None when there is none. Single quotes outside the backticks are skipped; inside
-    them, a `#` in quotes or not at the start of a word is not a comment. Backticks left with nothing in them
-    hold `:`, which prints nothing too, as the grammar does not read them empty."""
+    the end of the line. None when there is none. Single-quoted strings (`$'…'` with its escapes) and comments
+    outside the backticks are skipped; inside them, a `#` in quotes or not at the start of a word
+    (`_starts_comment`) is not a comment. Backticks left with nothing in them print nothing: they are taken
+    out, as bash takes out the empty word, or where they are a command of their own, `:` stands for them."""
     out, i, double, changed = [], 0, False, False
     while i < len(text):
         c = text[i]
@@ -7009,10 +7040,15 @@ def _backtick_comments_out(text: str) -> Optional[str]:
             i += 2
             continue
         if c == "'" and not double:
-            end = text.find("'", i + 1)
-            end = len(text) - 1 if end < 0 else end
+            end = _quoted_end(text, i)
             out.append(text[i:end + 1])
             i = end + 1
+            continue
+        if c == "#" and not double and _starts_comment(text, i):
+            end = text.find("\n", i)
+            end = len(text) if end < 0 else end
+            out.append(text[i:end])
+            i = end
             continue
         if c == '"':
             double = not double
@@ -7033,11 +7069,16 @@ def _backtick_comments_out(text: str) -> Optional[str]:
                 kept.append(content[k:k + 2])
                 k += 2
                 continue
+            if d == "'" and not quote:
+                end = _quoted_end(content, k)
+                kept.append(content[k:end + 1])
+                k = end + 1
+                continue
             if quote:
                 quote = None if d == quote else quote
-            elif d in "'\"":
+            elif d == '"':
                 quote = d
-            elif d == "#" and (k == 0 or content[k - 1] in " \t\n;&|("):
+            elif d == "#" and _starts_comment(content, k):
                 end = content.find("\n", k)
                 k = len(content) if end < 0 else end
                 changed = cut = True
@@ -7045,7 +7086,10 @@ def _backtick_comments_out(text: str) -> Optional[str]:
             kept.append(d)
             k += 1
         body = "".join(kept)
-        out.append("`" + (":" if cut and not body.strip() else body) + "`")
+        if not cut or body.strip():
+            out.append("`" + body + "`")
+        elif not double and _COMMAND_BEFORE.search(text, max(0, i - 40), i) and _COMMAND_AFTER.match(text, j + 1):
+            out.append(":")  # a command of its own
         i = j + 1
     return "".join(out) if changed else None
 

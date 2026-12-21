@@ -29,6 +29,14 @@ def judged(command: str) -> tuple:
     ("echo $(echo `# x`); rm -rf ~/", "deny", "rm.outside"),
     # the reading without the comment has the first reading's own second readings: values split here
     ("echo ok `# x`; C='rm -rf /home/u'; $C", "deny", "rm.outside"),
+    ("`# x`rm -rf ~", "deny", "rm.outside"),
+    ("`# x` rm -rf ~", "deny", "rm.outside"),
+    ("`# x`; rm -rf ~", "deny", "rm.outside"),
+    ("echo $'\\'' `# x`; rm -rf ~", "deny", "rm.outside"),
+    ("true # it's\necho `# x`; rm -rf ~", "deny", "rm.outside"),
+    ("echo `(true)#x`; rm -rf ~", "deny", "rm.outside"),
+    ("echo `true>#x`; rm -rf ~", "deny", "rm.outside"),
+    ("echo `# x`; git reset --hard", "ask", "git.reset_hard"),
 ])
 def test_what_follows_a_comment_in_backticks_is_judged(command, decision, rule):
     got, rules = judged(command)
@@ -81,11 +89,21 @@ def test_these_readings_come_in_a_judgement_after_the_others(monkeypatch, comman
 
 
 @pytest.mark.parametrize("text,expected", [
-    ("echo ok `# ok`; ls", "echo ok `:`; ls"),
+    ("echo ok `# ok`; ls", "echo ok ; ls"),            # an empty word: taken out
+    ("`# x`rm -rf x", "rm -rf x"),
+    ("r`# x`m x", "rm x"),
+    ("`# x`; ls", ":; ls"),                            # a command of its own
+    ("if `# x`; then ls; fi", "if :; then ls; fi"),
     ("echo `a # b`; ls", "echo `a `; ls"),
-    ('echo "x `# y` z"', 'echo "x `:` z"'),
+    ('echo "x `# y` z"', 'echo "x  z"'),
     ("echo `echo '#' # c`", "echo `echo '#' `"),
+    ("echo `(true)#x`; ls", "echo `(true)`; ls"),      # after a subshell
+    ("echo `true>#x`; ls", "echo `true>`; ls"),
+    ("echo $'\\'' `# x`; ls", "echo $'\\'' ; ls"),     # `$'…'` with an escaped quote
+    ("true # it's\necho `# x`; ls", "true # it's\necho ; ls"),  # a quote in a comment
+    ("echo `echo $(echo a)#b`", None),                # the word goes on after `$( )`
     ("echo `echo $# a#b`", None),
+    ("echo `:`; ls", None),
     ("echo '`# x`'", None),
     ("echo \\`# x\\`", None),
     ("echo ok", None),
