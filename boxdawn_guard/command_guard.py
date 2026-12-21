@@ -2683,6 +2683,7 @@ class _Judge:
     alias_use_bytes: int = 0
     alias_uses_past: bool = False  # more than `_alias_used` reads: asked about
     env_split: Optional[dict] = None  # values before a command named by a value that splits left them (`_collect_env`)
+    parse_errors: set = field(default_factory=set)  # code `_read_code` read that the grammar could not read
     commands_named: set = field(default_factory=set)  # names commands judged were written as (`_alias_head`)
     alias_after_use: bool = False  # an alias text kept under such a name: the line is read once more (`run`)
     arrays: Optional[frozenset] = None  # the names the line read now may make arrays (`_array_names`)
@@ -2733,9 +2734,9 @@ class _Judge:
             puts = self.puts_shell_set
         finally:
             self.puts_shell_set = outer
-        if "`" in text and "#" in text and self._rereads_here(depth):
+        if text in self.parse_errors and "`" in text and "#" in text and self._rereads_here(depth):
             cut = _backtick_comments_out(text)
-            if cut is not None and _parse(text).root_node.has_error and not _noted(_COMMENT_READING):
+            if cut is not None and not _noted(_COMMENT_READING):
                 # a comment inside backticks ends there for bash (`` echo `# x`; rm … ``), where the grammar reads
                 # it to the end of the line and loses what follows: the line read once more with it taken out
                 self._read_again(start, lambda: self._read_first_way(cut, depth), by_line=True)
@@ -2930,6 +2931,8 @@ class _Judge:
             self.runs_looked_up = True
         tree = _parse(text)
         root = tree.root_node
+        if root.has_error:
+            self.parse_errors.add(text)  # `run`: read once more without comments in backticks
         if root.has_error or (_HEREDOC.search(text) and _LONE_EQ.search(text)) or _folds(root) \
                 or _grammar_misreads(root):
             # a lone `==` on a line with a here-document is read as written, and may have
