@@ -41,6 +41,10 @@ _TABLE = (
      "`git config {0}`: 이 설정 뒤 `git {1}` 이 위험한 명령을 실행합니다"),
     ("`git config {}` sets a risky command for git to run", "`git config {0}`: git 이 실행할 위험한 명령을 설정합니다"),
     ("nobody is present to approve it", "승인할 사람이 없습니다"),
+    ("questions are turned off (`never_ask`), so this is refused; do not look for another way to do it: "
+     "tell the user what it is for and the exact command, for them to run if they want it",
+     "묻지 않기(`never_ask`)가 켜져 있어 거절했습니다. 다른 길로 돌아가지 말고, 무엇을 하려는지와 "
+     "명령을 그대로 사용자에게 알려 필요하면 직접 실행하게 하세요"),
     ("`{}` opens a session Codex can type into later, out of the guard's sight",
      "`{0}`: Codex 가 나중에 글자를 넣을 수 있는 세션을 엽니다. 그 입력은 차단기가 보지 못합니다"),
     ("this puts the project's files back from a snapshot", "사본에서 프로젝트 파일을 되돌리는 명령입니다"),

@@ -1,7 +1,8 @@
 """A record of the guard's deny and ask decisions that stays on this machine.
 
 On every plan unless `judgment_log` is turned off in the plugin's settings.
-One JSON line per deny or ask, never for a call let through. As in
+One JSON line per deny or ask, never for a call let through, but for one
+that would have been asked about and went on with `never_ask` on ("went_on"). As in
 `block_log`, every value is from a closed set or a number: the command, its
 paths and the reason sentences (which quote the command) have no place in a
 line. Nothing here opens a connection, and `block_send` never reads this
@@ -26,6 +27,7 @@ from boxdawn_guard.block_log import _BUILD_ID, LEVELS, TOOLS, _build_id, _open_a
 from boxdawn_guard.command_guard import CUSTOM_RULE_ID, TARGETS, Verdict, rule_id_ok
 
 LOG_VERSION = 1
+WENT_ON = "went_on"  # would have been asked about; went on, as `never_ask` is on
 LOG_DIR = "judged"
 KEEP_DAYS = 30
 DAY_FILE = re.compile(r"(\d{8})\.jsonl")
@@ -138,7 +140,7 @@ def enabled() -> bool:
     return (os.environ.get("CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG") or "").lower() not in ("false", "0", "no")
 
 
-def entry(verdict: Verdict, *, tool: str, build: str | None, now: float) -> dict | None:
+def entry(verdict: Verdict, *, tool: str, build: str | None, now: float, went_on: bool = False) -> dict | None:
     """The line for this verdict, or None when there is nothing to record or
     any value falls outside its closed set."""
     if verdict.decision not in LEVELS or tool not in TOOLS:
@@ -148,17 +150,18 @@ def entry(verdict: Verdict, *, tool: str, build: str | None, now: float) -> dict
         if not rule_id_ok(f.rule) or f.level not in LEVELS or not (f.target is None or f.target in TARGETS):
             return None
         findings.append({"rule": f.rule, "level": f.level, "target": f.target})
-    return {"v": LOG_VERSION, "t": int(now), "tool": tool, "decision": verdict.decision,
+    return {"v": LOG_VERSION, "t": int(now), "tool": tool, "decision": WENT_ON if went_on else verdict.decision,
             "escalated": bool(verdict.escalated), "findings": findings, "build": build}
 
 
-def record(data_dir: str | None, verdict: Verdict | None, *, tool: str, now: float | None = None) -> bool:
+def record(data_dir: str | None, verdict: Verdict | None, *, tool: str, now: float | None = None,
+           went_on: bool = False) -> bool:
     """Append this verdict's line; True when one was written. Never raises."""
     try:
         if not data_dir or verdict is None or not enabled():
             return False
         now = time.time() if now is None else now
-        line = entry(verdict, tool=tool, build=_build_id(data_dir), now=now)
+        line = entry(verdict, tool=tool, build=_build_id(data_dir), now=now, went_on=went_on)
         if line is None:
             return False
         folder = Path(data_dir) / LOG_DIR
@@ -202,7 +205,7 @@ def _line_ok(line) -> bool:
     if not isinstance(line, dict) or set(line) != _KEYS or not isinstance(line["findings"], list)             or not line["findings"]:
         return False
     return (type(line["t"]) is int and 0 <= line["t"] < 2**32 and _closed(line["tool"], TOOLS)
-            and _closed(line["decision"], LEVELS) and type(line["escalated"]) is bool
+            and _closed(line["decision"], LEVELS | {WENT_ON}) and type(line["escalated"]) is bool
             and all(isinstance(f, dict) and set(f) == {"rule", "level", "target"}
                     and isinstance(f["rule"], str) and rule_id_ok(f["rule"]) and _closed(f["level"], LEVELS)
                     and (f["target"] is None or _closed(f["target"], TARGETS))
@@ -234,6 +237,10 @@ def read(data_dir: str | None, *, now: float | None = None) -> list[dict]:
     return sorted(lines, key=lambda line: line["t"])
 
 
+def _level(line: dict, finding: dict) -> str:
+    return WENT_ON if line["decision"] == WENT_ON else finding["level"]
+
+
 def _about(rule: str) -> str:
     if CUSTOM_RULE_ID.fullmatch(rule):
         return "one of your own rules"
@@ -252,7 +259,7 @@ def show(data_dir: str | None) -> str:
     counts: Counter = Counter()
     last: dict = {}
     for line in lines:
-        for rule, level in {(f["rule"], f["level"]) for f in line["findings"]}:
+        for rule, level in {(f["rule"], _level(line, f)) for f in line["findings"]}:
             counts[(rule, level)] += 1
             last[(rule, level)] = line["t"]
     out = [f"Boxdawn guard: {len(lines)} deny and ask decisions on this machine, last {KEEP_DAYS} days.",
@@ -278,7 +285,7 @@ def _share(lines: list[dict]) -> list[str]:
     for line in lines:  # each count is of decisions, the targets' too
         keys, seen = set(), set()
         for f in line["findings"]:
-            key = ("custom" if CUSTOM_RULE_ID.fullmatch(f["rule"]) else f["rule"], f["level"])
+            key = ("custom" if CUSTOM_RULE_ID.fullmatch(f["rule"]) else f["rule"], _level(line, f))
             keys.add(key)
             targets.setdefault(key, Counter())
             if f["target"] is not None:
