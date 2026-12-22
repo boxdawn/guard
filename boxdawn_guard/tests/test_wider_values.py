@@ -82,6 +82,39 @@ def test_a_value_the_hook_knows_keeps_its_value(name, form):
     assert v.decision == "deny" and "secret.send" in {f.rule for f in v.findings}, (command, v)
 
 
+@pytest.mark.parametrize("command,rule", [
+    # a value not known, then a name left unknown: the default may be read, as where the name is never set
+    ("F=$(git branch --show-current); for F in a b; do echo $F; done; git push ${F:---force} origin main",
+     "git.push_force"),
+    ("F=$(cat f); echo ${F#x}; git push ${F:---force} origin main", "git.push_force"),
+    ("X=$(date); printf -v X ''; ${X:-rm} -rf /", "rm.outside"),
+    # an expansion that only reads the name does not change it
+    (f': "${{HOME:?}}"; ( {OUT}; {SEND} )', "secret.send"),
+    (f'echo "${{HOME%/}}" "${{#HOME}}"; ( {OUT}; {SEND} )', "secret.send"),
+    (f': "${{HOME:?}}"; echo ${{Z:-w}}; ( {OUT}; {SEND} )', "secret.send"),
+])
+def test_what_the_wider_reading_finds_is_not_lost(command, rule):
+    got, rules = judged(command)
+    assert got == "deny" and rule in rules, (command, got, rules)
+
+
+@pytest.mark.parametrize("last", ["for X in a; do :; done", "printf -v X a", "echo ${X%a}"])
+def test_a_value_doubled_over_and_over_is_not_kept(last):
+    command = "X=ab; " + "X=$X$X; " * 60 + last + '; declare F=a; echo "$F"'
+    if "%" in last:
+        command = command.replace("X=$X$X", "Y=$X$X; X=$Y")
+    judge = command_guard._Judge(cwd=KW["cwd"], home=KW["home"], rules=KW["rules"])
+    judge._collect_env(_parse(command).root_node)
+    assert all(v is None or len(v) <= command_guard._GIVEN_MOST
+               for values in judge.env_given.values() for _, v, _ in values)
+
+
+@pytest.mark.parametrize("last", ['readonly Y=$X; echo "$Y"', '[ -n "$X" ]; declare Y=$X; echo "$Y"'])
+def test_the_wider_reading_keeps_no_value_doubled_over_and_over(last):
+    command = "X=ab; " + "X=$X$X; " * 60 + last  # main leaves X unknown here and takes no time
+    assert evaluate(command, **KW).decision is None
+
+
 @pytest.mark.parametrize("name", ("HOME",) + KNOWN)
 @pytest.mark.parametrize("change", [
     "{}=/tmp/a",

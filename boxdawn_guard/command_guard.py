@@ -3128,6 +3128,7 @@ class _Judge:
             return {}  # `{IFS}>f` and `wait -p IFS` put a number in IFS: words split differently
         wide = _WIDE_VALUES.get()
         poisoned: set[str] = set()
+        read: set[str] = set()  # names left unknown though the line only reads them there (`${X:?}`, `${X%/}`)
         unseen = False  # a declaration set a name known only at run time
         named_by_variable: list[Node] = []  # `$S/python.exe`: read once the values are known (below)
         for node in _walk(root):
@@ -3155,8 +3156,9 @@ class _Judge:
                     poisoned.add(var.text.decode())
                     self.puts_shell_set = self.puts_shell_set or var.text.decode() in _SHELL_SETS  # `for PWD in`
             elif kind == "expansion" and _plain_variable(node) is None and not (wide and _default_form(node)):
-                poisoned.update(c.text.decode() for c in node.named_children
-                                if c.type == "variable_name")
+                sets = {c.type for c in node.children} & {"=", ":=", ":"}  # `${X:=w}`, `${X:N=1}`
+                (poisoned if sets else read).update(c.text.decode() for c in node.named_children
+                                                    if c.type == "variable_name")
             elif kind in ("binary_expression", "unary_expression", "postfix_expression",
                           "arithmetic_expansion"):
                 if wide and kind != "postfix_expression" and _in_test(node):
@@ -3223,6 +3225,7 @@ class _Judge:
                 env[name] = [(-1, value, None)]
         if wide:  # a name the line may change (`for HOME in …`) gives no other name its value from before
             env = {name: values for name, values in env.items() if name not in poisoned}
+        poisoned |= read
         given = {name: list(values) for name, values in env.items()}
         for node in _walk(root):
             if node.type != "variable_assignment":
@@ -3235,13 +3238,19 @@ class _Judge:
             name = node.child_by_field_name("name").text.decode()
             value_node = node.child_by_field_name("value")
             span = None if scope is None else (scope.start_byte, scope.end_byte)
+            value = None
+            if name not in poisoned:
+                value = "" if value_node is None else _value(value_node, env)
+                if wide and value is not None and len(value) > _GIVEN_MOST:
+                    value = None
+                env.setdefault(name, []).append((node.start_byte, value, span))
             if poisoned and not wide:  # only for whether to read once more with wider values (`_wider_values`)
-                given.setdefault(name, []).append(
-                    (node.start_byte, "" if value_node is None else _value(value_node, given), span))
-            if name in poisoned:
-                continue
-            value = "" if value_node is None else _value(value_node, env)
-            env.setdefault(name, []).append((node.start_byte, value, span))
+                if value is None:
+                    value = "" if value_node is None else _value(value_node, given)
+                    if value is not None and len(value) > _GIVEN_MOST:
+                        value = None
+                if value is not None or name not in poisoned:  # `X=$(…); for X in …; ${X:-w}`: w may be read
+                    given.setdefault(name, []).append((node.start_byte, value, span))
         if "IFS" in poisoned:
             return {}  # `for IFS in /`, `printf -v IFS /`: words split differently, as for `IFS=`
         self.env_given = given if poisoned else dict(env)
@@ -7214,6 +7223,9 @@ def _straight_line(assignment: Node) -> tuple[bool, Optional[Node]]:
     return True, scope
 
 
+# The longest value `_collect_env` keeps in the reading with wider values, and of a name it leaves unknown for
+# `_wider_values`: `X=$X$X` over and over doubles it each time.
+_GIVEN_MOST = 1 << 16
 # The options of a declaration that leave a value as written: readonly, export, global, trace (not `-i`, `-l`,
 # `-u`, `-n`, `-a`, `-A` …, nor an option known only at run time).
 _PLAIN_DECLARATION = re.compile(r"--|[-+][rxgt]+")
