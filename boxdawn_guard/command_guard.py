@@ -2695,6 +2695,7 @@ class _Judge:
     alias_use_bytes: int = 0
     alias_uses_past: bool = False  # more than `_alias_used` reads: asked about
     env_split: Optional[dict] = None  # values before a command named by a value that splits left them (`_collect_env`)
+    env_given: dict = field(default_factory=dict)  # values with those of the names it leaves unknown (`_collect_env`)
     parse_errors: set = field(default_factory=set)  # code `_read_code` read that the grammar could not read
     commands_named: set = field(default_factory=set)  # names commands judged were written as (`_alias_head`)
     alias_after_use: bool = False  # an alias text kept under such a name: the line is read once more (`run`)
@@ -2989,8 +2990,9 @@ class _Judge:
         self.pipe_text = {}
         self.arrays = None
         self.env_split = None
+        self.env_given = {}
         self.env = self._collect_env(root)
-        if not _WIDE_VALUES.get() and _wider_values(root, self.env):
+        if not _WIDE_VALUES.get() and _wider_values(root, self.env_given):
             self.wide_values = True  # `run`: read once more with wider values
         self._collect_workdirs(root, depth)
         self.piped = _piped_commands(root)
@@ -3162,11 +3164,10 @@ class _Judge:
                 poisoned.update(c.text.decode() for c in _walk(node) if c.type == "variable_name")
             elif kind == "declaration_command" and node.children:
                 if node.children[0].type != "export":
-                    # with wider values, a name it gives a value as written keeps it (`_wide_scope`)
-                    kept = {a.child_by_field_name("name").text.decode() for a in node.named_children
-                            if wide and a.type == "variable_assignment" and _wide_scope(a)[0]}
-                    poisoned.update(c.text.decode() for c in _walk(node)
-                                    if c.type == "variable_name" and c.text.decode() not in kept)
+                    # with wider values, only a name it sets: not one it gives a value as written
+                    # (`_wide_scope`, read above), nor one it only reads (`readonly X="$HOME/x"`)
+                    poisoned.update(c.text.decode() for c in (node.named_children if wide else _walk(node))
+                                    if c.type == "variable_name")
                 # `export "X=/"`, `export X\=/`, `declare 'X'=/` set X too, though the grammar reads
                 # no assignment there.
                 names = _declared_names(node)
@@ -3220,6 +3221,9 @@ class _Judge:
         for name, value in self.known_env.items():
             if name not in self.known_changed:
                 env[name] = [(-1, value, None)]
+        if wide:  # a name the line may change (`for HOME in …`) gives no other name its value from before
+            env = {name: values for name, values in env.items() if name not in poisoned}
+        given = {name: list(values) for name, values in env.items()}
         for node in _walk(root):
             if node.type != "variable_assignment":
                 continue
@@ -3229,14 +3233,18 @@ class _Judge:
             if not holds:
                 continue
             name = node.child_by_field_name("name").text.decode()
+            value_node = node.child_by_field_name("value")
+            span = None if scope is None else (scope.start_byte, scope.end_byte)
+            if poisoned and not wide:  # only for whether to read once more with wider values (`_wider_values`)
+                given.setdefault(name, []).append(
+                    (node.start_byte, "" if value_node is None else _value(value_node, given), span))
             if name in poisoned:
                 continue
-            value_node = node.child_by_field_name("value")
             value = "" if value_node is None else _value(value_node, env)
-            span = None if scope is None else (scope.start_byte, scope.end_byte)
             env.setdefault(name, []).append((node.start_byte, value, span))
         if "IFS" in poisoned:
             return {}  # `for IFS in /`, `printf -v IFS /`: words split differently, as for `IFS=`
+        self.env_given = given if poisoned else dict(env)
         for name in poisoned:
             env.pop(name, None)
         if unseen:  # what the line set may have changed; HOME and the hook's own values are kept
