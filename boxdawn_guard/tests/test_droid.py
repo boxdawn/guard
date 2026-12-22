@@ -238,7 +238,7 @@ def test_droid_takes_no_snapshot_before_a_denied_command(snapshots, monkeypatch,
 def test_droid_has_no_snapshot_in_place_of_an_ask(snapshots, monkeypatch):
     # The setting that lets a snapshot stand in for a `git reset --hard` ask is Claude Code's; in Droid
     # the deny stays and no snapshot is taken.
-    monkeypatch.setattr(command_hook, "_undo_can_take", lambda payload, tool, verdict, never: True)
+    monkeypatch.setattr(command_hook, "_undo_can_take", lambda payload, tool, verdict: True)
     monkeypatch.setattr(command_hook, "_left_out_untracked", lambda project, row: True)
     assert said(command_hook.decide(droid("Execute", "auto-high", command="git reset --hard", summary="x"))) == "deny"
     assert snapshots == []

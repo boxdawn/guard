@@ -553,21 +553,25 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
     never = None
     if alone and payload.get(_NEVER_ASK) is True and verdict.decision == "ask":
         judging = evaluate if tool == "Bash" else evaluate_powershell
-        never = never_ask.settled(verdict, tool_input.get("command") or "", where["home"], lambda text: judging(
-            text, known_env=known_env, started=hook_time.started(), **where), tool == "PowerShell")
+        never = never_ask.settled(
+            verdict, tool_input.get("command") or "",
+            lambda text: judging(text, known_env=known_env, started=hook_time.started(), **where),
+            home=where["home"], cwd=where["cwd"], project=undo.project_of(payload), powershell=tool == "PowerShell",
+            holds=lambda folders: _snapshot_holds_it(payload, folders))
     if never == "goes on":
         judgment_log.record(data_dir, verdict, tool=tool, went_on=True)
         if tool == "Bash":
             return _grep_without_secrets(tool_input, verdict.grep_ends, payload.get("cwd"))
         return None
-    if alone and not droid and _undo_can_take(payload, tool, verdict, never == "snapshot"):
+    if alone and not droid and (never == "snapshot" or _undo_can_take(payload, tool, verdict)):
         payload[_SNAPSHOT_TAKEN] = True  # one snapshot per call: `_snapshot_before` takes no second one
         try:
             row = undo.before_command(payload, data_dir)
         except Exception:  # noqa: BLE001 - a snapshot that fails leaves the ask as it was
             row = None
         if row is not None and not any(row.get(k) for k in ("too_large", "unreadable", "special")) \
-                and _left_out_untracked(undo.project_of(payload), row):
+                and _left_out_untracked(undo.project_of(payload), row) \
+                and (never is None or not _stashes_a_folder_left_out(tool_input["command"], row)):
             if never is not None:
                 judgment_log.record(data_dir, verdict, tool=tool, went_on=True)
             return None  # every file git would rewrite is in that snapshot: no need to ask
@@ -771,12 +775,12 @@ _GIT_PLACES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "
                "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
 
 
-def _undo_can_take(payload: dict, tool: str, verdict, never: bool = False) -> bool:
+def _undo_can_take(payload: dict, tool: str, verdict) -> bool:
     """An ask that a snapshot can answer: undo turned on by the user (on by default is
-    not enough: the ask, and the deny with nobody there, stay; with `never_ask` on it is), every finding one of `_UNDO_COVERS`
+    not enough: the ask, and the deny with nobody there, stay), every finding one of `_UNDO_COVERS`
     on the project's root (the guard marks only git run in the line's own folder),
     that folder the project, its own repository there, and no git variable in play."""
-    if not (undo.chosen() or never and undo.enabled()) or tool not in ("Bash", "PowerShell") or not verdict.findings:
+    if not undo.chosen() or tool not in ("Bash", "PowerShell") or not verdict.findings:
         return False
     if verdict.decision != "ask" and not verdict.escalated:
         return False
@@ -814,6 +818,40 @@ _UNDO_LINE = re.compile(
     rf"|stash(?:[ \t]+push)?{_Q}"
     rf"|stash[ \t]+(?:pop|apply){_Q}"
     r")[ \t]*")
+
+
+def _snapshot_holds_it(payload: dict, folders: list[str]) -> bool:
+    """`never_ask`, where git rewrites the project's files on a line that may do more (`git stash && npm test;
+    git stash pop`), from `folders` of the project: none of them is in a repository inside it, git's top folder is
+    the project, no git variable is in play, and nothing is staged that differs from the file on disk, which no
+    snapshot has. Commits left behind stay in git's reflog."""
+    project, git = undo.project_of(payload), undo._git_exe(undo.project_of(payload))
+    if not undo.enabled() or not project or not git or any(os.environ.get(k) for k in _GIT_PLACES):
+        return False
+    for folder in folders:
+        full = os.path.realpath(folder)
+        while full.startswith(project + os.sep):
+            if os.path.lexists(os.path.join(full, ".git")):
+                return False
+            full = os.path.dirname(full)
+
+    def said(*words: str) -> tuple[int, str]:
+        out = subprocess.run([git, "-C", project, *words], capture_output=True, timeout=2)
+        return out.returncode, out.stdout.decode("utf-8", "replace").strip("\n")
+    try:
+        code, top = said("rev-parse", "--show-toplevel")
+        if code or os.path.realpath(top) != project or said("config", "--type=bool", "submodule.recurse")[1] == "true":
+            return False
+        code, changed = said("status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all")
+        return code == 0 and not any(line[0] in "MARC" and line[1] != " " for line in changed.split("\n") if line)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _stashes_a_folder_left_out(command: str, row: dict) -> bool:
+    """`git stash -u` cleans a link through to the folder it points at, and takes a broken repository's `.git`."""
+    return never_ask.in_one_command(command, never_ask.STASH, re.compile(r"\s(?:-(?=[a-z]*u)[a-z]|--include-untracked)")) \
+        and any(f.endswith((" (link)", " (repository)")) for f in row.get("folders") or [])
 
 
 def _left_out_untracked(project: str, row: dict) -> bool:

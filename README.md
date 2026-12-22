@@ -285,14 +285,16 @@ The setting's description in `/plugin` lists every limit.
 
 For Claude Code, off unless you turn it on in `/plugin`. The guard judges as before; only its question is gone.
 
-- **Goes on:** a write outside the project, a command or path known only when it runs, `git branch -D`, `git push --force-with-lease`; and a line that is only `git reset --hard`, `git checkout -- .`, `git restore .` or `git stash`, once a snapshot holds every file it rewrites.
+- **Goes on:** a write outside the project; a command or path known only when it runs; `source .env`, for the commands after it; `git branch -D`; `git push --force-with-lease`. `git reset --hard`, `git checkout -- .`, `git restore .` and `git stash`, alone or with other commands on the line, go on in the project once a snapshot holds every file they rewrite, and in a temporary folder without one.
 - **Refused:** everything else the guard asks about, such as a secret file read, a delete outside the project, a database reset, `docker prune`, cloud resources and the agent's own settings. Also refused:
-  - a write to your home folder itself, a system folder, the top of a disk, or a dot folder of your home (other than `.cache` and `.local`; a backup copy such as `x.bak` goes on);
+  - those git commands in another folder, in one known only when it runs, or in a repository or worktree inside the project; while a staged file differs from the one on disk (a snapshot has the one on disk only); and `git stash --all`;
+  - a write to your home folder itself, a system folder, the top of a disk, or a dot folder of your home (other than `.cache`, `.local` and the ones agents keep worktrees and plans in; a backup copy such as `x.bak` goes on);
   - a command whose name is known only when it runs, where the guard would ask about it or deny it with the name written out (`"$TF" apply -auto-approve`);
   - what the guard cannot read, when a word in it says something is taken away (`delete`, `drop`, `reset`) or it names a secret file;
+  - `source .env` on a line that shows the values (`echo $KEY`, `env`, `curl -v`) or takes something away;
   - `sudo` before anything but a short list of everyday programs;
   - what the guard asks about in a container or on another machine.
-- **What it costs.** Some of what goes on cannot be undone: a file written over outside the project has no copy, and what a command known only when it runs does is not known. Some of what is refused is harmless, and you run it yourself.
+- **What it costs.** Some of what goes on cannot be undone: a file written over outside the project has no copy, and what a command known only when it runs does is not known. The check on words is only that: code that takes something away without saying so goes on. Some of what is refused is harmless, and you run it yourself.
 - **Still asks:** a rule of your organization, `/boxdawn-guard:undo` putting files back, and Claude Code's own permission prompts, which are not the guard's.
 - With nobody there to approve (bypassPermissions), the setting changes nothing: what would be asked about is refused, as without it.
 - `/boxdawn-guard:log` lists what went on this way as `went_on`.
