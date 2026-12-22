@@ -186,6 +186,7 @@ def decide(payload: dict) -> dict | None:
     os.environ["BDX_GUARD_HOST"] = "opencode"  # OpenCode's config files are settings too (`command_guard._where`)
     # Here, not at the top: `main` has to answer for a failure to load the rules code.
     from boxdawn_guard import command_hook
+    from boxdawn_guard.command_guard import wider_last
     from boxdawn_guard.codex_hook import _NOBODY, _SECRET_RULES, _SHELLS, _cmd_plain, _looks_like_powershell, counted_asks
 
     def judge(text: str, shell: str, mode: str = "default") -> tuple[dict, frozenset]:
@@ -200,7 +201,7 @@ def decide(payload: dict) -> dict | None:
             texts.append(plain)
     elif _looks_like_powershell(command):
         unread = "the PowerShell reader of this guard is missing"
-    found = [(text, shell, *judge(text, shell)) for text in texts for shell in _SHELLS]
+    found = wider_last(lambda: [(text, shell, *judge(text, shell)) for text in texts for shell in _SHELLS])
     for _, _, said, _ in found:
         if said.get("permissionDecision") == "deny":
             return _deny(said.get("permissionDecisionReason"))

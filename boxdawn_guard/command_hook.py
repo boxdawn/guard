@@ -27,7 +27,7 @@ import subprocess
 import sys
 
 from boxdawn_guard import block_log, copilot_hook, hook_time, judgment_log, messages_ko, secret_files, undo
-from boxdawn_guard.command_guard import Verdict, evaluate, evaluate_file_tool
+from boxdawn_guard.command_guard import Verdict, evaluate, evaluate_file_tool, wider_last
 from boxdawn_guard.rules_bundle import load_stored
 from boxdawn_guard.powershell_guard import evaluate_powershell
 from boxdawn_guard.settings_paths import (WRITING_TOOLS, claude_dirs as _claude_dirs, writes_copilot_off,
@@ -598,8 +598,9 @@ def _both_shells(payload: dict) -> dict | None:
 
     _unattended = unattended
     by_shell, judged = [], {}
-    for shell, prefix in payload[_GROK_BOTH]:
-        said, found, verdict = judge(shell, prefix, "default")  # someone there: an ask stays an ask
+    for shell, prefix, said, found, verdict in wider_last(lambda: [
+            (shell, prefix, *judge(shell, prefix, "default"))  # someone there: an ask stays an ask
+            for shell, prefix in payload[_GROK_BOTH]]):
         by_shell.append((shell, said, found))
         judged[shell] = (prefix, said, verdict)
     chosen = next((shell for shell, said, _ in by_shell if said.get("permissionDecision") == "deny"), None)

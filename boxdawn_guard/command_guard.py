@@ -1017,6 +1017,9 @@ class _TooLong(BaseException):
 class _LineTime:
     deadline: float
     found: list  # the verdicts of the readings judged so far, one cut short included
+    # The judgements with wider values put off until every other reading of the line is done (`_judged_twice`,
+    # `_judged_later`): each with whether it is of the folded reading (`_FOLD`), and of a line rewritten.
+    later: list = field(default_factory=list)
 
 
 _LINE_TIME: contextvars.ContextVar[Optional[_LineTime]] = contextvars.ContextVar("bdx_line_time", default=None)
@@ -1036,20 +1039,104 @@ def _time_left(most: float) -> float:
     return most if line is None else max(0.0, min(most, line.deadline - time.monotonic()))
 
 
+@dataclass
+class _Rounds:
+    judged: dict = field(default_factory=dict)  # the call -> its verdict, what it put off, times it was cut short
+    last: bool = False
+
+
+_ROUNDS: contextvars.ContextVar[Optional[_Rounds]] = contextvars.ContextVar("bdx_rounds", default=None)
+
+
+def wider_last(read: Callable[[], list]) -> list:
+    """`read()`, a host's judging of one command in several calls of `evaluate` and `evaluate_powershell` (two
+    shells, a line written two ways), with the readings with wider values done after all of them: the calls share
+    the hook's time, and what one of them finds without those readings must not wait for another's. Where a call
+    put some off and none is a deny, `read` is called again: each call then gives what it gave, with what those
+    readings add."""
+    rounds = _Rounds()
+    token = _ROUNDS.set(rounds)
+    try:
+        out = read()
+        judged = [(v, later) for v, later, _ in rounds.judged.values() if v is not None]
+        if any(_strength(v) == _strength_most for v, _ in judged) or not any(later for _, later in judged):
+            return out
+        rounds.last = True
+        return read()
+    finally:
+        _ROUNDS.reset(token)
+
+
+def _judged_later(verdict: Verdict, line: _LineTime) -> Verdict:
+    """`verdict`, what every other reading of the line found, with what the judgements put off add to it."""
+    for judged, fold, rewritten in line.later:
+        if _strength(verdict) == _strength_most:
+            break
+        line.found = [verdict]  # should the time run out in this one
+        token = _FOLD.set(fold)
+        try:
+            again, _ = _judged_without(judged, set())
+        except _TooLong:
+            if rewritten:
+                line.found[1:] = map(_unplaced, line.found[1:])
+            raise
+        except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
+            continue
+        finally:
+            _FOLD.reset(token)
+        if again is None:
+            continue
+        if again.decision == verdict.decision:
+            again = _of_the_line(again)
+        verdict = _stronger_of(verdict, _unplaced(again) if rewritten else again)
+    return verdict
+
+
+# What a reading says of itself, not of the line: under two shells an ask with one of these may not count
+# (`codex_hook.counted_asks`).
+_NOT_READ = frozenset({"parse.unreadable", "parse.too_deep"})
+
+
+def _of_the_line(verdict: Verdict) -> Verdict:
+    """`verdict` without what its reading says of itself (`_NOT_READ`), to add to one that decides as much."""
+    n = len(verdict.findings)
+    kept = [i for i, f in enumerate(verdict.findings) if f.rule not in _NOT_READ]
+    places = verdict.places or (None,) * len(verdict.reasons)
+    return replace(verdict, reasons=tuple(verdict.reasons[i] for i in kept) + verdict.reasons[n:],
+                   findings=tuple(verdict.findings[i] for i in kept),
+                   places=tuple(places[i] for i in kept) + tuple(places[n:]))
+
+
 def _in_time(judged: Callable[[], Optional[Verdict]], started: Optional[float],
-             unattended: bool) -> Optional[Verdict]:
+             unattended: bool, call: tuple = ()) -> Optional[Verdict]:
     """`judged()`, within the line's time: `hook_time.LINE_SECONDS` from `started` (now when not
     given). Past it, what the readings found by then (`_noted_in_time`), and an ask for the rest
-    (a deny with nobody present). Inside another line's judging, that line's time holds."""
+    (a deny with nobody present). Inside another line's judging, that line's time holds.
+    The readings with wider values come after all others (`_judged_later`), in the same time; `call`
+    names this judging among those `wider_last` puts them behind."""
     if _LINE_TIME.get() is not None:
         return judged()
     line = _LineTime((time.monotonic() if started is None else started) + hook_time.LINE_SECONDS, [])
     token = _LINE_TIME.set(line)
+    rounds = _ROUNDS.get()
+    held = rounds.judged.get(call) if rounds is not None and rounds.last else None
+    before = hook_time.cuts
     try:
-        return judged()
+        if held is None:
+            verdict = judged()
+            if rounds is not None and not rounds.last:
+                rounds.judged[call] = (verdict, line.later, hook_time.cuts - before)
+                return verdict
+        else:
+            verdict, line.later, cuts = held
+            hook_time.cuts += cuts
+        return verdict if verdict is None else _judged_later(verdict, line)
     except _TooLong:
         hook_time.cuts += 1
-        return _found_and_asked(line.found, _TOO_LONG, unattended)
+        verdict = _found_and_asked(line.found, _TOO_LONG, unattended)
+        if rounds is not None and not rounds.last:
+            rounds.judged[call] = (verdict, [], hook_time.cuts - before)
+        return verdict
     finally:
         _LINE_TIME.reset(token)
 
@@ -1199,7 +1286,8 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     `started`: when the hook started (`hook_time.started`; now when not given). The line is
     decided within `hook_time.LINE_SECONDS` of it: past that, it is asked about (`_in_time`)."""
     return _in_time(lambda: _evaluate(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
-                                      known_env=known_env), started, unattended)
+                                      known_env=known_env), started, unattended,
+                    ("Bash", command, cwd, home, unattended))
 
 
 def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -1378,6 +1466,7 @@ def _another_reading(verdict: Verdict, command: str, rewrite, reason: str, *, cw
         return _found_and_asked(found, reason, unattended)
     finally:
         _LINE_TIME.reset(token)
+        line.later += [(judged, fold, True) for judged, fold, _ in share.later]
     # Its lines may not be the line typed: a part it points at is named without a line number.
     return _stronger_of(verdict, _unplaced(other))
 
@@ -2264,8 +2353,9 @@ def _judged_twice(judged: Callable[[], Optional[Verdict]]) -> Optional[Verdict]:
     time the background reading needs. Each is used where it decides more (`_stronger_of`).
     The readings of `_LATER_READINGS` are left out of all these and done in a judgement after them,
     where one would be done: what those find, and the time they take, come after. Of those, the
-    reading with wider values comes last, in a judgement of its own: what the others find does not
-    wait for it, and a line that never asks for it is judged as before it was added."""
+    reading with wider values is put off, in a judgement of its own, until every other reading of the
+    line is done (`_judged_later`): what the others find does not wait for it, and a line that never
+    asks for it is judged as before it was added."""
     verdict, seen = _judged_without(judged, {_BACKGROUND_READING, _SPLIT_READING} | _LATER_READINGS)
     if _BACKGROUND_READING in seen:
         verdict, more = _judged_again(verdict, judged, {_SPLIT_READING} | _LATER_READINGS)
@@ -2276,8 +2366,12 @@ def _judged_twice(judged: Callable[[], Optional[Verdict]]) -> Optional[Verdict]:
     if seen & (_LATER_READINGS - {_WIDE_READING}):
         verdict, more = _judged_again(verdict, judged, {_WIDE_READING})
         seen |= more
-    if _WIDE_READING in seen:
-        verdict, _ = _judged_again(verdict, judged, set())
+    if _WIDE_READING in seen and verdict is not None and _strength(verdict) != _strength_most:
+        line = _LINE_TIME.get()
+        if line is None:
+            verdict, _ = _judged_again(verdict, judged, set())
+        else:
+            line.later.append((judged, _FOLD.get(), False))
     return verdict
 
 

@@ -197,18 +197,24 @@ def _decide_shell(args: dict, cwd: str) -> dict | None:
         {shell: _gone_to(shell, there) for shell in ("PowerShell", "Bash")}
     from boxdawn_guard import command_hook
     from boxdawn_guard.codex_hook import _SHELLS, counted_asks
+    from boxdawn_guard.command_guard import wider_last
 
     def judge(shell: str, mode: str = "default") -> tuple[dict, frozenset]:
         out = command_hook.decide({"tool_name": shell, "tool_input": {"command": lead.get(shell, "") + command},
                                    "cwd": cwd, "permission_mode": mode})
         return _said(out), command_hook.last_rules()
 
-    by_shell = []
-    for shell in _SHELLS:
-        said, rules = judge(shell)
-        if said.get("permissionDecision") == "deny":
-            return _deny(said.get("permissionDecisionReason"))
-        by_shell.append((shell, said, rules))
+    def read() -> list:
+        by_shell = []
+        for shell in _SHELLS:
+            by_shell.append((shell, *judge(shell)))
+            if by_shell[-1][1].get("permissionDecision") == "deny":
+                break
+        return by_shell
+
+    by_shell = wider_last(read)
+    if by_shell[-1][1].get("permissionDecision") == "deny":
+        return _deny(by_shell[-1][1].get("permissionDecisionReason"))
     if copilot_hook.OWN_SWITCH.search(command):  # the line of `/undo:off` and `/undo:on`, sent by the agent
         words = ("/undo:off", "/undo:on")
         return _refused(copilot_hook.SWITCH.format(*words), copilot_hook.SWITCH_BY_HAND.format(*words))

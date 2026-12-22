@@ -733,6 +733,7 @@ def decide(payload: dict) -> dict | None:
         return _patch(command, cwd, payload.get("permission_mode"))
     # Here, not at the top: `main` has to answer for a failure to load the rules code.
     from boxdawn_guard import command_hook, copilot_hook
+    from boxdawn_guard.command_guard import wider_last
     unattended = payload.get("permission_mode") in _unattended_modes()
 
     def judge(text: str, shell: str, mode="default") -> tuple[dict, frozenset]:
@@ -747,7 +748,7 @@ def decide(payload: dict) -> dict | None:
             texts.append(plain)
     elif _looks_like_powershell(command):
         unread.append("the PowerShell reader of this guard is missing")
-    found = [(text, shell, *judge(text, shell)) for text in texts for shell in _SHELLS]
+    found = wider_last(lambda: [(text, shell, *judge(text, shell)) for text in texts for shell in _SHELLS])
     for _, _, said, _ in found:
         if said.get("permissionDecision") == "deny":
             return _deny(said.get("permissionDecisionReason"))
