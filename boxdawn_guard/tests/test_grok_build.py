@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 
 import pytest
 
@@ -86,9 +87,124 @@ def test_a_grok_read_of_a_secret_file_asks():
     assert command_hook.decide(grok("read_file", target_file="/home/me/proj/README.md")) is None
 
 
-def test_where_the_shell_is_not_known_it_is_left_as_before(monkeypatch):
+# Windows: Grok runs a shell call in PowerShell or in Git Bash, and the input does not say which.
+WIN = "C:\\work\\proj"
+
+
+def win(command, mode="default", cwd=WIN, **more):
+    return {**grok("run_terminal_command", mode, command=command, description="x"), "cwd": cwd,
+            "workspaceRoot": WIN, **more}
+
+
+def _shells(monkeypatch, by_shell, rules_by_shell=None, seen=None):
+    """Each shell's judging as given: its decision for the mode it is judged in, and its rules."""
+    def judged(payload, alone=True):
+        assert alone is False
+        shell, mode = payload["tool_name"], payload.get("permission_mode")
+        if seen is not None:
+            seen.append((shell, mode, payload["tool_input"]["command"], payload["cwd"]))
+        said = by_shell[shell]
+        if isinstance(said, dict):
+            said = said.get(mode, said.get("default"))
+        rules = frozenset((rules_by_shell or {}).get(shell, ()))
+        command_hook._last_verdict = None if said is None else type(
+            "V", (), {"decision": said, "findings": [type("F", (), {"rule": r})() for r in rules]})()
+        return None if said is None else {"hookSpecificOutput": {
+            "permissionDecision": said, "permissionDecisionReason": f"Boxdawn guard: {shell} {mode}"}}
     monkeypatch.setattr(command_hook, "_GROK_SHELL_READ", False)
-    assert command_hook.decide(grok("run_terminal_command", command="rm -rf ~")) is None
+    monkeypatch.setattr(command_hook, "_decide", judged)
+
+
+def test_on_windows_one_deny_among_the_shells_is_enough(monkeypatch):
+    _shells(monkeypatch, {"PowerShell": None, "Bash": "deny"})
+    out = command_hook.decide(win("anything"))
+    assert out["hookSpecificOutput"] == {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                         "permissionDecisionReason": "Boxdawn guard: Bash default"}
+
+
+def test_on_windows_an_ask_from_both_shells_asks(monkeypatch):
+    _shells(monkeypatch, {"PowerShell": "ask", "Bash": "ask"})
+    assert decision(command_hook.decide(win("anything"))) == "ask"
+
+
+@pytest.mark.parametrize("by_shell, rules, expected", [
+    ({"PowerShell": "ask", "Bash": None}, {"PowerShell": {"secret.read"}}, "ask"),      # a line it read whole
+    ({"PowerShell": "ask", "Bash": None}, {"PowerShell": {"guard.crashed"}}, "ask"),    # its reader failed
+    ({"PowerShell": "ask", "Bash": None}, {"PowerShell": {"parse.unreadable"}}, None),  # bash syntax
+    ({"PowerShell": None, "Bash": "ask"}, {"Bash": {"name.runtime"}}, None),            # PowerShell syntax
+    ({"PowerShell": None, "Bash": None}, {}, None),
+])
+def test_on_windows_a_lone_ask_counts_as_in_grok_desktop(monkeypatch, by_shell, rules, expected):
+    _shells(monkeypatch, by_shell, rules)
+    assert decision(command_hook.decide(win("anything"))) == expected
+
+
+def test_on_windows_an_ask_with_nobody_there_is_denied_as_that_mode_judges_it(monkeypatch):
+    seen = []
+    _shells(monkeypatch, {"PowerShell": {"default": "ask", "bypassPermissions": "deny"}, "Bash": "ask"},
+            seen=seen)
+    out = command_hook.decide(win("anything", "bypassPermissions"))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert out["hookSpecificOutput"]["permissionDecisionReason"] == "Boxdawn guard: PowerShell bypassPermissions"
+    # Both judged with someone there first: a lone ask is not taken for a deny before it is counted.
+    assert [(s, m) for s, m, _, _ in seen] == [("PowerShell", "default"), ("Bash", "default"),
+                                               ("PowerShell", "bypassPermissions")]
+
+
+def test_on_windows_a_lone_ask_that_does_not_count_is_not_denied_with_nobody_there(monkeypatch):
+    _shells(monkeypatch, {"PowerShell": {"default": "ask", "bypassPermissions": "deny"}, "Bash": None},
+            {"PowerShell": {"parse.unreadable"}})
+    assert command_hook.decide(win("anything", "bypassPermissions")) is None
+
+
+def test_on_windows_each_shell_gets_the_folder_in_its_own_words(monkeypatch):
+    seen = []
+    _shells(monkeypatch, {"PowerShell": None, "Bash": None}, seen=seen)
+    command_hook.decide(win("rm -rf build", cwd="C:\\work\\o'ther"))
+    assert seen == [("PowerShell", "default", "Set-Location -LiteralPath 'C:\\work\\o''ther'; rm -rf build", WIN),
+                    ("Bash", "default", "OLDPWD= && cd -- 'C:/work/o'\"'\"'ther' && rm -rf build", WIN)]
+    seen.clear()
+    command_hook.decide(win("rm -rf build", cwd="c:/WORK/proj/"))  # the project itself, as Windows reads it
+    assert [c for _, _, c, _ in seen] == ["rm -rf build", "rm -rf build"]
+
+
+def test_on_windows_the_verdict_given_is_the_one_recorded(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(command_hook.judgment_log, "record",
+                        lambda data_dir, verdict, *, tool: recorded.append((tool, verdict.decision)))
+    _shells(monkeypatch, {"PowerShell": "ask", "Bash": "deny"})
+    assert decision(command_hook.decide(win("anything"))) == "deny"
+    assert recorded == [("Bash", "deny")]
+    recorded.clear()
+    _shells(monkeypatch, {"PowerShell": "ask", "Bash": None}, {"PowerShell": {"parse.unreadable"}})
+    assert command_hook.decide(win("anything")) is None
+    assert recorded == []
+
+
+def test_on_windows_a_grep_is_not_rewritten(monkeypatch, tmp_path):
+    # Keeping secret files out of a grep is bash's rewrite: PowerShell may be what runs it.
+    monkeypatch.setattr(command_hook, "_GROK_SHELL_READ", False)
+    monkeypatch.setattr(command_hook, "evaluate_powershell", lambda *a, **k: None)
+    root = str(tmp_path)
+    p = {**grok("run_terminal_command", command="grep -rn KEY ."), "cwd": root, "workspaceRoot": root}
+    assert command_hook.decide(p) is None
+
+
+@pytest.mark.skipif(not (os.environ.get("BDX_PSPARSE") and os.path.isfile(os.environ["BDX_PSPARSE"])),
+                    reason="BDX_PSPARSE (bdxpsparse.exe) not built")
+@pytest.mark.parametrize("command, mode, expected", [
+    ("Remove-Item -Recurse -Force C:\\Users\\someone\\Documents", "default", "deny"),  # PowerShell's rules
+    ("rm -rf ~", "default", "deny"),                                                     # bash's
+    ("git reset --hard", "default", "ask"),
+    ("git reset --hard", "bypassPermissions", "deny"),
+    ("echo hello", "default", None),
+])
+def test_on_windows_a_grok_shell_call_is_judged_under_both_sets_of_rules(monkeypatch, tmp_path, command, mode,
+                                                                         expected):
+    monkeypatch.setattr(command_hook, "_GROK_SHELL_READ", False)
+    root = str(tmp_path)
+    p = {**grok("run_terminal_command", mode, command=command), "cwd": root, "workspaceRoot": root}
+    assert decision(command_hook.decide(p)) == expected
 
 
 def test_claude_code_input_is_left_as_it_is():
