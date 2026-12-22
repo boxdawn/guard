@@ -62,7 +62,7 @@ The plugin carries builds for Windows x64, macOS (Apple silicon and Intel) and L
 
 Start a new Claude Code session after installing: a session that was already open does not pick up the guard. After uninstalling or reinstalling, restart any session that was open; until then its Bash and PowerShell calls are blocked, because the guard blocks a command whenever it cannot run.
 
-**No questions at all:** `never_ask` in `/plugin`, off unless you turn it on. What the guard would ask about then goes on or is refused, and Claude tells you what was refused, for you to run if you want it. [What goes on and what does not](#never_ask).
+**No questions at all:** `never_ask` in `/plugin`, off unless you turn it on. What the guard would ask about then goes on or is refused, and Claude is told to give you what was refused, for you to run if you want it. [What goes on and what does not](#never_ask).
 
 Nothing needs setting up. The install may say that the plugin's options are not set yet; each has a default the guard runs on, and the API key is only for a paid plan. A command the guard denies shows in Claude Code as `Not run · permission denied`, with a reason such as `PreToolUse:Bash hook error: Boxdawn guard: …`: Claude Code calls it a hook error, but it is the guard's decision, not a failure. When the guard asks, Claude Code's confirmation shows the guard's reason.
 
@@ -286,7 +286,12 @@ The setting's description in `/plugin` lists every limit.
 For Claude Code, off unless you turn it on in `/plugin`. The guard judges as before; only its question is gone.
 
 - **Goes on:** a write outside the project, a command or path known only when it runs, `git branch -D`, `git push --force-with-lease`; and a line that is only `git reset --hard`, `git checkout -- .`, `git restore .` or `git stash`, once a snapshot holds every file it rewrites.
-- **Refused:** everything else the guard asks about, such as a secret file read, a delete outside the project, a database reset, `docker prune`, cloud resources and the agent's own settings. Also a write to your home folder itself, a dot folder of it or a system folder; what the guard cannot read, when a word in it says something is taken away (`delete`, `drop`, `reset`) or it names a secret file; `sudo` before anything but a short list of everyday programs; and what the guard asks about in a container or on another machine.
+- **Refused:** everything else the guard asks about, such as a secret file read, a delete outside the project, a database reset, `docker prune`, cloud resources and the agent's own settings. Also refused:
+  - a write to your home folder itself, a system folder, the top of a disk, or a dot folder of your home (other than `.cache` and `.local`; a backup copy such as `x.bak` goes on);
+  - a command whose name is known only when it runs, where the guard would ask about it or deny it with the name written out (`"$TF" apply -auto-approve`);
+  - what the guard cannot read, when a word in it says something is taken away (`delete`, `drop`, `reset`) or it names a secret file;
+  - `sudo` before anything but a short list of everyday programs;
+  - what the guard asks about in a container or on another machine.
 - **What it costs.** Some of what goes on cannot be undone: a file written over outside the project has no copy, and what a command known only when it runs does is not known. Some of what is refused is harmless, and you run it yourself.
 - **Still asks:** a rule of your organization, `/boxdawn-guard:undo` putting files back, and Claude Code's own permission prompts, which are not the guard's.
 - With nobody there to approve (bypassPermissions), the setting changes nothing: what would be asked about is refused, as without it.
