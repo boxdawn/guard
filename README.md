@@ -64,6 +64,8 @@ Start a new Claude Code session after installing: a session that was already ope
 
 Nothing needs setting up. The install may say that the plugin's options are not set yet; each has a default the guard runs on, and the API key is only for a paid plan. A command the guard denies shows in Claude Code as `Not run · permission denied`, with a reason such as `PreToolUse:Bash hook error: Boxdawn guard: …`: Claude Code calls it a hook error, but it is the guard's decision, not a failure. When the guard asks, Claude Code's confirmation shows the guard's reason.
 
+In the Claude desktop app, Code's local sessions run the guard installed with the two commands above. In our test a command the guard denies was refused with its reason, the guard took its copies before each command, and `/boxdawn-guard:undo` listed them and, after asking with the guard's reason, put a file back. Tested once with 0.4.47 on Windows (the app's own Claude Code 2.1.335, default permission mode); not run in auto mode or with permissions bypassed, not on macOS, and not in cloud sessions.
+
 <details>
 <summary><b>GitHub Copilot CLI</b></summary>
 
@@ -118,10 +120,10 @@ File edits (`apply_patch`) are judged too, by the files they write, move and del
 Since 0.4.35.
 
 ```
-agy plugin install https://github.com/boxdawn/guard-copilot/tree/v0.4.47/antigravity
+agy plugin install https://github.com/boxdawn/guard-copilot/tree/v0.4.48/antigravity
 ```
 
-agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.47`: it replaces the installed copy. If you installed 0.4.35 to 0.4.45 on Windows, run the line again: see the [0.4.46 release notes](https://github.com/boxdawn/guard/releases/tag/v0.4.46).
+agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.48`: it replaces the installed copy. If you installed 0.4.35 to 0.4.45 on Windows, run the line again: see the [0.4.46 release notes](https://github.com/boxdawn/guard/releases/tag/v0.4.46).
 
 The same rules judge, before agy runs it:
 
