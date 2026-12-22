@@ -2261,12 +2261,17 @@ def _judged_twice(judged: Callable[[], Optional[Verdict]]) -> Optional[Verdict]:
     in the background, the line is judged again with that reading alone, as 0.4.37 judged it;
     only where either judgement met a value split into words, once more with both readings. Each
     judgement reads scripts in its own time, so the reading with values split never takes the
-    time the background reading needs. Each is used where it decides more (`_stronger_of`)."""
-    verdict, seen = _judged_without(judged, {_BACKGROUND_READING, _SPLIT_READING})
+    time the background reading needs. Each is used where it decides more (`_stronger_of`).
+    The readings of `_LATER_READINGS` are left out of all these and done in a judgement after them,
+    where one would be done: what those find, and the time they take, come after."""
+    verdict, seen = _judged_without(judged, {_BACKGROUND_READING, _SPLIT_READING} | _LATER_READINGS)
     if _BACKGROUND_READING in seen:
-        verdict, more = _judged_again(verdict, judged, {_SPLIT_READING})
+        verdict, more = _judged_again(verdict, judged, {_SPLIT_READING} | _LATER_READINGS)
         seen |= more
     if _SPLIT_READING in seen:
+        verdict, more = _judged_again(verdict, judged, set(_LATER_READINGS))
+        seen |= more
+    if seen & _LATER_READINGS:
         verdict, _ = _judged_again(verdict, judged, set())
     return verdict
 
@@ -2428,10 +2433,13 @@ def _value(node: Node, env: dict | None = None) -> Value:
 # The second reading `evaluate` gives a line: `$'…'` decoded and `$(echo …)` replaced by
 # what it prints, where every word is known. Only ever added to the first reading.
 _FOLD: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_fold", default=False)
-# Set while a line is judged without some of two second readings, the background reading of
-# `_Judge.run` and the reading with values split of `_Judge._read` (`_judged_twice`): which are
-# not done, and a set where each that would have been done is noted instead (`_noted`).
+# Set while a line is judged without some second readings, the background reading of `_Judge.run`,
+# the reading with values split of `_Judge._read`, that reading where a command is named by a value
+# that splits, and the reading without comments in backticks of `_Judge.run` (`_judged_twice`): which
+# are not done, and a set where each that would have been done is noted instead (`_noted`).
 _BACKGROUND_READING, _SPLIT_READING = "background", "split"
+_NAME_SPLIT_READING, _COMMENT_READING = "name split", "comment"
+_LATER_READINGS = frozenset({_NAME_SPLIT_READING, _COMMENT_READING})
 _SECOND_READINGS: contextvars.ContextVar[Optional[tuple[frozenset, set]]] = contextvars.ContextVar(
     "bdx_second_readings", default=None)
 
@@ -2674,6 +2682,8 @@ class _Judge:
     alias_uses: set = field(default_factory=set)  # the texts read for an alias used, with stdin (`_alias_used`)
     alias_use_bytes: int = 0
     alias_uses_past: bool = False  # more than `_alias_used` reads: asked about
+    env_split: Optional[dict] = None  # values before a command named by a value that splits left them (`_collect_env`)
+    parse_errors: set = field(default_factory=set)  # code `_read_code` read that the grammar could not read
     commands_named: set = field(default_factory=set)  # names commands judged were written as (`_alias_head`)
     alias_after_use: bool = False  # an alias text kept under such a name: the line is read once more (`run`)
     arrays: Optional[frozenset] = None  # the names the line read now may make arrays (`_array_names`)
@@ -2714,7 +2724,9 @@ class _Judge:
         (`_collect_env` notes it in `puts_shell_set`; code it hands to a shell is judged in its own
         `run`). That reading only adds. Like those of `_read_braces_too` it is done for code at
         every depth (`bash -c`, `eval`, a here-document), but not inside another second reading,
-        once the line is denied, or in a script read from disk but for its own text (`_rereads_here`)."""
+        once the line is denied, or in a script read from disk but for its own text (`_rereads_here`).
+        Code the grammar cannot read with a comment inside backticks is read once more as bash reads
+        it, the comment taken out (`_backtick_comments_out`, `_read_first_way`)."""
         start = len(self.reasons)
         outer, self.puts_shell_set = self.puts_shell_set, False
         try:
@@ -2722,6 +2734,12 @@ class _Judge:
             puts = self.puts_shell_set
         finally:
             self.puts_shell_set = outer
+        if text in self.parse_errors and "`" in text and "#" in text and self._rereads_here(depth):
+            cut = _backtick_comments_out(text)
+            if cut is not None and not _noted(_COMMENT_READING):
+                # a comment inside backticks ends there for bash (`` echo `# x`; rm … ``), where the grammar reads
+                # it to the end of the line and loses what follows: the line read once more with it taken out
+                self._read_again(start, lambda: self._read_first_way(cut, depth), by_line=True)
         if depth == 0 and self.alias_after_use and self._rereads_here(depth):
             # an alias defined after a command of its name was judged, which bash may run after it (`trap
             # 'q ~' EXIT` ⏎ `alias q=…`, a loop): the line read once more, with every alias it defines known
@@ -2734,6 +2752,16 @@ class _Judge:
             self._read_again(start, lambda: self._read_background_too(text, depth), by_line=False)
         finally:
             _SHELL_SETS_UNKNOWN.reset(token)
+
+    def _read_first_way(self, text: str, depth: int) -> None:
+        """`run` for `text` inside a second reading (`_read_again`), with the second readings of a first one (the
+        reading with values split among them): `text` is the line written as bash reads it, which the grammar
+        could not read (`_backtick_comments_out`). Each comment it takes out makes one fewer to take out."""
+        self.rereading = False
+        try:
+            self.run(text, depth)
+        finally:
+            self.rereading = True
 
     def _read_braces_too(self, text: str, depth: int) -> None:
         """`_read_background_too`, and once more for the code with each word whose braces the shell
@@ -2903,6 +2931,8 @@ class _Judge:
             self.runs_looked_up = True
         tree = _parse(text)
         root = tree.root_node
+        if root.has_error:
+            self.parse_errors.add(text)  # `run`: read once more without comments in backticks
         if root.has_error or (_HEREDOC.search(text) and _LONE_EQ.search(text)) or _folds(root) \
                 or _grammar_misreads(root):
             # a lone `==` on a line with a here-document is read as written, and may have
@@ -2930,10 +2960,12 @@ class _Judge:
             self.run(piece, depth + 1)
         if depth == 0:
             self.point_at_part = sum(n.type == "command" for n in _walk(root)) > 1
-        outer = (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text, self.arrays)
+        outer = (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text, self.arrays,
+                 self.env_split)
         self.line_text = text
         self.pipe_text = {}
         self.arrays = None
+        self.env_split = None
         self.env = self._collect_env(root)
         self._collect_workdirs(root, depth)
         self.piped = _piped_commands(root)
@@ -2946,13 +2978,21 @@ class _Judge:
             self._judge_tree(root, depth, 1)
             # in a script read from disk, only its own text: a reading inside it could leave it
             # unfinished; and not again inside the reading with values split
-            split = None if self.splitting or self.rereading or (self.deadline and depth) \
-                else _split_values(text, root, self.env)
+            split = name_split = None
+            if not (self.splitting or self.rereading or (self.deadline and depth)):
+                split = _split_values(text, root, self.env)
+                if split is None and self.env_split is not None:
+                    # a command named by a value bash splits (`C='rm -rf /x'; $C`) leaves the values unknown, as
+                    # it may be `eval` or `read`: this reading takes them as they were before it
+                    name_split = _split_values(text, root, self.env_split)
         finally:
-            self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text, self.arrays = outer
-        if split is None or _noted(_SPLIT_READING):  # a judgement of the line without it (`_judged_twice`)
-            return
-        self._read_split(split, depth, start)
+            (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text, self.arrays,
+             self.env_split) = outer
+        # each not done in a judgement of the line without it (`_judged_twice`)
+        if split is not None and not _noted(_SPLIT_READING):
+            self._read_split(split, depth, start)
+        elif name_split is not None and not _noted(_NAME_SPLIT_READING):
+            self._read_split(name_split, depth, start)
 
     def _read_split(self, text: str, depth: int, start: int) -> None:
         """Read once more the code `_split_values` gave, after the code it came from. That reading
@@ -3166,10 +3206,20 @@ class _Judge:
         # A command named through a variable may itself be `eval`, `read` …, which could change
         # any of these values unseen. It is not when its name, read from values set before it,
         # is a file path (a program, not a shell builtin) or a known name that reassigns nothing.
-        for node in named_by_variable:
-            if not self._ordinary_name(node, env):
-                return {}
+        odd = [node for node in named_by_variable if not self._ordinary_name(node, env)]
+        if odd:
+            if any(self._name_splits(node, env) for node in odd):
+                self.env_split = env  # `C='rm -rf /x'; $C`: read once more with its values split (`_read_code`)
+            return {}
         return env
+
+    @staticmethod
+    def _name_splits(node: Node, env: dict) -> bool:
+        """The command's name is a value known here that bash splits into words, unquoted (`C='rm -rf'; $C ~`)."""
+        name_node = node.child_by_field_name("name")
+        word = name_node.named_children[0] if name_node is not None and name_node.named_children else None
+        value = None if word is None or word.type in ("string", "raw_string") else _value(word, env)
+        return value is not None and bool(_IFS_BLANKS.search(value))
 
     @staticmethod
     def _ordinary_name(node: Node, env: dict) -> bool:
@@ -6946,6 +6996,105 @@ def _without_background_sets(text: str) -> Optional[str]:
 
 _IFS_BLANKS = re.compile(r"[ \t\n]+")  # what bash splits a value at, with IFS as it starts
 _NAME_BYTE = re.compile(rb"\w")
+
+
+_COMMAND_BEFORE = re.compile(r"(?:^|[;&|(\n{!]|\b(?:then|do|else|elif|if|while|until|time))[ \t]*$")
+_COMMAND_AFTER = re.compile(r"[ \t]*(?:$|[;&|)\n}])")
+
+
+def _starts_comment(s: str, k: int) -> bool:
+    """Whether the `#` at `s[k]` starts a word, and so a comment, as bash reads it: first, or after a blank
+    or an operator; after a `)` that ends a subshell, not one that ends `$( )`, `<( )` or `>( )` (the word
+    goes on)."""
+    if k == 0 or s[k - 1] in " \t\n;&|(<>":
+        return True
+    if s[k - 1] != ")":
+        return False
+    depth = 0
+    for m in range(k - 1, -1, -1):
+        depth += {")": 1, "(": -1}.get(s[m], 0)
+        if depth == 0:
+            return not (m and s[m - 1] in "$<>")
+    return False
+
+
+def _quoted_end(s: str, i: int) -> int:
+    """Where the single-quoted string starting at `s[i]` ends (its closing quote, or the end of `s`): in
+    `$'…'` a backslash escapes the next character."""
+    ansi = i > 0 and s[i - 1] == "$" and not (i > 1 and s[i - 2] == "\\")
+    j = i + 1
+    while j < len(s) and s[j] != "'":
+        j += 2 if ansi and s[j] == "\\" else 1
+    return min(j, len(s) - 1)
+
+
+def _backtick_comments_out(text: str) -> Optional[str]:
+    """`text` with each comment inside a backtick substitution taken out (`` echo `# x`; rm … ``): bash ends
+    the substitution at the next backtick and reads a comment in it up to there, where the grammar reads it to
+    the end of the line. None when there is none. Single-quoted strings (`$'…'` with its escapes) and comments
+    outside the backticks are skipped; inside them, a `#` in quotes or not at the start of a word
+    (`_starts_comment`) is not a comment. Backticks left with nothing in them print nothing: they are taken
+    out, as bash takes out the empty word, or where they are a command of their own, `:` stands for them."""
+    out, i, double, changed = [], 0, False, False
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if c == "'" and not double:
+            end = _quoted_end(text, i)
+            out.append(text[i:end + 1])
+            i = end + 1
+            continue
+        if c == "#" and not double and _starts_comment(text, i):
+            end = text.find("\n", i)
+            end = len(text) if end < 0 else end
+            out.append(text[i:end])
+            i = end
+            continue
+        if c == '"':
+            double = not double
+        if c != "`":
+            out.append(c)
+            i += 1
+            continue
+        j = i + 1
+        while j < len(text) and text[j] != "`":
+            j += 2 if text[j] == "\\" else 1
+        if j >= len(text):
+            out.append(text[i:])
+            break
+        content, kept, k, quote, cut = text[i + 1:j], [], 0, None, False
+        while k < len(content):
+            d = content[k]
+            if d == "\\" and quote != "'":
+                kept.append(content[k:k + 2])
+                k += 2
+                continue
+            if d == "'" and not quote:
+                end = _quoted_end(content, k)
+                kept.append(content[k:end + 1])
+                k = end + 1
+                continue
+            if quote:
+                quote = None if d == quote else quote
+            elif d == '"':
+                quote = d
+            elif d == "#" and _starts_comment(content, k):
+                end = content.find("\n", k)
+                k = len(content) if end < 0 else end
+                changed = cut = True
+                continue
+            kept.append(d)
+            k += 1
+        body = "".join(kept)
+        if not cut or body.strip():
+            out.append("`" + body + "`")
+        elif not double and _COMMAND_BEFORE.search(text, max(0, i - 40), i) and _COMMAND_AFTER.match(text, j + 1):
+            out.append(":")  # a command of its own
+        i = j + 1
+    return "".join(out) if changed else None
 
 
 def _split_values(text: str, root: Node, env: dict) -> Optional[str]:

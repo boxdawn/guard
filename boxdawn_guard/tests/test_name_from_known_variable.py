@@ -56,7 +56,6 @@ def test_the_rest_of_the_line_keeps_its_values():
 
 
 @pytest.mark.parametrize("command", [
-    'C="rm -rf"; $C ~',                         # split by the shell: runs `rm -rf ~`
     "X=; $X rm -rf ~",                          # empty: runs `rm -rf ~`
     "S=/c/*; $S/x",                             # globbed
     'S="/c/my tools"; $S/python.exe x.py',      # unquoted with a space: split by the shell
@@ -70,6 +69,12 @@ def test_the_rest_of_the_line_keeps_its_values():
 def test_these_still_ask_as_before(command):
     decision, rules = seen(bash(command))
     assert decision == "ask" and "name.runtime" in rules, rules
+
+
+def test_a_name_split_by_the_shell_is_also_judged_as_the_words_it_runs():
+    # split by the shell: runs `rm -rf ~`; still asked about as a name known only at run time
+    decision, rules = seen(bash('C="rm -rf"; $C ~'))
+    assert decision == "deny" and "name.runtime" in rules and "rm.outside" in rules, rules
 
 
 @pytest.mark.parametrize("command", [
