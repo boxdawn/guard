@@ -29,7 +29,7 @@ Type `/boxdawn-guard:undo`. The guard hands the agent the list of copies, one be
 
 - No settings: it uses fixed rules. Messages are in English, or in Korean on a Korean system (Korean has not been run under Copilot CLI yet).
 - It opens no network connection.
-- Size: installing downloads about 90 MB and takes about 1.5 GB on disk: about 280 MB for the plugin, and about 1.2 GB for the copy Copilot CLI keeps of the repository the plugin comes from. Updating or uninstalling the plugin leaves the old copies in place; in our test, deleting them did not affect the installed guard. Measured with Copilot CLI 1.0.129 on Windows.
+- Size: installing downloads about 80 MB and takes about 650 MB on disk: about 280 MB for the plugin, and about 360 MB for the copy Copilot CLI keeps of the repository the plugin comes from. Updating or uninstalling the plugin leaves the old copies in place (those of version 0.4.48 and earlier take up to about 1.2 GB each); in our test, deleting them did not affect the installed guard. Measured with Copilot CLI 1.0.129 on Windows.
 - Tested with Copilot CLI 1.0.106, 1.0.121, 1.0.128 and 1.0.129 on Windows. Each release build also runs Copilot CLI 1.0.121 on macOS and Linux with a stand-in model.
 
 Source, the full list of what is judged, and its limits: [boxdawn/guard](https://github.com/boxdawn/guard). Apache-2.0.
