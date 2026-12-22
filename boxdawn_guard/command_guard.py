@@ -1020,6 +1020,7 @@ class _LineTime:
     # The judgements with wider values put off until every other reading of the line is done (`_judged_twice`,
     # `_judged_later`): each with whether it is of the folded reading (`_FOLD`), and of a line rewritten.
     later: list = field(default_factory=list)
+    looked: int = 0  # the nodes of the code looked through for whether to put one off (`_looks_wider`)
 
 
 _LINE_TIME: contextvars.ContextVar[Optional[_LineTime]] = contextvars.ContextVar("bdx_line_time", default=None)
@@ -2547,7 +2548,7 @@ _BACKGROUND_READING, _SPLIT_READING = "background", "split"
 _NAME_SPLIT_READING, _COMMENT_READING, _WIDE_READING = "name split", "comment", "wider values"
 _LATER_READINGS = frozenset({_NAME_SPLIT_READING, _COMMENT_READING, _WIDE_READING})
 # Set during `_Judge.run`'s reading with wider values: `_collect_env` also takes a value given where it may not
-# hold for all that follows (`_wide_scope`), and `_lookup` reads `${X:-w}` and `${X-w}` (`_default_value`).
+# hold for all that follows (`_wide_scopes`), and `_lookup` reads `${X:-w}` and `${X-w}` (`_default_value`).
 _WIDE_VALUES: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_wide_values", default=False)
 _SECOND_READINGS: contextvars.ContextVar[Optional[tuple[frozenset, set]]] = contextvars.ContextVar(
     "bdx_second_readings", default=None)
@@ -2795,7 +2796,9 @@ class _Judge:
     alias_use_bytes: int = 0
     alias_uses_past: bool = False  # more than `_alias_used` reads: asked about
     env_split: Optional[dict] = None  # values before a command named by a value that splits left them (`_collect_env`)
-    env_given: dict = field(default_factory=dict)  # values with those of the names it leaves unknown (`_collect_env`)
+    # values with those of the names it leaves unknown (`_collect_env`); None: not noted (`_looks_wider`)
+    env_given: Optional[dict] = field(default_factory=dict)
+    env_loose: list = field(default_factory=list)  # with them, the assignments it takes no value from
     parse_errors: set = field(default_factory=set)  # code `_read_code` read that the grammar could not read
     commands_named: set = field(default_factory=set)  # names commands judged were written as (`_alias_head`)
     alias_after_use: bool = False  # an alias text kept under such a name: the line is read once more (`run`)
@@ -3090,9 +3093,8 @@ class _Judge:
         self.pipe_text = {}
         self.arrays = None
         self.env_split = None
-        self.env_given = {}
         self.env = self._collect_env(root)
-        if not _WIDE_VALUES.get() and _wider_values(root, self.env_given):
+        if not _WIDE_VALUES.get() and (self.env_given is None or _wider_values(root, self.env_given, self.env_loose)):
             self.wide_values = True  # `run`: read once more with wider values
         self._collect_workdirs(root, depth)
         self.piped = _piped_commands(root)
@@ -3221,19 +3223,29 @@ class _Judge:
         run, runs in a subshell, or could reassign unseen leaves the name
         unknown — the bypass shapes are listed in the tests. In the reading
         with wider values (`_WIDE_VALUES`) an assignment that runs before the
-        use in some shell counts too (`_wide_scope`), and `${X:-w}`, `${X-w}`
+        use in some shell counts too (`_wide_scopes`), and `${X:-w}`, `${X-w}`
         leave X as it is (`_default_value`): one more way the line may run.
         """
+        wide = _WIDE_VALUES.get()
+        look = not wide and _looks_wider(root)
+        self.env_given, self.env_loose = {} if look else None, []
         if _SETS_IFS.search(root.text):
             return {}  # `{IFS}>f` and `wait -p IFS` put a number in IFS: words split differently
-        wide = _WIDE_VALUES.get()
         poisoned: set[str] = set()
         read: set[str] = set()  # names left unknown though the line only reads them there (`${X:?}`, `${X%/}`)
         unseen = False  # a declaration set a name known only at run time
         named_by_variable: list[Node] = []  # `$S/python.exe`: read once the values are known (below)
+        straight: dict = {}  # `_straight_line` of each assignment, by id
+        scopes = _wide_scopes(root) if wide else {}
+        tests: list = []  # the nodes of `_TEST_BOUNDS` the walk is in: where each ends, and whether it is a test
         for node in _walk(root):
             kind = node.type
+            while tests and node.start_byte >= tests[-1][0]:
+                tests.pop()
+            if kind in _TEST_BOUNDS:
+                tests.append((node.end_byte, kind == "test_command"))
             if kind == "variable_assignment":
+                straight[node.id] = _straight_line(node)
                 name = node.child_by_field_name("name")
                 ops = {c.type for c in node.children if not c.is_named}
                 base = name.named_children[0] if name is not None and name.type == "subscript" and \
@@ -3244,7 +3256,7 @@ class _Judge:
                     poisoned.update(c.text.decode() for c in name.named_children[:1])  # `X[0]=…` sets X
                 elif name is not None and name.text == b"IFS":
                     return {}  # words are split differently from here on
-                elif name is not None and (not (_straight_line(node)[0] or (wide and _wide_scope(node)[0]))
+                elif name is not None and (not (straight[node.id][0] or node.id in scopes)
                                            or "+=" in ops or (
                         _SHELL_SETS_UNKNOWN.get() and name.text.decode() in _SHELL_SETS)):
                     poisoned.add(name.text.decode())  # `PWD=…; cd /`: bash sets PWD, not the line
@@ -3261,13 +3273,13 @@ class _Judge:
                                                     if c.type == "variable_name")
             elif kind in ("binary_expression", "unary_expression", "postfix_expression",
                           "arithmetic_expansion"):
-                if wide and kind != "postfix_expression" and _in_test(node):
+                if wide and tests and tests[-1][1]:
                     continue  # `[ -x "$C" ] || C=…`: a test reads the value, with wider values that is all
                 poisoned.update(c.text.decode() for c in _walk(node) if c.type == "variable_name")
             elif kind == "declaration_command" and node.children:
                 if node.children[0].type != "export":
                     # with wider values, only a name it sets: not one it gives a value as written
-                    # (`_wide_scope`, read above), nor one it only reads (`readonly X="$HOME/x"`)
+                    # (`_wide_scopes`, read above), nor one it only reads (`readonly X="$HOME/x"`)
                     poisoned.update(c.text.decode() for c in (node.named_children if wide else _walk(node))
                                     if c.type == "variable_name")
                 # `export "X=/"`, `export X\=/`, `declare 'X'=/` set X too, though the grammar reads
@@ -3327,13 +3339,15 @@ class _Judge:
             env = {name: values for name, values in env.items() if name not in poisoned}
         poisoned |= read
         given = {name: list(values) for name, values in env.items()}
+        loose = []
         for node in _walk(root):
             if node.type != "variable_assignment":
                 continue
-            holds, scope = _straight_line(node)
-            if not holds and wide:
-                holds, scope = _wide_scope(node)
+            holds, scope = straight[node.id]
+            if not holds and node.id in scopes:
+                holds, scope = True, scopes[node.id]
             if not holds:
+                loose.append(node)
                 continue
             name = node.child_by_field_name("name").text.decode()
             value_node = node.child_by_field_name("value")
@@ -3344,7 +3358,7 @@ class _Judge:
                 if wide and value is not None and len(value) > _GIVEN_MOST:
                     value = None
                 env.setdefault(name, []).append((node.start_byte, value, span))
-            if poisoned and not wide:  # only for whether to read once more with wider values (`_wider_values`)
+            if poisoned and look:  # only for whether to read once more with wider values (`_wider_values`)
                 if value is None:
                     value = "" if value_node is None else _value(value_node, given)
                     if value is not None and len(value) > _GIVEN_MOST:
@@ -3353,7 +3367,8 @@ class _Judge:
                     given.setdefault(name, []).append((node.start_byte, value, span))
         if "IFS" in poisoned:
             return {}  # `for IFS in /`, `printf -v IFS /`: words split differently, as for `IFS=`
-        self.env_given = given if poisoned else dict(env)
+        if look:
+            self.env_given, self.env_loose = given if poisoned else dict(env), loose
         for name in poisoned:
             env.pop(name, None)
         if unseen:  # what the line set may have changed; HOME and the hook's own values are kept
@@ -7333,57 +7348,45 @@ _PLAIN_DECLARATION = re.compile(r"--|[-+][rxgt]+")
 _VALUE_BOUNDS = frozenset({"subshell", "command_substitution", "process_substitution", "function_definition"})
 
 
-def _wide_scope(assignment: Node) -> tuple[bool, Optional[Node]]:
-    """(holds, scope) for an assignment in the reading with wider values (`_WIDE_VALUES`): one that runs
-    before what follows it in its shell, where `_straight_line` gives up. Its scope is the innermost
-    subshell (`( … )`, `$( … )`), pipeline stage, function body or command run in the background (`… &`) it is
-    in; or none, the rest of the line, in `{ … }`, an if, loop or case body, or after `||`, as if it ran. A
-    declaration (`declare`, `typeset`, `readonly`, `local` in a function) counts where its options leave the
-    value as written. Not an assignment in front of a command (`X=1 cmd $X` gives X to the command's
+def _wide_scopes(root: Node) -> dict:
+    """The assignments that count in the reading with wider values (`_WIDE_VALUES`), by `Node.id`, each with its
+    scope: those that run before what follows them in their shell, where `_straight_line` gives up. The scope is
+    the innermost subshell (`( … )`, `$( … )`), pipeline stage, function body or command run in the background
+    (`… &`) it is in; or none, the rest of the line, in `{ … }`, an if, loop or case body, or after `||`, as if
+    it ran. A declaration (`declare`, `typeset`, `readonly`, `local` in a function) counts where its options
+    leave the value as written. Not an assignment in front of a command (`X=1 cmd $X` gives X to the command's
     environment only), to an element (`X[0]=…`), nor `local` outside a function (bash refuses it). Only one
-    more way the line may run: a value taken where it does not hold makes that reading read more, never less."""
-    name = assignment.child_by_field_name("name")
-    if name is None or name.type != "variable_name":
-        return _NOT_STRAIGHT
-    child, parent = assignment, assignment.parent
-    while parent is not None and parent.type == "variable_assignments":
-        child, parent = parent, parent.parent
-    local = False
-    if parent is not None and parent.type == "declaration_command":
-        options = [c for c in parent.named_children if c.type not in ("variable_assignment", "variable_name")]
-        if not parent.children or any(not _PLAIN_DECLARATION.fullmatch(c.text.decode("utf-8", "replace"))
-                                      for c in options):
-            return _NOT_STRAIGHT  # `declare -i X=1+1`, `-n`, `-a`, `$o`: not the value as written
-        local = parent.children[0].type == "local"
-        child, parent = parent, parent.parent
-    elif parent is None or parent.type == "command":
-        return _NOT_STRAIGHT
-    up = parent
-    while up is not None:
-        if up.type == "function_definition":
-            local = False
-        up = up.parent
-    if local:
-        return _NOT_STRAIGHT
-    while parent is not None:
-        if parent.type in _VALUE_BOUNDS:
-            return True, parent
-        if parent.type == "pipeline" or (child.next_sibling is not None and child.next_sibling.type == "&"):
-            return True, child  # `{ X=1 & }`: run in a subshell of its own
-        child, parent = parent, parent.parent
-    return True, None
+    more way the line may run: a value taken where it does not hold makes that reading read more, never less.
+    Found on one way down the tree, not by a look up from each: `a || b || …` is as deep in it as it is long."""
+    scopes: dict = {}
+    # a node, the scope it is in, whether it is in a function, and whether an assignment right in it counts
+    stack = [(root, None, False, True)]
+    while stack:
+        _on_time()
+        node, scope, in_function, counts = stack.pop()
+        kind, kids = node.type, node.children
+        if kind == "variable_assignment":
+            name = node.child_by_field_name("name")
+            if counts and name is not None and name.type == "variable_name":
+                scopes[node.id] = scope
+        if kind == "declaration_command":  # `declare -i X=1+1`, `-n`, `-a`, `$o`: not the value as written
+            counts = (in_function or not kids or kids[0].type != "local") and all(
+                _PLAIN_DECLARATION.fullmatch(c.text.decode("utf-8", "replace")) for c in node.named_children
+                if c.type not in ("variable_assignment", "variable_name"))
+        else:
+            counts = kind != "command"
+        in_function = in_function or kind == "function_definition"
+        scope = node if kind in _VALUE_BOUNDS else scope
+        for i, child in enumerate(kids):
+            # `X=1 &`: run in a subshell of its own
+            alone = kind == "pipeline" or i + 1 < len(kids) and kids[i + 1].type == "&"
+            stack.append((child, child if alone else scope, in_function, counts))
+    return scopes
 
 
-def _in_test(node: Node) -> bool:
-    """An expression of `[ … ]` or `[[ … ]]` outside any arithmetic in it (`$(( … ))`, which may set a name)."""
-    up = node
-    while up is not None:
-        if up.type == "test_command":
-            return True
-        if up.type in ("arithmetic_expansion", "compound_statement", "command", "program"):
-            return False
-        up = up.parent
-    return False
+# Whether an expression only reads its names: whether the innermost of these it is in is a test (`[ … ]`,
+# `[[ … ]]`). Arithmetic in it (`$(( … ))`) may set a name, and what it runs (`$( … )`) is code of its own.
+_TEST_BOUNDS = frozenset({"test_command", "arithmetic_expansion", "command_substitution", "process_substitution"})
 
 
 def _default_form(node: Node) -> bool:
@@ -7413,21 +7416,39 @@ def _default_value(node: Node, env: dict | None) -> Value:
     return default if kids[2].type == ":-" and given[-1] == "" else given[-1]
 
 
-def _wider_values(root: Node, env: dict) -> bool:
-    """Whether the reading with wider values (`_WIDE_VALUES`) may read this code otherwise: an assignment
-    `_straight_line` does not take and `_wide_scope` does, of a value known here, to a name the code uses
-    after it; or a `${X:-w}`, `${X-w}` known there (`_default_value`)."""
+# The most nodes of one line's code looked through for whether the reading with wider values may read it
+# otherwise (`_wider_values`), in the judgements that come before that reading: what they find does not wait
+# for the look. The code past it (far longer than the commands agents run) is read so without one.
+_LOOKED_MOST = 16000
+
+
+def _looks_wider(root: Node) -> bool:
+    """Whether to look through this code for `_wider_values`: up to `_LOOKED_MOST`."""
+    line = _LINE_TIME.get()
+    if line is None:
+        return True
+    line.looked += root.descendant_count
+    return line.looked <= _LOOKED_MOST
+
+
+def _wider_values(root: Node, env: dict, loose: list) -> bool:
+    """Whether the reading with wider values (`_WIDE_VALUES`) may read this code otherwise: one of the assignments
+    `loose`, which `_straight_line` does not take, that `_wide_scopes` does, of a value known here, to a name the
+    code uses after it; or a `${X:-w}`, `${X-w}` known there (`_default_value`)."""
     given: dict = {}
+    scopes = _wide_scopes(root) if loose else {}
+    for node in loose:
+        value = node.child_by_field_name("value")
+        if node.id in scopes and (value is None or _value(value, env) is not None):
+            given.setdefault(node.child_by_field_name("name").text.decode(), node.end_byte)
     for node in _walk(root):
-        if node.type == "variable_assignment" and not _straight_line(node)[0] and _wide_scope(node)[0]:
-            value = node.child_by_field_name("value")
-            if value is None or _value(value, env) is not None:
-                given.setdefault(node.child_by_field_name("name").text.decode(), node.end_byte)
-        elif node.type == "expansion" and _default_value(node, env) is not None:
+        if node.type == "expansion" and _default_value(node, env) is not None:
             return True
-    return bool(given) and any(
-        n.type == "variable_name" and n.parent is not None and n.parent.type in ("simple_expansion", "expansion")
-        and given.get(n.text.decode(), n.end_byte) < n.start_byte for n in _walk(root))
+        if given and node.type in ("simple_expansion", "expansion") and any(
+                c.type == "variable_name" and given.get(c.text.decode(), c.end_byte) < c.start_byte
+                for c in node.children):
+            return True
+    return False
 
 
 def _statement(node: Node) -> Node:

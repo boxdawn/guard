@@ -3,12 +3,14 @@ body, after `||`, a function's body) or written as `${X:-w}` is left unknown, as
 read once more with those values, as one more way it may run. That reading only adds."""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 pytest.importorskip("tree_sitter_bash")
 
 from boxdawn_guard import command_guard  # noqa: E402
-from boxdawn_guard.command_guard import _parse, _walk, _wide_scope, evaluate  # noqa: E402
+from boxdawn_guard.command_guard import _parse, _walk, _wide_scopes, evaluate  # noqa: E402
 from boxdawn_guard.command_rules_source import default_command_rules  # noqa: E402
 
 KW = {"cwd": "/home/u/proj", "home": "/home/u", "rules": default_command_rules()}
@@ -138,7 +140,7 @@ def test_a_name_the_line_changes_is_not_read_with_its_value_from_before(monkeypa
     same = evaluate(command.split("; ", 1)[1] if "do :" not in change else command.split("done; ")[1], **kw)
     assert "dd.disk_device" in {f.rule for f in same.findings}  # without the change it is read
     v = evaluate(command, **kw)
-    monkeypatch.setattr(command_guard, "_wider_values", lambda root, env: False)
+    monkeypatch.setattr(command_guard, "_wider_values", lambda *_: False)
     without = evaluate(command, **kw)
     assert command_guard._strength(without) <= command_guard._strength(v), command
     assert "dd.disk_device" not in {f.rule for f in v.findings}, (command, v)
@@ -169,11 +171,25 @@ def test_a_home_set_around_the_value_is_the_one_read(command, disk):
     'echo "${KEY:-not set}"',
     'f() { local d=build; ls "$d"; }; f',
     'C=/usr/bin/rm; [ -x "$C" ] || C=/bin/rm; "$C" --version',
+    f"(F=~/.ssh/id_rsa & {SEND})",
 ])
 def test_a_value_that_does_not_hold_there_is_not_read(monkeypatch, command):
     with_it = judged(command)
-    monkeypatch.setattr(command_guard, "_wider_values", lambda root, env: False)
+    monkeypatch.setattr(command_guard, "_wider_values", lambda *_: False)
     assert judged(command) == with_it, command
+
+
+@pytest.mark.parametrize("changed", [
+    f'[ "$((F=1))" = 1 ]; {SEND}',               # arithmetic in a test may set a name
+    f'[ -n "$( ((F=1)); {SEND} )" ]',            # what a test runs is code of its own
+    f"[[ -e <( ((F=1)); {SEND} ) ]]",
+    f'[ -n "$X" ]; ((F=1)); {SEND}',             # after a test
+])
+def test_a_name_changed_in_or_after_a_test_is_not_read_with_its_value_from_before(changed):
+    command = f'declare G=x; echo "$G"; F=~/.ssh/id_rsa; {changed}'
+    assert "secret.send" not in judged(command)[1], command
+    other = command.replace("F=1", "G=1")
+    assert "secret.send" in judged(other)[1], other  # another name is changed there: F holds
 
 
 @pytest.mark.parametrize("command", [
@@ -187,16 +203,21 @@ def test_a_value_that_does_not_hold_there_is_not_read(monkeypatch, command):
 ])
 def test_reading_with_wider_values_never_takes_away(monkeypatch, command):
     with_it = evaluate(command, **KW)
-    monkeypatch.setattr(command_guard, "_wider_values", lambda root, env: False)
+    monkeypatch.setattr(command_guard, "_wider_values", lambda *_: False)
     without = evaluate(command, **KW)
     assert command_guard._strength(without) <= command_guard._strength(with_it), command
     assert {f.rule for f in without.findings} <= {f.rule for f in with_it.findings}, command
+
+
+def test_the_other_readings_leave_a_name_a_test_reads_unknown_as_before():
+    assert judged("D=./build; [ -d \"$D\" ] && rm -rf \"$D\"") == ("deny", {"rm.runtime"})
 
 
 @pytest.mark.parametrize("command,later", [
     (f"declare F=~/.ssh/id_rsa; {SEND}", True),
     ('echo "${KEY:-not set}"', True),
     ("F=x; cat \"$F\"", False),
+    ("cat \"$F\"; declare F=x", False),
 ])
 def test_the_reading_comes_in_a_judgement_after_the_others(monkeypatch, command, later):
     offs = []
@@ -243,10 +264,11 @@ def test_what_the_other_later_readings_find_stays_when_it_runs_out_of_time(monke
 
 
 def _scope(text: str, name: str):
-    node = next(n for n in _walk(_parse(text).root_node) if n.type == "variable_assignment"
+    root = _parse(text).root_node
+    node = next(n for n in _walk(root) if n.type == "variable_assignment"
                 and n.child_by_field_name("name").text.decode().split("[")[0] == name)
-    holds, scope = _wide_scope(node)
-    return holds, None if scope is None else scope.type
+    scopes = _wide_scopes(root)
+    return node.id in scopes, None if scopes.get(node.id) is None else scopes[node.id].type
 
 
 @pytest.mark.parametrize("text,expected", [
@@ -260,6 +282,7 @@ def _scope(text: str, name: str):
     ("X=1 | cat", (True, "variable_assignment")),
     ("{ X=1 & }", (True, "variable_assignment")),
     ("true && X=1 & echo $X", (True, "list")),
+    ("(X=1 & echo $X)", (True, "variable_assignment")),
     ("X=1 cmd", (False, None)),
     ("local X=1", (False, None)),
     ("declare -i X=1", (False, None)),
@@ -269,3 +292,47 @@ def _scope(text: str, name: str):
 ])
 def test_where_a_value_holds_in_the_wider_reading(text, expected):
     assert _scope(text, "X") == expected, text
+
+
+# Lines as deep in the tree as they are long: the time to judge one stays in step with its length.
+DEEP = {
+    "or": (300, lambda n: " || ".join(["X=1"] * n)),
+    "declare": (300, lambda n: " || ".join(["declare X=1"] * n)),
+    "test": (300, lambda n: "[[ " + " && ".join(["a == a"] * n) + " ]]"),
+    "if": (150, lambda n: "if a; then X=1; " * n + "fi; " * n + "true"),
+    "for": (150, lambda n: "for i in a; do X=1; " * n + "done; " * n + "true"),
+}
+
+
+@pytest.mark.parametrize("lead,decision", [("rm -rf /home/u; ", "deny"), ("", None)])
+@pytest.mark.parametrize("form", DEEP)
+def test_a_line_twice_as_deep_takes_a_few_times_as_long(form, lead, decision):
+    size, line = DEEP[form]
+
+    def seconds(n):
+        began = time.process_time()
+        assert judged(lead + line(n))[0] == decision, (form, n)
+        return time.process_time() - began
+
+    assert any(seconds(2 * size) < 5 * seconds(size) for _ in range(3)), form
+
+
+def test_the_scopes_keep_to_the_time_of_the_line():
+    root = _parse("X=1").root_node
+    token = command_guard._LINE_TIME.set(command_guard._LineTime(0.0, []))
+    try:
+        with pytest.raises(command_guard._TooLong):
+            _wide_scopes(root)
+    finally:
+        command_guard._LINE_TIME.reset(token)
+
+
+@pytest.mark.parametrize("command", [
+    f"declare F=~/.ssh/id_rsa; {SEND}",
+    f"true; bash -c 'true'; (F=~/.ssh/id_rsa; {SEND})",
+])
+def test_code_too_long_to_look_through_first_is_read_with_wider_values_without_a_look(monkeypatch, command):
+    monkeypatch.setattr(command_guard, "_LOOKED_MOST", 5)
+    monkeypatch.setattr(command_guard, "_wider_values", lambda *_: pytest.fail("it was looked through"))
+    got, rules = judged(command)
+    assert got == "deny" and "secret.send" in rules, (got, rules)
