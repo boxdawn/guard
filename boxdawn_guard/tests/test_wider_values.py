@@ -59,6 +59,8 @@ def test_a_value_given_another_way_is_read_too(command, decision, rule):
     f"F=~/.ssh/id_rsa | true; {SEND}",           # set in a pipeline stage
     f"f() {{ F=~/.ssh/id_rsa; }}; {SEND}",        # set in a function's body, after it
     f"declare -i F=1; {SEND}",                   # `-i`: not the value as written
+    f"{{ F=~/.ssh/id_rsa & }}; {SEND}",            # set in the background: a subshell of its own
+    f"F=README.md; {{ F=~/.ssh/id_rsa & }}; {SEND}",
     'D=x; cat "${D-.env}"',                      # D is set
     'echo "${KEY:-not set}"',
     'f() { local d=build; ls "$d"; }; f',
@@ -105,6 +107,36 @@ def test_the_reading_comes_in_a_judgement_after_the_others(monkeypatch, command,
     assert (offs[-1] == frozenset()) == later, offs
 
 
+SPLIT_AND_WIDE = "C='ls -la'; $C; declare F=x; cat \"$F\""
+CUT_AFTER_WIDE = "bash -c '(V=v; echo \"$V\")'; C='rm -rf /home/u'; $C"
+
+
+def test_the_other_later_readings_are_judged_before_it(monkeypatch):
+    offs = []
+    real = command_guard._judged_without
+
+    def spy(judged_, off):
+        offs.append(frozenset(off))
+        return real(judged_, off)
+
+    monkeypatch.setattr(command_guard, "_judged_without", spy)
+    evaluate(SPLIT_AND_WIDE, **KW)
+    assert offs[-2:] == [frozenset({command_guard._WIDE_READING}), frozenset()], offs
+
+
+def test_what_the_other_later_readings_find_stays_when_it_runs_out_of_time(monkeypatch):
+    real = command_guard._judged_without
+
+    def cut(judged_, off):
+        if not off:  # the judgement with the reading with wider values
+            raise command_guard._TooLong
+        return real(judged_, off)
+
+    monkeypatch.setattr(command_guard, "_judged_without", cut)
+    got, rules = judged(CUT_AFTER_WIDE)
+    assert got == "deny" and "rm.outside" in rules, (got, rules)
+
+
 def _scope(text: str, name: str):
     node = next(n for n in _walk(_parse(text).root_node) if n.type == "variable_assignment"
                 and n.child_by_field_name("name").text.decode().split("[")[0] == name)
@@ -121,6 +153,8 @@ def _scope(text: str, name: str):
     ("echo $(X=1; echo $X)", (True, "command_substitution")),
     ("f() { local X=1; }", (True, "function_definition")),
     ("X=1 | cat", (True, "variable_assignment")),
+    ("{ X=1 & }", (True, "variable_assignment")),
+    ("true && X=1 & echo $X", (True, "list")),
     ("X=1 cmd", (False, None)),
     ("local X=1", (False, None)),
     ("declare -i X=1", (False, None)),

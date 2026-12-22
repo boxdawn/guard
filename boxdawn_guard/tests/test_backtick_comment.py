@@ -85,7 +85,9 @@ def test_these_readings_come_in_a_judgement_after_the_others(monkeypatch, comman
     monkeypatch.setattr(command_guard, "_judged_without", spy)
     evaluate(command, **KW)
     assert all(off >= command_guard._LATER_READINGS for off in offs[:-1]), offs
-    assert (offs[-1] == frozenset()) == later and (later or offs[-1] >= command_guard._LATER_READINGS), offs
+    # the last does them; only the reading with wider values, which these lines never ask for, would come after it
+    last_does_them = offs[-1] <= {command_guard._WIDE_READING}
+    assert last_does_them == later and (later or offs[-1] >= command_guard._LATER_READINGS), offs
 
 
 @pytest.mark.parametrize("text,expected", [

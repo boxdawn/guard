@@ -2263,7 +2263,9 @@ def _judged_twice(judged: Callable[[], Optional[Verdict]]) -> Optional[Verdict]:
     judgement reads scripts in its own time, so the reading with values split never takes the
     time the background reading needs. Each is used where it decides more (`_stronger_of`).
     The readings of `_LATER_READINGS` are left out of all these and done in a judgement after them,
-    where one would be done: what those find, and the time they take, come after."""
+    where one would be done: what those find, and the time they take, come after. Of those, the
+    reading with wider values comes last, in a judgement of its own: what the others find does not
+    wait for it, and a line that never asks for it is judged as before it was added."""
     verdict, seen = _judged_without(judged, {_BACKGROUND_READING, _SPLIT_READING} | _LATER_READINGS)
     if _BACKGROUND_READING in seen:
         verdict, more = _judged_again(verdict, judged, {_SPLIT_READING} | _LATER_READINGS)
@@ -2271,7 +2273,10 @@ def _judged_twice(judged: Callable[[], Optional[Verdict]]) -> Optional[Verdict]:
     if _SPLIT_READING in seen:
         verdict, more = _judged_again(verdict, judged, set(_LATER_READINGS))
         seen |= more
-    if seen & _LATER_READINGS:
+    if seen & (_LATER_READINGS - {_WIDE_READING}):
+        verdict, more = _judged_again(verdict, judged, {_WIDE_READING})
+        seen |= more
+    if _WIDE_READING in seen:
         verdict, _ = _judged_again(verdict, judged, set())
     return verdict
 
@@ -7211,12 +7216,12 @@ _VALUE_BOUNDS = frozenset({"subshell", "command_substitution", "process_substitu
 def _wide_scope(assignment: Node) -> tuple[bool, Optional[Node]]:
     """(holds, scope) for an assignment in the reading with wider values (`_WIDE_VALUES`): one that runs
     before what follows it in its shell, where `_straight_line` gives up. Its scope is the innermost
-    subshell (`( … )`, `$( … )`), pipeline stage or function body it is in; or none, the rest of the line,
-    in `{ … }`, an if, loop or case body, or after `||`, as if it ran. A declaration (`declare`, `typeset`,
-    `readonly`, `local` in a function) counts where its options leave the value as written. Not an
-    assignment in front of a command (`X=1 cmd $X` gives X to the command's environment only), to an
-    element (`X[0]=…`), nor `local` outside a function (bash refuses it). Only one more way the line may
-    run: a value taken where it does not hold makes that reading read more, never less."""
+    subshell (`( … )`, `$( … )`), pipeline stage, function body or command run in the background (`… &`) it is
+    in; or none, the rest of the line, in `{ … }`, an if, loop or case body, or after `||`, as if it ran. A
+    declaration (`declare`, `typeset`, `readonly`, `local` in a function) counts where its options leave the
+    value as written. Not an assignment in front of a command (`X=1 cmd $X` gives X to the command's
+    environment only), to an element (`X[0]=…`), nor `local` outside a function (bash refuses it). Only one
+    more way the line may run: a value taken where it does not hold makes that reading read more, never less."""
     name = assignment.child_by_field_name("name")
     if name is None or name.type != "variable_name":
         return _NOT_STRAIGHT
@@ -7243,8 +7248,8 @@ def _wide_scope(assignment: Node) -> tuple[bool, Optional[Node]]:
     while parent is not None:
         if parent.type in _VALUE_BOUNDS:
             return True, parent
-        if parent.type == "pipeline":
-            return True, child
+        if parent.type == "pipeline" or (child.next_sibling is not None and child.next_sibling.type == "&"):
+            return True, child  # `{ X=1 & }`: run in a subshell of its own
         child, parent = parent, parent.parent
     return True, None
 
