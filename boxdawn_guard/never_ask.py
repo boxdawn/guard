@@ -9,8 +9,10 @@ is refused. What it names goes on for one of two reasons:
 - `SNAPSHOT`: git rewriting the project's own files. `command_hook._undo_can_take` and a snapshot
   that holds every file decide it; without one it is refused.
 - `GOES_ON`: a write outside the project, and what is known only when it runs. People approve these
-  almost always. Refused all the same: a write to a dot folder of the home or a system folder, and
-  code the guard could not read that has words of a bulk delete or the like in it.
+  almost always. Refused all the same: a write to the home folder itself, a dot folder of it or a
+  system folder; what the guard could not read, when any word in it is one of taking something away
+  (`_GRAVE_WORDS`); `sudo` before a program not in `_SUDO`; and whatever runs in a container or on
+  another machine (`remote.run`), whose files no snapshot holds.
 
 An org's own rule that asks keeps asking: its question is not this user's to turn off.
 """
@@ -37,31 +39,40 @@ GOES_ON = _WRITES_OUTSIDE | _NOT_READ | {"redirect.runtime", "git.branch_delete"
 TOLD = ("questions are turned off (`never_ask`), so this is refused; do not look for another way to do it: "
         "tell the user what it is for and the exact command, for them to run if they want it")
 
-# Words of what cannot be taken back, looked for in the text of code the guard did not read.
-_GRAVE = re.compile(
-    r"""(?ix)
-    \brm\b [^;&|\n]*? \s["'\\,\[\s]*-(?:[a-z]*r[a-z]*\b|-recursive)
-    | \b(?:rd|rmdir)\b [^;&|\n]*? [\\/]s\b | \b(?:del|erase)\b [^;&|\n]*? /[sq]\b
-    | \b(?:remove-item|ri)\b [^;|\n]*? -r(?:ec|ecurse)?\b
-    | \brmtree\b | \brimraf\b | \brm_rf?\b | \bremove_dir_all\b | \brm(?:dir)?(?:sync)?\s*\([^)]*recursive
-    | \bfind\b [^;|\n]*? -delete\b | \bmkfs | \bdd\b [^;|\n]*? \bof= | \bshred\b | \bformat-volume\b
-    | \bdrop\s+(?:table|database|schema)\b | \btruncate\s+table\b | \bdelete\s+from\b | \bdropdb\b
-    | \bmigrate\s+(?:reset|fresh)\b | \bdb\s+(?:reset|push)\b | --accept-data-loss\b
-    | \bgit\b [^;&|\n]*? (?:\breset\b [^;&|\n]*? --hard | \bclean\b [^;&|\n]*? -[a-z]*[fdx]
-        | \bcheckout\b [^;&|\n]*? \s--(?=\s) | \brestore\b | \bstash\s+(?:drop|clear)\b
-        | \bpush\b [^;&|\n]*? (?:\s--force\b(?!-with-lease)|\s-f\b|\s--delete\b|\s--mirror\b))
-    | \bprune\b | \bdocker\b [^;&|\n]*? \b(?:rmi|volume\s+rm|down\b [^;&|\n]*? -v)\b
-    | \bterraform\b [^;&|\n]*? \b(?:destroy|apply)\b | \bkubectl\b [^;&|\n]*? \bdelete\b | \bhelm\b [^;&|\n]*? \buninstall\b
-    | \baws\b [^;&|\n]*? \b(?:rm|rb|delete-|terminate-) | \bgcloud\b [^;&|\n]*? \bdelete\b | \baz\b [^;&|\n]*? \bdelete\b
-    | \bmethod["']?\s*[:=]\s*["']delete\b | \breq(?:uest)?s?\s*(?:\.delete)?\(\s*["']delete\b | \brequests\.delete\b
-    | (?<!\w)-X\s*["']?delete\b
-    """)
+# What the guard did not read is refused when a word in it says something is taken away, whatever the
+# program: `$K delete`, `os.remove`, `dropDatabase`, `$CLEANUP`. Words, not whole commands, so that a
+# client not known here is caught too, and a long text takes no longer than its length.
+_GRAVE_WORDS = frozenset({
+    "rmtree", "rimraf", "unlink", "delete", "del", "remove", "drop", "dropdb", "destroy", "truncate", "purge", "wipe",
+    "erase", "flushall", "flushdb", "cleanup", "reset", "prune", "terminate", "shred", "mkfs", "userdel", "deluser",
+    "groupdel", "rmi", "rf",
+})
+# Words that say so only together, in one command.
+_GRAVE_TOGETHER = tuple(map(frozenset, (
+    ("rm", "recursive"), ("rm", "fr"), ("rm", "r"), ("rm", "*"), ("rm", "volume"), ("rm", "aws"), ("rb", "aws"),
+    ("ri", "recurse"), ("ri", "r"), ("rd", "s"), ("rmdir", "s"), ("format", "volume"), ("dd", "of"),
+    ("migrate", "fresh"), ("db", "push"), ("data", "loss"), ("manage", "flush"), ("update", "set"),
+    ("clean", "f"), ("clean", "fd"), ("clean", "fdx"), ("clean", "xdf"), ("clean", "force"), ("stash", "clear"),
+    ("push", "force"), ("push", "f"), ("push", "mirror"), ("checkout", "--"),
+    ("down", "v"), ("down", "volumes"), ("terraform", "apply"), ("tofu", "apply"), ("helm", "uninstall"),
+)))
+_COMMAND_END = re.compile(r"[;&|\n]+")
+_HUMP = re.compile(r"(?<=[a-z])(?=[A-Z])")
+_WORD = re.compile(r"[a-z]+|\*|(?<=\s)--(?=\s)")
+_LEASE = re.compile(r"--force-(?:with-lease|if-includes)")
+_SENT = frozenset({"http", "https", "requests", "curl", "post", "fetch", "socket"})
+_SUDO = frozenset({
+    "apt", "apt-get", "dnf", "yum", "pacman", "apk", "snap", "systemctl", "service", "journalctl", "docker", "podman",
+    "ls", "cat", "head", "tail", "grep", "ss", "lsof", "netstat", "ps", "du", "df", "stat", "find", "true", "-v", "-n",
+})
+_SUDO_RUNS = re.compile(r"\bsudo\s+(?:-[nEHS]+\s+)*([^\s;&|]+)")
 _SECRET = re.compile(r"""[^\s"'`;&|<>(){},=]+""")
 _QUOTED = re.compile(r"`([^`]*)`")
 _SYSTEM = re.compile(
     r"(?i)^(?:/(?:etc|usr|bin|sbin|lib|lib64|boot|dev|proc|sys|root|system|library|applications|opt|var/(?!tmp/|folders/))"
     r"(?:/|$)|/var/(?!tmp/|folders/)|(?:[a-z]:|/[a-z]|/mnt/[a-z])/(?:windows|program files[^/]*|programdata)(?:/|$))")
 _HOME_WORDS = r"(?:~|\$\{?HOME\}?|\$env:USERPROFILE|%USERPROFILE%)"
+_HOME_ITSELF = re.compile(rf"(?i)(?<![^\s\"'=]){_HOME_WORDS}[\\/]*(?=[\s\"';&|)]|$)")  # `cp -r x ~/`, `unzip -d ~`
 _GOES_TO = re.compile(r"""(?im)(?:^|[\s;&|({])(?:cd|chdir|pushd|sl|set-location|push-location|-C|--directory)\s+
                       (?:-\w+\s+|--\s+)*(["']?)([^"'\n;&|)]+)\1""", re.X)
 
@@ -80,37 +91,56 @@ def settled(verdict: Verdict, command: str, home: str) -> str:
         return "refused"
     if all(r in SNAPSHOT for r in rules):
         return "snapshot"
-    # In a container or on another machine: by what runs there. No snapshot holds that machine's files.
-    remote = "remote.run" in rules
-    if any(r not in GOES_ON for r in rules if r != "remote.run") or set(rules) == {"remote.run"}:
+    if any(r not in GOES_ON for r in rules):
         return "refused"
     places = [*verdict.places, *[None] * len(rules)]
     for rule, reason, place in zip(rules, verdict.reasons, places):
-        if rule in _WRITES_OUTSIDE and _guarded_place(reason, command, home):
+        if rule in _WRITES_OUTSIDE and (_guarded_place(reason, command, home) or rule == "dotnet.outside" and _grave(reason)):
             return "refused"
         if rule in _NOT_READ:
             # The command it is about where the line has more than one and it is shown whole, else the line.
-            whole = place is None or place[1].endswith("…") or rule == "parse.unreadable" or remote
+            whole = place is None or place[1].endswith("…") or rule == "parse.unreadable"
             part = command if whole else place[1]
-            if _GRAVE.search(part) or _names_a_secret(part):
+            if _grave(part) or _names_a_secret(part) or rule == "privilege.elevated" and not _sudo_is_plain(part):
                 return "refused"
     return "goes on"
+
+
+def _grave(text: str) -> bool:
+    for part in _COMMAND_END.split(_LEASE.sub(" ", text)):
+        words = set(_WORD.findall(_HUMP.sub(" ", part).lower()))
+        if words & _GRAVE_WORDS or any(pair <= words for pair in _GRAVE_TOGETHER):
+            return True
+        if "restore" in words and not ("staged" in words and "worktree" not in words):
+            return True
+        if words & {"environ", "printenv"} and words & _SENT:
+            return True
+    return False
+
+
+def _sudo_is_plain(text: str) -> bool:
+    names = _SUDO_RUNS.findall(text)
+    return bool(names) and all(n in _SUDO for n in names)
 
 
 def _guarded_place(reason: str, command: str, home: str) -> bool:
     """A write whose path, or a folder the line goes to, is one people do not mean to have changed."""
     paths = _QUOTED.findall(reason) + [m.group(2) for m in _GOES_TO.finditer(command)]
-    return any(_guarded(p, home) for p in paths)
+    return _HOME_ITSELF.search(command) is not None or any(_guarded(p, home) for p in paths)
 
 
 def _guarded(path: str, home: str) -> bool:
     p = re.sub(r"/+", "/", re.sub(rf"(?i)^{_HOME_WORDS}(?=[\\/]|$)", lambda _: home, path.strip()).replace("\\", "/"))
-    if _SYSTEM.match(p) or secret_files.is_secret(p):
+    p = p.rstrip("/") or "/"
+    homes = _homes(home)
+    if p == "/" or p.lower() in homes or re.fullmatch(r"(?i)[a-z]:", p) or secret_files.is_secret(p):
         return True
-    for h in _homes(home):
+    if _SYSTEM.match(p) and not any(p.lower().startswith(h + "/") for h in homes):  # a container's home is `/root`
+        return True
+    for h in homes:
         if p.lower().startswith(h + "/"):
             first, *rest = p[len(h) + 1:].split("/")
-            if first.startswith(".") and first != ".cache":
+            if first.startswith(".") and first not in (".cache", ".local"):
                 return True
             if [first.lower(), *(r.lower() for r in rest[:1])] in (["appdata", "roaming"], ["library", "launchagents"]):
                 return True
@@ -124,7 +154,7 @@ def _homes(home: str) -> set[str]:
 
 
 def _names_a_secret(text: str) -> bool:
-    return any(secret_files.is_secret(w) for w in _SECRET.findall(text) if not w.startswith("-"))
+    return any(secret_files.is_secret(w.lstrip("@")) for w in _SECRET.findall(text) if not w.startswith("-"))
 
 
 def refusal(verdict: Verdict) -> Verdict:
