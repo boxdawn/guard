@@ -1062,7 +1062,10 @@ def wider_last(read: Callable[[], list]) -> list:
         if any(_strength(v) == _strength_most for v, _ in judged) or not any(later for _, later in judged):
             return out
         rounds.last = True
-        return read()
+        try:
+            return read()
+        except Exception:  # noqa: BLE001 - this round only adds; it never costs what the first one decided
+            return out
     finally:
         _ROUNDS.reset(token)
 
@@ -1130,7 +1133,10 @@ def _in_time(judged: Callable[[], Optional[Verdict]], started: Optional[float],
         else:
             verdict, line.later, cuts = held
             hook_time.cuts += cuts
-        return verdict if verdict is None else _judged_later(verdict, line)
+        try:
+            return verdict if verdict is None else _judged_later(verdict, line)
+        except Exception:  # noqa: BLE001 - it only adds; it never costs what the other readings decided
+            return verdict
     except _TooLong:
         hook_time.cuts += 1
         verdict = _found_and_asked(line.found, _TOO_LONG, unattended)

@@ -154,6 +154,53 @@ HOSTS = {
 }
 
 
+def _with(payload, line):
+    return json.loads(json.dumps(payload).replace(json.dumps(WIDE)[1:-1], json.dumps(line)[1:-1]))
+
+
+def _answers(monkeypatch, capsys):
+    """What each of the six hosts answers for a line both shells ask about."""
+    line = f"{WIDE}; git reset --hard"
+    out = {}
+    for host, (main, payload) in HOSTS.items():
+        out[host] = _run(monkeypatch, capsys, main, _with(payload, line))
+    out["gemini"] = json.dumps(gemini_hook._decide_shell({"command": line}, "/work/proj"))
+    out["grok"] = json.dumps(command_hook._both_shells({
+        "tool_name": "Bash", "tool_input": {"command": line}, "cwd": "/work/proj", "permission_mode": "default",
+        command_hook._GROK_BOTH: [("Bash", ""), ("PowerShell", "")]}))
+    return out
+
+
+@pytest.mark.parametrize("broken", ["the second round", "adding them", "a judgement put off"])
+def test_a_failure_there_leaves_what_was_decided(monkeypatch, capsys, broken):
+    for module in (codex_hook, cursor_hook, agy_hook):
+        monkeypatch.setattr(module, "_SHELLS", ("Bash", "PowerShell"))
+    monkeypatch.setattr(agy_hook, "_nobody_asks", lambda cwd: False)
+    monkeypatch.setattr(command_hook, "evaluate_powershell", lambda command, **kw: evaluate("git reset --hard", **kw))
+    whole = _answers(monkeypatch, capsys)
+    assert all("reset" in whole[host] for host in ("cursor", "opencode", "agy", "gemini", "grok")), whole
+    failed = []
+
+    def fail(*a, **kw):
+        failed.append(1)
+        raise RuntimeError("broken")
+
+    if broken == "the second round":
+        decide = command_hook._decide
+
+        def second(payload, **kw):
+            rounds = command_guard._ROUNDS.get()
+            return fail() if rounds is not None and rounds.last else decide(payload, **kw)
+        monkeypatch.setattr(command_hook, "_decide", second)
+    elif broken == "adding them":
+        monkeypatch.setattr(command_guard, "_judged_later", fail)
+    else:
+        real = command_guard._judged_without
+        monkeypatch.setattr(command_guard, "_judged_without", lambda judged, off: real(judged, off) if off else fail())
+    assert _answers(monkeypatch, capsys) == whole
+    assert len(failed) >= 6
+
+
 @pytest.mark.parametrize("host", sorted(HOSTS))
 def test_one_shells_wider_reading_does_not_take_the_others_time(slow, monkeypatch, capsys, host):
     for module in (codex_hook, cursor_hook, agy_hook):
