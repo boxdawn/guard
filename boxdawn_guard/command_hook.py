@@ -552,7 +552,9 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
         return _search_without_secrets(tool, tool_input, payload.get("cwd"), droid)
     never = None
     if alone and payload.get(_NEVER_ASK) is True and verdict.decision == "ask":
-        never = never_ask.settled(verdict, tool_input.get("command") or "", where["home"])
+        judging = evaluate if tool == "Bash" else evaluate_powershell
+        never = never_ask.settled(verdict, tool_input.get("command") or "", where["home"], lambda text: judging(
+            text, known_env=known_env, started=hook_time.started(), **where), tool == "PowerShell")
     if never == "goes on":
         judgment_log.record(data_dir, verdict, tool=tool, went_on=True)
         if tool == "Bash":
