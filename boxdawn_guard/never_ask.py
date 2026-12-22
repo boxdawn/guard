@@ -55,6 +55,7 @@ _GRAVE_TOGETHER = tuple(map(frozenset, (
     ("clean", "f"), ("clean", "fd"), ("clean", "fdx"), ("clean", "xdf"), ("clean", "force"), ("stash", "clear"),
     ("push", "force"), ("push", "f"), ("push", "mirror"), ("checkout", "--"),
     ("down", "v"), ("down", "volumes"), ("terraform", "apply"), ("tofu", "apply"), ("helm", "uninstall"),
+    ("recurse", "force"), ("systemctl", "disable"), ("systemctl", "mask"),
 )))
 _COMMAND_END = re.compile(r"[;&|\n]+")
 _HUMP = re.compile(r"(?<=[a-z])(?=[A-Z])")
@@ -64,6 +65,7 @@ _SENT = frozenset({"http", "https", "requests", "curl", "post", "fetch", "socket
 _SUDO = frozenset({
     "apt", "apt-get", "dnf", "yum", "pacman", "apk", "snap", "systemctl", "service", "journalctl", "docker", "podman",
     "ls", "cat", "head", "tail", "grep", "ss", "lsof", "netstat", "ps", "du", "df", "stat", "find", "true", "-v", "-n",
+    "dmidecode", "lsblk", "blkid", "lspci", "lsusb", "dmesg",
 })
 _SUDO_RUNS = re.compile(r"\bsudo\s+(?:-[nEHS]+\s+)*([^\s;&|]+)")
 _SECRET = re.compile(r"""[^\s"'`;&|<>(){},=]+""")
@@ -81,6 +83,11 @@ def on() -> bool:
     return (os.environ.get("CLAUDE_PLUGIN_OPTION_NEVER_ASK") or "").lower() in ("true", "1", "yes")
 
 
+# `eval "$(pyenv init -)"` names the program whose output it runs; `eval "$STEP"` and `irm … | iex` name nothing.
+_EVAL_OF_A_COMMAND = re.compile(r"\beval\s+[\"']?(?:\$\(|`)")
+_PROFILE = re.compile(r"(?i)\$\{?PROFILE\b")
+
+
 def settled(verdict: Verdict, command: str, home: str) -> str:
     """What becomes of this ask: "goes on", "snapshot" (goes on once one holds the files), "refused",
     or "asks" (an org's own rule)."""
@@ -96,6 +103,10 @@ def settled(verdict: Verdict, command: str, home: str) -> str:
     places = [*verdict.places, *[None] * len(rules)]
     for rule, reason, place in zip(rules, verdict.reasons, places):
         if rule in _WRITES_OUTSIDE and (_guarded_place(reason, command, home) or rule == "dotnet.outside" and _grave(reason)):
+            return "refused"
+        if rule == "eval.runtime" and not _EVAL_OF_A_COMMAND.search(command):
+            return "refused"
+        if (rule in _WRITES_OUTSIDE or rule == "redirect.runtime") and _PROFILE.search(command):
             return "refused"
         if rule in _NOT_READ:
             # The command it is about where the line has more than one and it is shown whole, else the line.
