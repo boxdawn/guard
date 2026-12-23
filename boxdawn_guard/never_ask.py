@@ -104,7 +104,8 @@ _ROWS_CHANGED = re.compile(r"(?i)\bdelete\s+from\b|\bupdate\s+[^\s;]+\s+set\b|\.
 # What gives a variable a value the assignments read do not: `read -r CMD`, `mapfile -t CMDS`, `${CMD:=…}`, and
 # `CMD=` in a text the line writes to a file it loads or gives to `eval`.
 _READS_INTO = (r"\b(?:read|mapfile|readarray|getopts|printf\s+-v)\b(?:'[^'\n]{{0,400}}'|\"[^\"\n]{{0,400}}\"|[^;&|\n'\"]){{0,400}}?"
-               r"(?<![\w${{]){0}(?!\w)|(?<![\w${{-]){0}\+?=|\$\{{{0}:?=")
+               r"(?<![\w${{]){0}(?!\w)|\b(?:read|mapfile|readarray|getopts|printf\s+-v)\b[^;&|\n]{{0,400}}?(?<![\w${{]){0}(?!\w)|"
+               r"(?<![\w${{-]){0}\+?=|\$\{{{0}:?=")
 _SENT = frozenset({"http", "https", "requests", "curl", "post", "fetch", "socket"})
 _SUDO = frozenset({
     "apt", "apt-get", "dnf", "yum", "pacman", "apk", "snap", "systemctl", "service", "journalctl", "docker", "podman",
