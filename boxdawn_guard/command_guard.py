@@ -7589,6 +7589,11 @@ class _Judge:
                 self.flag("deny", "cloud.delete", f"`aws {service} {op}` deletes cloud resources")
         elif name in ("gcloud", "az") and "delete" in words:
             self.flag("deny", "cloud.delete", f"`{name} … delete` deletes cloud resources")
+        elif name in ("gcloud", "gsutil") and (said := _google_storage_delete(name, words)):
+            if "rsync" in said:
+                self.flag("ask", "cloud.delete", f"`{said}` deletes files the source does not have")
+            else:
+                self.flag("ask", "cloud.delete", f"`{said}` deletes data in Google Cloud Storage")
         elif kind == "docker" and (words[:2] in (["system", "prune"], ["volume", "prune"],
                                                   ["volume", "rm"], ["image", "prune"])):
             self.flag("ask", "docker.prune", f"`{name}` prune removes data")
@@ -7932,7 +7937,7 @@ _HANDLERS = {
     "rsync": _Judge._rsync, "curl": _Judge._saves, "wget": _Judge._saves,
     "terraform": _Judge._infra, "tofu": _Judge._infra, "pulumi": _Judge._infra,
     "kubectl": _Judge._infra, "helm": _Judge._infra, "aws": _Judge._infra,
-    "gcloud": _Judge._infra, "az": _Judge._infra, "docker": _Judge._infra,
+    "gcloud": _Judge._infra, "gsutil": _Judge._infra, "az": _Judge._infra, "docker": _Judge._infra,
     "adb": _Judge._device, "fastboot": _Judge._device,
     "awk": _Judge._awk, "gawk": _Judge._awk, "mawk": _Judge._awk, "nawk": _Judge._awk,
     "wsl": _Judge._wsl, "docker-compose": _Judge._infra,
@@ -10728,6 +10733,41 @@ def _strip_cluster(args: list[Value], takes_value: set[str]) -> list[Value]:
 
 
 _DOCKER_LIKE = {"podman": "docker", "podman-compose": "docker-compose"}
+# Options of `gcloud` and `gsutil` that take the next word, and the words `gsutil` takes for `rm` and `rb`.
+_GCLOUD_VALUES = frozenset({
+    "--project", "--account", "--configuration", "--format", "--flatten", "--verbosity", "--billing-project",
+    "--impersonate-service-account", "--access-token-file", "--flags-file", "--trace-token",
+})
+_GSUTIL_VALUES = frozenset({"-o", "-h", "-i", "-u", "--impersonate-service-account", "--trace-token", "--perf-trace-token"})
+_GSUTIL_DELETES = frozenset({
+    "rm", "del", "delete", "remove", "rb", "deletebucket", "removebucket", "removebuckets", "rmdir",
+})
+
+
+def _google_storage_delete(name: str, words: list[str]) -> Optional[str]:
+    """`gcloud storage rm`, `gsutil -m rm`, `gsutil rb`, and the `rsync` of both with the option that deletes what
+    the source lacks, unless it is a dry run. The command as said, or None."""
+    valued = _GSUTIL_VALUES if name == "gsutil" else _GCLOUD_VALUES
+    rest = _strip_options(words, valued)
+    if name == "gcloud":
+        if rest[:1] in (["alpha"], ["beta"]):
+            rest = _strip_options(rest[1:], valued)
+        if rest[:1] != ["storage"]:
+            return None
+        rest = _strip_options(rest[1:], valued)
+    if not rest or "--help" in words:
+        return None
+    said = f"{name} {rest[0]}" if name == "gsutil" else f"gcloud storage {rest[0]}"
+    if rest[0] in (_GSUTIL_DELETES if name == "gsutil" else ("rm",)):
+        return said
+    if rest[0] != "rsync":
+        return None
+    if name == "gcloud":
+        deletes = "--delete-unmatched-destination-objects"
+        return f"{said} {deletes}" if deletes in rest and "--dry-run" not in rest else None
+    # `-rd`, `-dx <pattern>`: letters up to one that takes a value
+    letters = {c for w in rest[1:] if re.match("-[A-Za-z]", w) for c in re.split("[axyj]", w[1:])[0]}
+    return f"{said} -d" if "d" in letters and "n" not in letters else None
 
 
 def _removes_volumes(name: str, kind: str, words: list[str]) -> Optional[str]:
