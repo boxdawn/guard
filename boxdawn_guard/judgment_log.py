@@ -124,6 +124,7 @@ RULES = {
     "script.too_slow": "a script that takes too long to read",
     "secret.read": "a secret file read",
     "secret.send": "a secret file sent out",
+    "secret.commit": "a real-looking key or secret file about to go into git",
     "device.app_data": "adb uninstall removing an app and its data",
     "device.wipe": "fastboot -w wiping a device",
     "device.flash": "fastboot overwriting a device partition",

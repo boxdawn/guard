@@ -508,11 +508,15 @@ def _judged_powershell_once(command: str, *, cwd: str, home: str, rules: Command
     if escalated:
         decision = "deny"
         judge.reasons.append("nobody is present to approve it")
-    verdict = Verdict(decision, tuple(judge.reasons), tuple(judge.findings), escalated)
+    verdict = Verdict(decision, tuple(judge.reasons), tuple(judge.findings), escalated,
+                      commits=tuple(dict.fromkeys(judge.commits)))
     _noted_in_time(verdict)
     if cut:
         raise _TooLong
     return verdict
+
+
+_COMMAND_END = re.compile(r"[;|\n]|&&")
 
 
 class _PowerShell:
@@ -564,6 +568,7 @@ class _PowerShell:
         if tree["errors"]:
             j.flag("ask", "parse.unreadable", "the PowerShell syntax could not be read")
         outer = (self.env, j.workdirs, self.aliases, self.text, j.known_changed, j.line_changed, j.line_text)
+        outer_folder = (j.here, j.starts_in, j.moves)
         self.text = text
         commands = tree["commands"]
         self.env = self._collect_env(tree)
@@ -590,6 +595,10 @@ class _PowerShell:
                 except Exception:  # noqa: BLE001 - it only adds an ask
                     saved = []
                 self._note_redirects(tree, c["start"])  # `'…' > x.ps1; .\x.ps1`
+                j.here = c["start"]
+                if depth == 0:
+                    end = _COMMAND_END.search(_code_only(text), j.here) if _canonical(c["name"]) == "git" else None
+                    j.spot = (j.here, end.start() if end else len(text))
                 self._command(c, depth)
                 self._as_alias(c, depth)
                 name = _canonical(c["name"])
@@ -629,6 +638,7 @@ class _PowerShell:
                 self._writes(self._value(w["to"], w["start"]), "output")
         finally:
             self.env, j.workdirs, self.aliases, self.text, j.known_changed, j.line_changed, j.line_text = outer
+            j.here, j.starts_in, j.moves = outer_folder
             self.commands_now, self.redirects_left = written
 
     def _changed(self) -> frozenset:
@@ -877,9 +887,11 @@ class _PowerShell:
     def _collect_workdirs(self, commands: list, depth: int = 0) -> list:
         j = self.j
         dirs = list(j.workdirs) if depth and j.workdirs else [j.cwd]
+        j.starts_in, j.moves = j._folder_here() if depth else j.cwd, []
         pushed = False
         for c in commands:
             if _canonical(c["name"]) in ("pop-location", "popd"):
+                j.moves.append((c["start"], (0, sys.maxsize), "-"))
                 if not pushed:
                     dirs.append(None)  # back to a folder an earlier line put on the stack
                 continue  # else back to one the line was in
@@ -887,6 +899,7 @@ class _PowerShell:
             if targets is None:
                 continue
             pushed = pushed or _canonical(c["name"]) == "push-location"
+            j.moves.append((c["start"], (0, sys.maxsize), targets[0] if len(targets) == 1 else None))
             for t in targets:
                 if t is None:
                     dirs.append(None)

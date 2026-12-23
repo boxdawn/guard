@@ -1237,6 +1237,15 @@ class Verdict:
     # Beside each reason, on a line of more than one command: which one it is about,
     # ((line number or None, its text), or None). Local only, like `reasons`.
     places: tuple[Optional[tuple[Optional[int], str]], ...] = ()
+    # Each `git add` and `git commit`: (the folder it runs in, which, its words, where in the line the
+    # command it is in starts and ends), for the hook to look at what goes into git (`commit_secrets`).
+    # Local only.
+    commits: tuple[tuple[str, str, tuple, tuple[int, int]], ...] = ()
+
+    def with_secret_commit(self, reason: str) -> "Verdict":
+        """Refused for a secret that would go into git, whatever else was found."""
+        return Verdict("deny", (reason, *self.reasons), (Finding("secret.commit", "deny"), *self.findings),
+                       places=(None, *self.places) if self.places else ())
 
 
 # Stable ids (SARIF: rule ids SHALL be stable). Retire an id, never reuse it.
@@ -1254,7 +1263,7 @@ RULE_IDS = frozenset({
     "git.reset_hard", "git.clean", "git.branch_delete", "git.rewrite_history",
     "db.destructive", "db.runtime", "db.file",
     "iac.destroy", "k8s.delete", "helm.uninstall", "s3.rm", "s3.rb", "cloud.delete",
-    "docker.prune", "secret.read", "secret.send", "link.same_command", "rm.filtered_recurse",
+    "docker.prune", "secret.read", "secret.send", "secret.commit", "link.same_command", "rm.filtered_recurse",
     "tar.outside", "unzip.outside", "rsync.outside", "rsync.delete", "dotnet.outside",
     "device.app_data", "device.wipe", "device.flash", "wsl.unregister",
     "db.reset", "git.discard_changes", "git.stash_drop", "git.stash", "git.alias", "git.config_command", "rm.history", "iac.auto_approve",
@@ -1514,7 +1523,7 @@ def _stronger_of(first: Verdict, folded: Verdict) -> Verdict:
                        first.reasons[:n] + tuple(folded.reasons[i] for i in added) + first.reasons[n:],
                        first.findings + tuple(folded.findings[i] for i in added), first.escalated, first.grep_ends,
                        first_places[:n] + tuple(folded_places[i] for i in added) + first_places[n:]
-                       if first.places or folded.places else ())
+                       if first.places or folded.places else (), first.commits)
     # Each reason stays beside its finding and place: the folded reading's, then what the
     # first had that the folded one did not, then the folded "nobody is present", if any.
     def places(v: Verdict) -> tuple:
@@ -1534,7 +1543,7 @@ def _stronger_of(first: Verdict, folded: Verdict) -> Verdict:
     kept_places = tuple(p for _, _, p in told) + tuple(p for _, p in tail)
     return Verdict(folded.decision, tuple(r for r, _, _ in told) + tuple(r for r, _ in tail),
                    tuple(f for _, f, _ in told), folded.escalated, first.grep_ends,
-                   kept_places if first.places or folded.places else ())
+                   kept_places if first.places or folded.places else (), first.commits)
 
 
 def _strength(v: Verdict) -> tuple[int, bool]:
@@ -2411,6 +2420,13 @@ def _evaluate_once(command: str, *, cwd: str, home: str, rules: CommandRules,
                                               unattended=unattended, known_env=known_env))
 
 
+def _in_letters(command: str, commits: list) -> tuple:
+    """`Verdict.commits` with places in the line's letters, not bytes."""
+    raw = command.encode("utf-8", "replace")
+    return tuple(dict.fromkeys((*c[:3], tuple(len(raw[:at].decode("utf-8", "replace")) for at in c[3]))
+                               for c in commits))
+
+
 def _judged_once(command: str, *, cwd: str, home: str, rules: CommandRules,
                  unattended: bool = False, known_env: dict[str, str] | None = None) -> Verdict:
     judge = _Judge(cwd=cwd, home=home, rules=rules, known_env=dict(known_env or {}), reads_scripts=True)
@@ -2428,7 +2444,7 @@ def _judged_once(command: str, *, cwd: str, home: str, rules: CommandRules,
         judge.reasons.append("nobody is present to approve it")
     places = (judge.places + [None] * len(judge.reasons))[:len(judge.reasons)]
     verdict = Verdict(decision, tuple(judge.reasons), tuple(judge.findings), escalated,
-                      tuple(sorted(set(judge.grep_ends))), tuple(places))
+                      tuple(sorted(set(judge.grep_ends))), tuple(places), _in_letters(command, judge.commits))
     _noted_in_time(verdict)
     if cut:
         raise _TooLong
@@ -2732,6 +2748,14 @@ class _Judge:
     real_paths: dict = field(default_factory=dict)  # where paths lead, for the OpenCode check (`_opencode_change`)
     secret_answers: dict = field(default_factory=dict)  # `_is_secret`'s, by its question
     grep_ends: list[int] = field(default_factory=list)
+    commits: list[tuple] = field(default_factory=list)  # `Verdict.commits`
+    # For `commits`: the command judged now, where it starts in the code read now, and in the line typed
+    # here where it (or the one that runs this code) starts and ends; the folder this code starts in, and
+    # each `cd` in it: (where, where what it holds for starts and ends, the folder or None or "-").
+    here: int = 0
+    spot: tuple[int, int] = (0, 0)
+    starts_in: Optional[str] = None
+    moves: list = field(default_factory=list)
     fetched: list = field(default_factory=list)  # [(keys of a file this line downloaded, the name shown)]
     fetch_said: set = field(default_factory=set)
     fetch_looks: int = 0
@@ -3086,7 +3110,7 @@ class _Judge:
         if depth == 0:
             self.point_at_part = sum(n.type == "command" for n in _walk(root)) > 1
         outer = (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text, self.arrays,
-                 self.env_split)
+                 self.env_split, self.here, self.starts_in, self.moves)
         self.line_text = text
         self.pipe_text = {}
         self.arrays = None
@@ -3114,7 +3138,7 @@ class _Judge:
                     name_split = _split_values(text, root, self.env_split)
         finally:
             (self.env, self.workdirs, self.piped, self.loops_ok, self.pipe_text, self.line_text, self.arrays,
-             self.env_split) = outer
+             self.env_split, self.here, self.starts_in, self.moves) = outer
         # each not done in a judgement of the line without it (`_judged_twice`)
         if split is not None and not _noted(_SPLIT_READING):
             self._read_split(split, depth, start)
@@ -3179,6 +3203,9 @@ class _Judge:
                 self.at = _statement(node)
             try:
                 if node.type == "command":
+                    self.here = node.start_byte
+                    if depth == 0:
+                        self.spot = (node.start_byte, node.end_byte)
                     self._command(node, depth)
                 elif node.type == "variable_assignment":  # `BASH_ALIASES[q]=…` defines an alias
                     for name, text in _bash_aliases_made(node, self._value_bytes) or ():
@@ -3758,6 +3785,8 @@ class _Judge:
         """`cd` moves where relative paths point. Order is not tracked, so a
         relative path is judged against every directory the line may be in.
         Code nested in `bash -c` or `eval` starts where the line around it is."""
+        self.starts_in = self._folder_here() if depth else self.cwd
+        self.moves = []
         self.workdirs = list(dict.fromkeys(self.workdirs)) if depth and self.workdirs else [self.cwd]
         # With CDPATH set, `cd etc` may go to a folder named in it rather than one here. A line
         # nested in `bash -c` keeps what the line around it set.
@@ -3772,6 +3801,8 @@ class _Judge:
             if name0 == "command" and any(a in ("-v", "-V") for a in args0[:2]):
                 continue  # `command -v cd` looks cd up; it does not run it
             name, args = self._final(name0, args0)  # `command cd ..`, `builtin cd ..`
+            if name == "popd":
+                self.moves.append((node.start_byte, _own_shell(node), "-"))
             if name in ("cd", "pushd"):
                 operands, i = [], 0
                 while i < len(args):
@@ -3784,6 +3815,9 @@ class _Judge:
                     elif a is None or a == "-" or not a.startswith("-"):
                         operands.append(a)
                     i += 1
+                to = operands[-1] if operands else "~"
+                self.moves.append((node.start_byte, _own_shell(node), None if to is None or re.search(
+                    r"[*?\[]", to) else self.home if to == "~" else to))
                 # `cd sub && make && cd -`: after a cd that ran in the same `&&` chain, the folder
                 # before is one already counted here. Elsewhere (`cd /nope; cd -`) it is not known.
                 back = operands[-1:] in (["-"], ["~-"]) and not sets_oldpwd and any(
@@ -3817,6 +3851,20 @@ class _Judge:
                     where = self._cdpath_folder(value, target)
                     if where is not None:
                         self.workdirs.append(where)
+
+    def _folder_here(self) -> Optional[str]:
+        """The folder the command judged now runs in, each `cd` before it taken to work; None: not known."""
+        now, before = self.starts_in, None
+        for at, (start, end), to in sorted(self.moves, key=lambda m: m[0]):
+            if at >= self.here or not start <= self.here < end:
+                continue
+            if to == "-":
+                now, before = before, now
+            elif to is None or now is None and not re.match(r"[/~]|[A-Za-z]:", to):
+                now, before = None, now
+            else:
+                now, before = self._absolute(to, now or self.cwd), now
+        return now
 
     def _cdpaths_around(self) -> list[Value]:
         """CDPATH as this command starts, when it is set."""
@@ -6334,6 +6382,14 @@ class _Judge:
             # The alias is judged as what it stands for, and the name as written still is:
             # a `git-<name>` program on PATH comes before an alias.
             self._git_inline_config(name, configs, sub, rest, depth)
+        if sub in ("add", "stage", "commit") and not git_dir_set and not any(
+                a is not None and a.startswith("--work-tree") for a in args[:i]):
+            folder = self._folder_here()
+            for d in moved:
+                folder = None if d is None or folder is None else self._absolute(d, folder)
+            if folder is not None:
+                self.commits.append((self._native(folder), "commit" if sub == "commit" else "add",
+                                     tuple(None if a is None else self._native(a) for a in rest), self.spot))
         flags = _short_flags(rest)
         if sub == "config":
             self._git_config(rest, depth)
@@ -7299,6 +7355,15 @@ _NOT_STRAIGHT = (False, None)
 _SETS_IFS = re.compile(rb"\{IFS\}|-\w*p\s*IFS\b")
 _SETS_OLDPWD = re.compile(rb"PWD|\b(?:read|mapfile|readarray|printf|declare|typeset|local|export|readonly|eval|"
                           rb"source|let|unset)\b|(?:^|[;&|(]\s*)\.\s")
+
+
+def _own_shell(cd: Node) -> tuple[int, int]:
+    """Where what a `cd` changes holds: the subshell, pipeline or function it is in, else everywhere."""
+    node = cd.parent
+    while node is not None and node.type not in ("subshell", "command_substitution", "process_substitution",
+                                                 "pipeline", "function_definition"):
+        node = node.parent
+    return (0, sys.maxsize) if node is None else (node.start_byte, node.end_byte)
 
 
 def _straight_line(assignment: Node) -> tuple[bool, Optional[Node]]:

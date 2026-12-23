@@ -50,6 +50,17 @@ _TABLE = (
     ("`{}` code names the secret file `{}`", "`{0}`: 코드에 비밀 파일 이름이 있습니다: `{1}`"),
     ("a secret file `{}` is fed to a command that sends it out", "비밀 파일이 밖으로 보내는 명령에 들어갑니다: `{0}`"),
     ("the secret file `{}` is read through a redirect", "리다이렉트로 비밀 파일을 읽습니다: `{0}`"),
+    ("`git {}` would put a real-looking {} key into git, from `{}`: take it out, or list the file in `.gitignore` "
+     "and `git rm --cached` it if it is staged; if it belongs in git, the person can run this in their own terminal",
+     "`git {0}`: 진짜로 보이는 {1} 키가 git 에 들어갑니다: `{2}`. 키를 빼거나, 그 파일을 `.gitignore` 에 넣고 "
+     "이미 올라가 있으면 `git rm --cached` 로 내리세요. "
+     "일부러 넣는 것이면 사용자가 자기 터미널에서 직접 실행하면 됩니다"),
+    ("`git {}` would put real-looking secret values into git, from `{}`: take it out, or list the file in "
+     "`.gitignore` and `git rm --cached` it if it is staged; if it belongs in git, the person can run this in their "
+     "own terminal",
+     "`git {0}`: 진짜로 보이는 비밀 값이 git 에 들어갑니다: `{1}`. 값을 빼거나, 그 파일을 `.gitignore` 에 넣고 "
+     "이미 올라가 있으면 `git rm --cached` 로 내리세요. "
+     "일부러 넣는 것이면 사용자가 자기 터미널에서 직접 실행하면 됩니다"),
     ("a secret file is sent out through a pipe", "파이프로 비밀 파일을 밖으로 보냅니다"),
     ("`{}` sends what a secret file holds out", "`{0}`: 비밀 파일 내용을 밖으로 보냅니다"),
     ("`xargs` is handed a secret file `find` listed", "`xargs`: `find` 가 찾은 비밀 파일을 받습니다"),
