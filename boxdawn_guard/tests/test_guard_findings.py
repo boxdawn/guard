@@ -32,6 +32,9 @@ def _flag_rule_ids() -> list[str]:
                 arg = node.args[1]
                 assert isinstance(arg, ast.Constant) and isinstance(arg.value, str), ast.dump(arg)
                 ids.append(arg.value)
+            elif isinstance(node, ast.Call) and getattr(node.func, "id", None) == "Finding" and \
+                    isinstance(node.args[0], ast.Constant):
+                ids.append(node.args[0].value)
     return ids
 
 

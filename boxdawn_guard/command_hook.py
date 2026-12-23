@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import sys
 
-from boxdawn_guard import block_log, copilot_hook, hook_time, judgment_log, messages_ko, secret_files, undo
+from boxdawn_guard import block_log, commit_secrets, copilot_hook, hook_time, judgment_log, messages_ko, secret_files, undo
 from boxdawn_guard.command_guard import Verdict, evaluate, evaluate_file_tool, wider_last
 from boxdawn_guard.rules_bundle import load_stored
 from boxdawn_guard.powershell_guard import evaluate_powershell
@@ -520,6 +520,7 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
     else:
         verdict = _last_verdict = (evaluate if tool == "Bash" else evaluate_powershell)(
             tool_input["command"], known_env=known_env, started=hook_time.started(), **where)
+        verdict = _last_verdict = _secret_kept_out(verdict, tool_input["command"])
         # Asked with undo off too while copies taken when it was on are still there to go back to.
         if _UNDO_RESTORE.search(tool_input["command"]) and _copies_to_go_back_to(payload, data_dir) and \
                 (verdict is None or verdict.decision != "deny"):
@@ -568,6 +569,20 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
             _for_droid(verdict.reasons, payload) if droid else
             _named_as(verdict.reasons, _CODEX_PATCH) if tool == _CODEX_PATCH else verdict.reasons, verdict.places),
     }}
+
+
+def _secret_kept_out(verdict: Verdict | None, command: str) -> Verdict | None:
+    """The verdict, or a deny where the line would put a real key into git (`commit_secrets`). A look
+    that fails changes nothing: it is a help, and `git add` is not a danger by itself."""
+    if verdict is None or not verdict.commits or verdict.decision == "deny":
+        return verdict
+    started = hook_time.started()
+    try:
+        why = commit_secrets.reason(verdict.commits, command,
+                                    None if started is None else started + hook_time.LINE_SECONDS)
+    except Exception:  # noqa: BLE001
+        return verdict
+    return verdict if why is None else verdict.with_secret_commit(why)
 
 
 def _both_shells(payload: dict) -> dict | None:
