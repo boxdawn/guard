@@ -22,6 +22,8 @@ def _settled(command, home=HOME, cwd=CWD):
     def judge(text):
         return evaluate(text, cwd=cwd, home=home, rules=default_command_rules())
     v = judge(command)
+    if v.decision == "deny":
+        return "refused"  # by the guard itself, with the setting on or off
     assert v.decision == "ask", (command, v)
     return never_ask.settled(v, command, judge, home=home, cwd=cwd)
 
