@@ -304,7 +304,8 @@ def evaluate_powershell(command: str, *, cwd: str, home: str, rules: CommandRule
 
     `started`: as for `command_guard.evaluate`, the line is decided within its time."""
     return _in_time(lambda: _evaluate_powershell(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
-                                                 known_env=known_env, parse=parse), started, unattended)
+                                                 known_env=known_env, parse=parse), started, unattended,
+                    ("PowerShell", command, cwd, home, unattended))
 
 
 def _evaluate_powershell(command: str, *, cwd: str, home: str, rules: CommandRules,

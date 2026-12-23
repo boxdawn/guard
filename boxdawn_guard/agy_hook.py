@@ -275,6 +275,7 @@ def decide(payload: dict) -> dict | None:
     _as_guard()
     # Here, not at the top: `main` has to answer for a failure to load the rules code.
     from boxdawn_guard import command_hook
+    from boxdawn_guard.command_guard import wider_last
 
     def judge(tool: str, tool_input: dict, mode: str = "default") -> dict:
         return _said(command_hook.decide({"tool_name": tool, "tool_input": tool_input, "cwd": cwd,
@@ -307,7 +308,8 @@ def decide(payload: dict) -> dict | None:
             return _said(command_hook.decide({"tool_name": "Bash", "tool_input": {
                 "command": "python3 -c " + shlex.quote(script)}, "cwd": where, "permission_mode": mode}))
 
-        said_all = [(script, judge_script(script), command_hook.last_rules()) for script in scripts]
+        said_all = wider_last(lambda: [(script, judge_script(script), command_hook.last_rules())
+                                       for script in scripts])
         for _, said, rules in said_all:
             if said.get("permissionDecision") == "deny" or \
                     said.get("permissionDecision") == "ask" and rules & _HELD_RULES:
@@ -324,12 +326,18 @@ def decide(payload: dict) -> dict | None:
     if not isinstance(command, str):
         return _deny("Boxdawn guard: Antigravity sent no command to judge; refusing")
     from boxdawn_guard.codex_hook import counted_asks
-    by_shell = []
-    for shell in _SHELLS:
-        said = judge(shell, {"command": command})
-        if said.get("permissionDecision") == "deny":
-            return _deny(said.get("permissionDecisionReason"))
-        by_shell.append((shell, said, command_hook.last_rules()))
+
+    def read() -> list:
+        by_shell = []
+        for shell in _SHELLS:
+            by_shell.append((shell, judge(shell, {"command": command}), command_hook.last_rules()))
+            if by_shell[-1][1].get("permissionDecision") == "deny":
+                break
+        return by_shell
+
+    by_shell = wider_last(read)
+    if by_shell[-1][1].get("permissionDecision") == "deny":
+        return _deny(by_shell[-1][1].get("permissionDecisionReason"))
     held = _persons_own(command)
     if held:
         return held

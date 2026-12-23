@@ -75,10 +75,13 @@ def decide(payload: dict) -> dict:
     if not isinstance(command, str):
         return _answer("deny", "Boxdawn guard: Grok Build sent no command to judge; refusing")
     from boxdawn_guard.codex_hook import counted_asks
-    by_shell = []
-    for shell in _SHELLS:
+    from boxdawn_guard.command_guard import wider_last
+
+    def judge(shell: str) -> tuple[str, dict, frozenset]:
         out = command_hook.decide({"tool_name": shell, "tool_input": {"command": command}, "cwd": project})
-        by_shell.append((shell, (out or {}).get("hookSpecificOutput", {}), command_hook.last_rules()))
+        return shell, (out or {}).get("hookSpecificOutput", {}), command_hook.last_rules()
+
+    by_shell = wider_last(lambda: [judge(shell) for shell in _SHELLS])
     for _, said, _ in by_shell:
         if said.get("permissionDecision") == "deny":
             return _answer("deny", said.get("permissionDecisionReason"))
