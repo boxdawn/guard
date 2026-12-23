@@ -217,10 +217,18 @@ _NO_SEMICOLON_AFTER = frozenset({b"then", b"else", b"do", b"if", b"elif", b"whil
 def _folds(root) -> list:
     """Line breaks the grammar read as blanks inside one command: (the child before, offset in
     the text). The offset is None for a break that ends a line holding `<<`, whose here-document
-    starts right after it: that one is not read as `;`, and `run` asks."""
+    starts right after it: that one is not read as `;`, and `run` asks. A line break right before a
+    backslash (`ls` ⏎ `\\rm -rf ~`) the grammar takes into the word it starts."""
     data, base = root.text, root.start_byte
     spots = []
     for node in _walk(root):
+        if node.type == "word" and node.text[:1] == b"\n":
+            before = _before_in_command(node)
+            if before is not None:
+                at = node.start_byte - base
+                line = data[data.rfind(b"\n", 0, at) + 1:at].replace(b"<<<", b"")  # a here-string has no lines
+                spots.append((before, None if b"<<" in line else at + base))
+            continue
         if node.type not in _FOLD_NODES:
             continue
         for a, b in zip(node.children, node.children[1:]):
@@ -234,6 +242,22 @@ def _folds(root) -> list:
             line = data[data.rfind(b"\n", 0, at) + 1:at]
             spots.append((a, None if _HEREDOC.search(line.decode("utf-8", "replace")) else at + base))
     return spots
+
+
+def _before_in_command(word):
+    """What stands before `word` in the command or redirect it is in; None when it starts that, is no part of
+    one (`case x in` ⏎ `\\a)`), or stands after a here-document's mark, where the line break starts the text."""
+    node, before = word, None
+    while node is not None and before is None:
+        before, node = node.prev_sibling, node.parent
+    if node is None or node.type not in _FOLD_NODES | {"file_redirect"}:
+        return None
+    up = node
+    while up is not None:
+        if up.type == "heredoc_redirect":
+            return None
+        up = up.parent
+    return before
 
 
 def _grammar_misreads(root) -> bool:
