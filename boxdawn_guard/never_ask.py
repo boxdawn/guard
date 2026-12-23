@@ -90,7 +90,8 @@ _GIT_TOLD = re.compile(r"--(?:hard|force|mirror|discard-changes)|-(?=[a-zA-Z]*f)
 _GIT_READS = frozenset({"diff", "log", "show", "status", "grep", "blame", "ls-files", "shortlog", "rev-list"})
 # A database statement known in part. A value may stand in quotes or after one of these, and so may a name; anywhere
 # else it may be the statement itself or its WHERE.
-_SQL_COMMENT = re.compile(r"/\*(?:[^*]|\*(?!/))*\*/|--[^\n]*")
+# In quotes it is no comment, and one that is not closed is kept.
+_SQL_COMMENT = re.compile(r"""('[^']*'|"[^"]*"|/\*(?:[^*]|\*(?!/))*\Z)|/\*(?:[^*]|\*(?!/))*\*/|--[^\n]*""")
 _VALUE_IN_IT = re.compile(r"\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|`[^`]*`|\$\{[^{}]*\}|\$\w+|[$`]")
 _AN_OPERATOR = re.compile(r"\$\w+(?=[\"']?\s*:(?!:))")  # MongoDB's `{$set: …}`
 _IN_QUOTES = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"")
@@ -98,8 +99,12 @@ _AS_A_VALUE = re.compile(r"(?i)(?:[=<>,+]|\b(?:in\s*\(|like|limit|offset|between
 _CHANGES_ROWS = frozenset({"delete", "update", "drop", "truncate", "alter", "remove", "replace"})
 # A statement that begins so takes nothing away, whatever words it has after (`GRANT DELETE ON …`, `ON DELETE CASCADE`).
 _ADDS = frozenset({"select", "insert", "create", "grant", "revoke", "show", "set", "comment", "copy", "use", "describe", "desc"})
-# What gives a variable its value from outside the assignments: `read -r CMD`, `mapfile -t CMDS`.
-_READS_INTO = r"\b(?:read|mapfile|readarray|getopts|printf\s+-v)\b[^;&|\n]{{0,400}}?(?<![\w${{]){}(?!\w)"
+# But where one that changes rows follows with no `;` between: `SET NOCOUNT ON DELETE FROM …`, a next line of mongosh.
+_ROWS_CHANGED = re.compile(r"(?i)\bdelete\s+from\b|\bupdate\s+[^\s;]+\s+set\b|\.(?:delete|remove|update|replace|drop)\w*\s*\(")
+# What gives a variable a value the assignments read do not: `read -r CMD`, `mapfile -t CMDS`, `${CMD:=…}`, and
+# `CMD=` in a text the line writes to a file it loads or gives to `eval`.
+_READS_INTO = (r"\b(?:read|mapfile|readarray|getopts|printf\s+-v)\b(?:'[^'\n]{{0,400}}'|\"[^\"\n]{{0,400}}\"|[^;&|\n'\"]){{0,400}}?"
+               r"(?<![\w${{]){0}(?!\w)|(?<![\w${{-]){0}\+?=|\$\{{{0}:?=")
 _SENT = frozenset({"http", "https", "requests", "curl", "post", "fetch", "socket"})
 _SUDO = frozenset({
     "apt", "apt-get", "dnf", "yum", "pacman", "apk", "snap", "systemctl", "service", "journalctl", "docker", "podman",
@@ -308,7 +313,7 @@ class Look:
 
     def statement(self, text: str) -> None:
         """Statements a database client runs, with a value in them left as it is written."""
-        text = _AN_OPERATOR.sub("", _SQL_COMMENT.sub(" ", text).replace("\\$", "").replace("$$", ""))
+        text = _AN_OPERATOR.sub("", _SQL_COMMENT.sub(lambda m: m[1] or " ", text).replace("\\$", "").replace("$$", ""))
         text = _IN_QUOTES.sub("''", _VALUE_IN_IT.sub("\0", text))
         for part in text.split(";"):
             if "\0" not in part:
@@ -316,13 +321,16 @@ class Look:
             words = _WORD.findall(_HUMP.sub(" ", part).lower())
             if part.lstrip(" \t\r\n(").startswith("\0"):
                 self.refused = True
-            elif words[:1] and words[0] not in _ADDS and _CHANGES_ROWS & set(words):
+            elif words[:1] and (words[0] not in _ADDS or _ROWS_CHANGED.search(part)) \
+                    and _CHANGES_ROWS & set(words):
                 self.refused = self.refused or "\0" in _AS_A_VALUE.sub("", part) or words[0] in ("drop", "truncate") \
                     or words[0] == "delete" and "where" not in words
 
     def git_unnamed(self, words: list[Value]) -> None:
         """Git told to do what is known only when it runs, with these words after it."""
-        self.refused = self.refused or any(w is not None and _GIT_TOLD.fullmatch(w) for w in words) \
+        a_file = bool(words) and (words[0] in _GIT_READS or words[0] == "add")  # `show :README.md`, `add :/`
+        self.refused = self.refused or any(w is not None and _GIT_TOLD.fullmatch(w) and not (a_file and w[0] in ":+")
+                                           for w in words) \
             or "--" in words and words[0] not in _GIT_READS
 
     def git(self, judge, moved: list[Value]) -> None:
