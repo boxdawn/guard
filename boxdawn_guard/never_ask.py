@@ -86,14 +86,20 @@ _NOT_GRAVE = re.compile(
     r"|\.drop\(\s*(?:columns|index|labels|['\"\[])|\bdel\s+[\w.]+\["
     r"|(?<=[;{}(>,])\s*delete\s+[\w$]+(?:\.[\w$]+|\[[^\[\]\n]*\])+(?=\s*(?:[;,)}]|$))")  # JavaScript: a key of an object
 # What only a git command that takes something away is told: `git $ACTION --hard origin/main`.
-_GIT_TOLD = re.compile(r"--(?:hard|merge|keep|force|mirror|discard-changes)?|-[a-zA-Z]*f[a-zA-Z]*")
-# A database statement known in part. A value may stand in quotes or after one of these; anywhere else it may be the
-# statement itself or its WHERE.
+_GIT_TOLD = re.compile(r"--(?:hard|force|mirror|discard-changes)|-(?=[a-zA-Z]*f)[a-zA-Z]+|\+[\w./-]+|:[\w./-]+")
+_GIT_READS = frozenset({"diff", "log", "show", "status", "grep", "blame", "ls-files", "shortlog", "rev-list"})
+# A database statement known in part. A value may stand in quotes or after one of these, and so may a name; anywhere
+# else it may be the statement itself or its WHERE.
+_SQL_COMMENT = re.compile(r"/\*(?:[^*]|\*(?!/))*\*/|--[^\n]*")
 _VALUE_IN_IT = re.compile(r"\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|`[^`]*`|\$\{[^{}]*\}|\$\w+|[$`]")
-_AN_OPERATOR = re.compile(r"\$\w+(?=[\"']?\s*:)")  # MongoDB's `{$set: …}`
+_AN_OPERATOR = re.compile(r"\$\w+(?=[\"']?\s*:(?!:))")  # MongoDB's `{$set: …}`
 _IN_QUOTES = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"")
-_AS_A_VALUE = re.compile(r"(?i)(?:[=<>,+]|\b(?:in\s*\(|like|limit|offset|between|and|password))\s*\0")
+_AS_A_VALUE = re.compile(r"(?i)(?:[=<>,+]|\b(?:in\s*\(|like|limit|offset|between|and|password|update|from|join|only|exists|table|user|role|database|schema))\s*\0")
 _CHANGES_ROWS = frozenset({"delete", "update", "drop", "truncate", "alter", "remove", "replace"})
+# A statement that begins so takes nothing away, whatever words it has after (`GRANT DELETE ON …`, `ON DELETE CASCADE`).
+_ADDS = frozenset({"select", "insert", "create", "grant", "revoke", "show", "set", "comment", "copy", "use", "describe", "desc"})
+# What gives a variable its value from outside the assignments: `read -r CMD`, `mapfile -t CMDS`.
+_READS_INTO = r"\b(?:read|mapfile|readarray|getopts|printf\s+-v)\b[^;&|\n]{{0,400}}?(?<![\w${{]){}(?!\w)"
 _SENT = frozenset({"http", "https", "requests", "curl", "post", "fetch", "socket"})
 _SUDO = frozenset({
     "apt", "apt-get", "dnf", "yum", "pacman", "apk", "snap", "systemctl", "service", "journalctl", "docker", "podman",
@@ -246,8 +252,8 @@ _NOT_ABOUT_THE_WORDS = frozenset({
 })
 # What a client no rule names is told to do first: `$DB_TOOL drop …`, `$CLI db reset`.
 _TAKES_AWAY = re.compile(r"(?i)(?:--?[a-z][\w-]*(?:=\S+|\s+[^\s-]\S*)?\s+){0,6}(?:(?:[a-z][\w-]*[\s:])?(?:delete|drop|destroy|remove|truncate|"
-                         r"purge|wipe|erase|flush|flushall|flushdb|shred|downgrade|unpublish)(?![\w./\\])|db[\s:]reset\b|reset_db\b)")
-_TOLD_TO = re.compile(r"(?i)(?<!\S)--(?:delete|purge|wipe|destroy|erase)(?!\S)")
+                         r"purge|wipe|erase|flushall|flushdb|shred|downgrade|unpublish)(?![\w./\\])|db[\s:]reset\b|reset_db\b|flush(?![\w./\\]))")
+_TOLD_TO = re.compile(r"(?i)(?<!\S)(?:--(?:delete|purge|wipe|destroy|erase)|r[mb](?=\s.{0,400}--(?:recursive|force)\b))(?!\S)")
 _ELSEWHERE = re.compile(r"(?i)\b(?:invoke-command|icm|enter-pssession|new-pssession)\b")  # another machine
 # A variable is called after the program in it: `$PIP`, `"$PYTHON_BIN"`, `$tfPath`. One of these is taken for that program.
 _NAMED = frozenset("""
@@ -302,17 +308,22 @@ class Look:
 
     def statement(self, text: str) -> None:
         """Statements a database client runs, with a value in them left as it is written."""
-        text = _AN_OPERATOR.sub("", text.replace("\\$", "").replace("$$", ""))
+        text = _AN_OPERATOR.sub("", _SQL_COMMENT.sub(" ", text).replace("\\$", "").replace("$$", ""))
         text = _IN_QUOTES.sub("''", _VALUE_IN_IT.sub("\0", text))
         for part in text.split(";"):
-            loose = _AS_A_VALUE.sub("", part)
-            if "\0" in loose and (part.lstrip(" \t\r\n(").startswith("\0") or
-                                  _CHANGES_ROWS & set(_WORD.findall(_HUMP.sub(" ", part).lower()))):
+            if "\0" not in part:
+                continue
+            words = _WORD.findall(_HUMP.sub(" ", part).lower())
+            if part.lstrip(" \t\r\n(").startswith("\0"):
                 self.refused = True
+            elif words[:1] and words[0] not in _ADDS and _CHANGES_ROWS & set(words):
+                self.refused = self.refused or "\0" in _AS_A_VALUE.sub("", part) or words[0] in ("drop", "truncate") \
+                    or words[0] == "delete" and "where" not in words
 
     def git_unnamed(self, words: list[Value]) -> None:
         """Git told to do what is known only when it runs, with these words after it."""
-        self.refused = self.refused or any(w is not None and _GIT_TOLD.fullmatch(w) for w in words)
+        self.refused = self.refused or any(w is not None and _GIT_TOLD.fullmatch(w) for w in words) \
+            or "--" in words and words[0] not in _GIT_READS
 
     def git(self, judge, moved: list[Value]) -> None:
         """A git command the guard asks about: the folders it may run in. `moved`: its `-C`s."""
@@ -400,7 +411,7 @@ class Look:
                     gives.setdefault(n.child_by_field_name("variable").text.decode(), []).append(
                         (False, n.children_by_field_name("value")))
         if m[1] not in gives:  # `read -r CMD`, `mapfile -t CMDS`: the line gives it, not here
-            return [None] if self._set_otherwise(judge.line_text, m[1], 0) else []
+            return [None] if m[1].isdigit() or re.search(_READS_INTO.format(re.escape(m[1])), judge.line_text) else []
         out: list[Optional[list[Value]]] = []
         for added, values in gives[m[1]]:
             words = [w for value in values for w in _words(value, judge.env)]
