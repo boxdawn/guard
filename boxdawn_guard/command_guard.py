@@ -258,8 +258,8 @@ def _grammar_misreads(root) -> bool:
                 i += 2 if data[i:i + 1] == b"\\" else 1
             if i + 1 != node.end_byte - base:
                 return True
-        elif node.type == "command_substitution" and node.text.startswith(b"`") and re.search(
-                rb'\\[\\$`"]' if quoted else rb"\\[\\$`]", node.text[1:-1]):
+        elif node.type == "command_substitution" and _is_backticks(node) and re.search(
+                rb'\\[\\$`"]' if quoted else rb"\\[\\$`]", node.text[_opens_at(node) - node.start_byte + 1:-1]):
             return True
         if node.type in ("string", "command_substitution"):
             quoted = node.type == "string"
@@ -342,6 +342,30 @@ _FLOOR = "a value holding a command may be read as code on this line"
 _FLOOR_HOLDS = re.compile(r"\$\(|`|\\(?:x24|x60|0?44|0?140|u0024|u0060|U00000024|U00000060)")
 
 
+def _opens_at(node: Node) -> int:
+    """Where the `$` or backtick of an expansion is: inside a "…" the grammar takes the blanks before it into it."""
+    m = re.search(rb"[$`]", node.children[0].text) if node.children else None
+    return node.start_byte + (m.start() if m else 0)
+
+
+def _is_backticks(node: Node) -> bool:
+    """A command substitution written with backticks."""
+    return node.children[0].text.endswith(b"`")
+
+
+def _pieces(string: Node) -> list:
+    """What a "…" is made of, in order: the text in it (a str, as the shell gives it) and what is expanded (its
+    node). The text is taken from the line: the grammar has no node for a line break, and none for the blanks
+    before an expansion (`_opens_at`) or before the closing `"`, which it takes into that."""
+    out, at, text, base = [], 1, string.text, string.start_byte
+    for c in string.named_children:
+        if c.type != "string_content":
+            out += [_unescape_dq(text[at:_opens_at(c) - base].decode("utf-8", "replace")), c]
+            at = c.end_byte - base
+    end = len(text) - string.children[-1].text.endswith(b'"')  # a `"` that is missing has no text
+    return out + [_unescape_dq(text[at:end].decode("utf-8", "replace"))]
+
+
 def _spelled(node, parent=None) -> str:
     """A word as the shell hands it on, quotes and escapes taken off, with what it expands (`$x`,
     `$(…)`, read on their own) as `0`: a `$(` or backtick left in it was quoted or escaped.
@@ -356,8 +380,7 @@ def _spelled(node, parent=None) -> str:
         decoded = _ansi_c(text[2:-1])
         return text[2:-1] if decoded is None else decoded
     if kind == "string":
-        return "".join(_unescape_dq(c.text.decode("utf-8", "replace")) if c.type == "string_content"
-                       else _spelled(c) for c in node.named_children)
+        return "".join(c if isinstance(c, str) else _spelled(c) for c in _pieces(node))
     if kind == "concatenation":
         return "".join(_spelled(c) for c in node.children)
     if kind == "heredoc_body":  # in a document whose end mark is unquoted, `\$` is a `$`
@@ -1676,7 +1699,7 @@ class _Seen:
 def _in_backticks(call: Node) -> bool:
     up = call.parent
     while up is not None:
-        if up.type == "command_substitution" and up.text.startswith(b"`"):
+        if up.type == "command_substitution" and _is_backticks(up):
             return True
         up = up.parent
     return False
@@ -2305,8 +2328,9 @@ def _with_arguments(target: Node, words: list[Node], most: int = _INLINED_BYTES_
         elif not (inner.type == "special_variable_name" and which in (b"@", b"*", b"#")
                   and (n.type == "simple_expansion" or n.child_count == 3)):
             continue
+        start = _opens_at(n)
         if which == b"#":
-            put(n.start_byte, n.end_byte, str(len(words)).encode())
+            put(start, n.end_byte, str(len(words)).encode())
             continue
         if which in (b"@", b"*"):
             picked = list(range(len(words)))
@@ -2332,11 +2356,11 @@ def _with_arguments(target: Node, words: list[Node], most: int = _INLINED_BYTES_
         if parent is not None and parent.type in ("string", "heredoc_body"):
             if which == b"@" and parent.type == "string" and _splits(parent):
                 # `"x$@"` is a word for each: `"x"a b""`, the words as written between
-                put(n.start_byte, n.end_byte, b'"' + b" ".join(texts[i] for i in picked) + b'"')
+                put(start, n.end_byte, b'"' + b" ".join(texts[i] for i in picked) + b'"')
             else:
                 quoted = [in_quotes(i) for i in picked]
                 if all(q is not None for q in quoted):
-                    put(n.start_byte, n.end_byte, b" ".join(quoted) + tail)
+                    put(start, n.end_byte, b" ".join(quoted) + tail)
             continue
         if _splits(n):  # split at spaces, globbed
             if known is None:
@@ -2514,8 +2538,8 @@ def _unescape(text: str) -> str:
 
 
 def _unescape_dq(text: str) -> str:
-    """Inside double quotes only these four lose their backslash."""
-    return re.sub(r'\\([$`"\\])', r"\1", text)
+    """Inside double quotes only these four lose their backslash; one before a line break goes with it."""
+    return re.sub(r'\\(?:([$`"\\])|\n)', r"\1", text)
 
 
 Env = "dict[str, list[tuple[int, Value]]]"  # name -> [(byte where set, value)]
@@ -2530,14 +2554,11 @@ def _value(node: Node, env: dict | None = None) -> Value:
         return text[1:-1]
     if kind == "string":
         parts = []
-        for child in node.named_children:
-            if child.type == "string_content":
-                parts.append(_unescape_dq(child.text.decode("utf-8", "replace")))
-            else:
-                part = _value(child, env)
-                if part is None:
-                    return None
-                parts.append(part)
+        for piece in _pieces(node):
+            part = piece if isinstance(piece, str) else _value(piece, env)
+            if part is None:
+                return None
+            parts.append(part)
         return "".join(parts)
     if kind == "concatenation":
         parts = [_value(c, env) for c in node.children]
