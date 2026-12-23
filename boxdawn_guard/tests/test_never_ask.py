@@ -240,6 +240,8 @@ KNOWN_IN_PART = [
     ('psql "$U" -c "SELECT \'-- old rows --\'; DELETE FROM users WHERE $COND"', "refused"),
     ('psql "$U" -c "SELECT \'a\n-- b\'; DELETE FROM users WHERE $COND"', "refused"),
     ('psql "$U" -c "SELECT \'/*\'; DELETE FROM users WHERE $COND; SELECT \'*/\'"', "refused"),
+    ('psql "$U" -c "-- old\nDELETE FROM $T"', "refused"), ('psql "$U" -c "SELECT 1\n-- all of $T"', "goes on"),
+    ('bash -c "echo hi\nrm -rf $Y"', "refused"), ('bash -c "echo $X\nls -la"', "goes on"),
     ('sqlcmd -Q "SET NOCOUNT ON DELETE FROM users WHERE $COND"', "refused"),
     ('mongosh "$U" <<EOF\nshow dbs\ndb.users.deleteMany({ $COND })\nEOF', "refused"),
     ("echo 'CMD=\"git clean -fdx\"' > env.sh; . ./env.sh; $CMD", "refused"),
