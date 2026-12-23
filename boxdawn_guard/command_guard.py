@@ -5513,6 +5513,11 @@ class _Judge:
         tool = _tool_name(name)
         if tool in _DELETE_TOOLS or tool in _DELETE_RUNNERS:  # `rimraf dist`, `npx rimraf dist`
             self._delete_tools(tool, args, depth)
+        if tool in _SERVICE_DELETES:  # `railway volume delete`, `vercel.cmd remove app`
+            self._service(tool, args)
+        elif tool in _DELETE_RUNNERS:  # `npx wrangler d1 delete app`
+            for found, rest in _package_commands(tool, args[:64], _SERVICE_DELETES):
+                self._service(found, rest)
 
         if name in ("start", "cmd"):  # `start .env`, `cmd //c find /v "" .env`: a secret named there is read
             self._secret_args(name, args)
@@ -7790,6 +7795,11 @@ class _Judge:
                         r"hosting:channel:delete|apps:delete|projects:delete)", op):
             self.flag("ask", "cloud.delete", f"`firebase {op}` deletes or takes down cloud resources")
 
+    def _service(self, name: str, args: list[Value]) -> None:
+        said = _service_delete(name, args)
+        if said:
+            self.flag("ask", "cloud.delete", f"`{said}` deletes or takes down an app, its data or a database")
+
     def _wsl(self, name: str, args: list[Value], depth: int) -> None:
         """`wsl` runs a Linux command: after `-e`/`--exec` as given, after `--`
         or on its own through the distro's shell. `--cd d` starts it in `d`: one more place it may be in."""
@@ -9298,13 +9308,14 @@ def _tool_name(word: Value) -> Value:
     return name if name.startswith("@") else name.split("@", 1)[0]
 
 
-def _package_commands(runner: str, args: list[Value]) -> list[tuple[str, list[Value]]]:
+def _package_commands(runner: str, args: list[Value], tools=_DELETE_TOOLS) -> list[tuple[str, list[Value]]]:
     """Each delete tool a package runner may run, with the words it gets (`npx -y rimraf x`, `pnpm dlx del-cli x`,
     `npm exec -- rimraf x`, `yarn rimraf x`, `corepack pnpm dlx rimraf x`). Every word that names one counts, so an
-    option of the runner taking a value does not hide it (`npx -p shx shx rm x`, `npm --color always exec …`)."""
+    option of the runner taking a value does not hide it (`npx -p shx shx rm x`, `npm --color always exec …`).
+    `tools`: other programs to look for in their place."""
     if runner in ("npx", "pnpx", "bunx"):
         return [(_tool_name(w), args[i + 1:]) for i, w in enumerate(args)
-                if w is not None and not w.startswith("-") and _tool_name(w) in _DELETE_TOOLS]
+                if w is not None and not w.startswith("-") and _tool_name(w) in tools]
     found: list[tuple[str, list[Value]]] = []
     at = 0
     while at < len(args):
@@ -9314,14 +9325,14 @@ def _package_commands(runner: str, args: list[Value]) -> list[tuple[str, list[Va
             continue
         sub = w.lower()
         if runner == "corepack" and _tool_name(sub) in _DELETE_RUNNERS - {"corepack"}:
-            return _package_commands(_tool_name(sub), args[at:])
+            return _package_commands(_tool_name(sub), args[at:], tools)
         if sub in _NAMES_PACKAGES:
             break  # `npm i rimraf`, `yarn workspace web add rimraf`
         if sub in _RUNS_A_PACKAGE:
-            return found + _package_commands("npx", args[at:])
+            return found + _package_commands("npx", args[at:], tools)
         if sub == "workspace":
             at += 1  # `yarn workspace NAME …`
-        elif runner != "npm" and _tool_name(sub) in _DELETE_TOOLS:  # `yarn rimraf x`: its bin
+        elif runner != "npm" and _tool_name(sub) in tools:  # `yarn rimraf x`: its bin
             found.append((_tool_name(sub), args[at:]))
     return found
 
@@ -10768,6 +10779,54 @@ def _google_storage_delete(name: str, words: list[str]) -> Optional[str]:
     # `-rd`, `-dx <pattern>`: letters up to one that takes a value
     letters = {c for w in rest[1:] if re.match("-[A-Za-z]", w) for c in re.split("[axyj]", w[1:])[0]}
     return f"{said} -d" if "d" in letters and "n" not in letters else None
+
+
+# Hosting and database services' own commands that delete an app, a volume, a bucket or a database, or take one down,
+# as the services' documents spell them: by program, its options that take the next word, and the commands (`a|b`: either).
+_SERVICE_DELETES = {
+    "railway": ("-s --service -e --environment -v --volume -p --project --2fa-code",
+                ("volume|volumes delete|remove|rm", "environment delete|remove|rm", "delete|remove|rm", "bucket delete", "down")),
+    "fly": ("-a --app -c --config -t --access-token", ("apps destroy", "volumes destroy")),
+    "heroku": ("-a --app -r --remote -c --confirm", ("apps:destroy", "addons:destroy", "pg:reset", "data:pg:destroy")),
+    "vercel": ("-Q --global-config -A --local-config -S --scope -t --token --cwd --confirm-name",
+               ("remove", "project|projects delete")),
+    "netlify": ("--auth --filter", ("sites:delete",)),
+    "neon": ("--api-key --config-dir --context-file -o --output --profile --project-id --branch",
+             ("projects|branches|databases delete",)),
+    "turso": ("", ("db|group destroy",)),
+    "wrangler": ("-c --config --cwd -e --env --env-file --profile",
+                 ("delete", "d1 delete", "r2 bucket|object delete", "kv namespace delete")),
+    "doctl": ("-t --access-token -u --api-url -c --config --context -o --output --http-retry-max --http-retry-wait-max "
+              "--http-retry-wait-min", ("compute droplet delete|d|del|rm", "databases delete|rm", "apps delete|d|rm")),
+    "pscale": ("--api-token --api-url --config -f --format --org --service-token --service-token-id",
+               ("database|branch delete",)),
+    "modal": ("-e --env", ("volume delete",)),
+}
+_SERVICE_DELETES = {name: (frozenset(valued.split()), tuple(tuple(w.split("|") for w in c.split()) for c in commands))
+                    for name, (valued, commands) in _SERVICE_DELETES.items()}
+_SERVICE_DELETES.update(flyctl=_SERVICE_DELETES["fly"], vc=_SERVICE_DELETES["vercel"], neonctl=_SERVICE_DELETES["neon"])
+
+
+def _service_delete(name: str, args: list[Value]) -> Optional[str]:
+    """The delete of `_SERVICE_DELETES` these words are (`wrangler d1 delete`), or None."""
+    valued, commands = _SERVICE_DELETES[name]
+    words: list[Value] = []
+    i = 0
+    while i < len(args) and len(words) < 4:
+        a = args[i]
+        i += 1
+        if a in ("-h", "--help") or a == "--dry-run" and name == "wrangler" and args[i:i + 1] != ["false"]:
+            return None
+        if a is None or not a.startswith("-"):
+            words.append(a)
+        elif a in valued:
+            i += 1
+    if name == "railway" and words[:1] == ["environment"] and len(words) > 2:
+        words = [words[0], *words[2:]] if words[1] not in ("delete", "remove", "rm") else words  # `environment NAME delete`
+    if any(a in ("-h", "--help") for a in args[i:]):
+        return None
+    return next((" ".join([name, *words[:len(c)]]) for c in commands
+                 if len(words) >= len(c) and all(w in given for w, given in zip(words, c))), None)
 
 
 def _removes_volumes(name: str, kind: str, words: list[str]) -> Optional[str]:

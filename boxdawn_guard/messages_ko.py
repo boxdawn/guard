@@ -190,6 +190,7 @@ _TABLE = (
     ("`aws {} {}` deletes cloud resources", "`aws {0} {1}`: 클라우드 자원을 지웁니다"),
     ("`{} … delete` deletes cloud resources", "`{0} … delete`: 클라우드 자원을 지웁니다"),
     ("`{}` deletes data in Google Cloud Storage", "`{0}`: Google Cloud Storage의 데이터를 지웁니다"),
+    ("`{}` deletes or takes down an app, its data or a database", "`{0}`: 앱이나 그 데이터, 데이터베이스를 지우거나 내립니다"),
     ("`{}` prune removes data", "`{0}` prune: 데이터를 지웁니다"),
     ("`{}` runs a program known only at run time", "`{0}`: 실행해야만 알 수 있는 프로그램을 실행합니다"),
     ("`{}` program runs other commands", "`{0}`: 프로그램이 다른 명령을 실행합니다"),
