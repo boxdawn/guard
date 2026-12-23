@@ -433,10 +433,10 @@ jobs:
           if [ "$vg" != "$v" ]; then
             echo "::error::the Gemini CLI extension version $vg differs from the plugin version $v"; exit 1
           fi
-      # The Copilot plugin goes to its own public repository, one tag per
-      # release, so this repository (which Claude Code clones for the
-      # marketplace) does not grow by every build. Without the deploy key the
-      # Claude release goes on alone.
+      # The Copilot plugin goes to its own public repository, two tags per
+      # release (the second for Copilot CLI alone, below), so this repository
+      # (which Claude Code clones for the marketplace) does not grow by every
+      # build. Without the deploy key the Claude release goes on alone.
       - name: Copilot plugin repository
         id: copilot
         env:
@@ -481,7 +481,17 @@ jobs:
           git -C dist-repo -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -qm "boxdawn-guard $GITHUB_REF_NAME, built from boxdawn/guard $GITHUB_SHA"
           git -C dist-repo tag "$GITHUB_REF_NAME"
-          git -C dist-repo push -q origin HEAD:main "refs/tags/$GITHUB_REF_NAME"
+          # Copilot CLI keeps the whole tree of each ref it installs from and never removes it (1.0.129:
+          # update, uninstall and marketplace remove leave it): its own tag holds plugin/ alone, a commit on
+          # no branch, so each copy it keeps is one tree instead of four.
+          ctree=$(git -C dist-repo ls-tree HEAD -- plugin LICENSE NOTICE | git -C dist-repo mktree)
+          ccommit=$(git -C dist-repo -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit-tree "$ctree" -m "boxdawn-guard $GITHUB_REF_NAME for Copilot CLI (plugin/ only), built from boxdawn/guard $GITHUB_SHA")
+          # No pipefail here: an ls-tree that failed would give mktree nothing, and an empty tree.
+          [ "$(git -C dist-repo ls-tree --name-only "$ccommit" | tr '\n' ' ')" = "LICENSE NOTICE plugin " ] \
+            || { echo "::error::the Copilot tag's tree is not LICENSE, NOTICE and plugin/"; exit 1; }
+          git -C dist-repo tag "copilot-$GITHUB_REF_NAME" "$ccommit"
+          git -C dist-repo push -q --atomic origin HEAD:main "refs/tags/$GITHUB_REF_NAME" "refs/tags/copilot-$GITHUB_REF_NAME"
           echo "pushed=true" >> "$GITHUB_OUTPUT"
       - name: GitHub release
         env:
@@ -522,7 +532,8 @@ jobs:
                   json.dump({"name": m["name"], "owner": m["owner"], "plugins": [{
                       "name": "boxdawn-guard", "version": v,
                       "description": "Judges each shell command before GitHub Copilot CLI runs it: deny, ask, or no decision.",
-                      "source": {"source": "github", "repo": "boxdawn/guard-copilot", "ref": tag, "path": "plugin"},
+                      "source": {"source": "github", "repo": "boxdawn/guard-copilot", "ref": f"copilot-{tag}",
+                                 "path": "plugin"},
                   }]}, f, indent=2)
                   f.write("\n")
               # Codex reads .agents/plugins/marketplace.json before .claude-plugin/'s, and
