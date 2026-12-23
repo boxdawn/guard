@@ -327,12 +327,17 @@ def test_the_scopes_keep_to_the_time_of_the_line():
         command_guard._LINE_TIME.reset(token)
 
 
-@pytest.mark.parametrize("command", [
-    f"declare F=~/.ssh/id_rsa; {SEND}",
-    f"true; bash -c 'true'; (F=~/.ssh/id_rsa; {SEND})",
+@pytest.mark.parametrize("line", [
+    "; ".join(f"echo a > f{i}" for i in range(2000)),
+    "; ".join(f"V{i}=1; echo $V{i}" for i in range(1000)),
 ])
-def test_code_too_long_to_look_through_first_is_read_with_wider_values_without_a_look(monkeypatch, command):
-    monkeypatch.setattr(command_guard, "_LOOKED_MOST", 5)
-    monkeypatch.setattr(command_guard, "_wider_values", lambda *_: pytest.fail("it was looked through"))
-    got, rules = judged(command)
-    assert got == "deny" and "secret.send" in rules, (got, rules)
+def test_a_long_line_with_no_such_value_is_not_read_once_more(monkeypatch, line):
+    read, real = [], command_guard._Judge._collect_env
+
+    def collect(self, root):
+        read.append(command_guard._WIDE_VALUES.get())
+        return real(self, root)
+
+    monkeypatch.setattr(command_guard._Judge, "_collect_env", collect)
+    judged(line)
+    assert read and not any(read)

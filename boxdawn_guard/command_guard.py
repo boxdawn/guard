@@ -1020,7 +1020,6 @@ class _LineTime:
     # The judgements with wider values put off until every other reading of the line is done (`_judged_twice`,
     # `_judged_later`): each with whether it is of the folded reading (`_FOLD`), and of a line rewritten.
     later: list = field(default_factory=list)
-    looked: int = 0  # the nodes of the code looked through for whether to put one off (`_looks_wider`)
 
 
 _LINE_TIME: contextvars.ContextVar[Optional[_LineTime]] = contextvars.ContextVar("bdx_line_time", default=None)
@@ -2796,8 +2795,7 @@ class _Judge:
     alias_use_bytes: int = 0
     alias_uses_past: bool = False  # more than `_alias_used` reads: asked about
     env_split: Optional[dict] = None  # values before a command named by a value that splits left them (`_collect_env`)
-    # values with those of the names it leaves unknown (`_collect_env`); None: not noted (`_looks_wider`)
-    env_given: Optional[dict] = field(default_factory=dict)
+    env_given: dict = field(default_factory=dict)  # values with those of the names it leaves unknown (`_collect_env`)
     env_loose: list = field(default_factory=list)  # with them, the assignments it takes no value from
     parse_errors: set = field(default_factory=set)  # code `_read_code` read that the grammar could not read
     commands_named: set = field(default_factory=set)  # names commands judged were written as (`_alias_head`)
@@ -3094,7 +3092,7 @@ class _Judge:
         self.arrays = None
         self.env_split = None
         self.env = self._collect_env(root)
-        if not _WIDE_VALUES.get() and (self.env_given is None or _wider_values(root, self.env_given, self.env_loose)):
+        if not _WIDE_VALUES.get() and _wider_values(root, self.env_given, self.env_loose):
             self.wide_values = True  # `run`: read once more with wider values
         self._collect_workdirs(root, depth)
         self.piped = _piped_commands(root)
@@ -3227,8 +3225,7 @@ class _Judge:
         leave X as it is (`_default_value`): one more way the line may run.
         """
         wide = _WIDE_VALUES.get()
-        look = not wide and _looks_wider(root)
-        self.env_given, self.env_loose = {} if look else None, []
+        self.env_given, self.env_loose = {}, []
         if _SETS_IFS.search(root.text):
             return {}  # `{IFS}>f` and `wait -p IFS` put a number in IFS: words split differently
         poisoned: set[str] = set()
@@ -3358,7 +3355,7 @@ class _Judge:
                 if wide and value is not None and len(value) > _GIVEN_MOST:
                     value = None
                 env.setdefault(name, []).append((node.start_byte, value, span))
-            if poisoned and look:  # only for whether to read once more with wider values (`_wider_values`)
+            if poisoned and not wide:  # only for whether to read once more with wider values (`_wider_values`)
                 if value is None:
                     value = "" if value_node is None else _value(value_node, given)
                     if value is not None and len(value) > _GIVEN_MOST:
@@ -3367,7 +3364,7 @@ class _Judge:
                     given.setdefault(name, []).append((node.start_byte, value, span))
         if "IFS" in poisoned:
             return {}  # `for IFS in /`, `printf -v IFS /`: words split differently, as for `IFS=`
-        if look:
+        if not wide:
             self.env_given, self.env_loose = given if poisoned else dict(env), loose
         for name in poisoned:
             env.pop(name, None)
@@ -7414,21 +7411,6 @@ def _default_value(node: Node, env: dict | None) -> Value:
     if given[-1] is None:
         return None
     return default if kids[2].type == ":-" and given[-1] == "" else given[-1]
-
-
-# The most nodes of one line's code looked through for whether the reading with wider values may read it
-# otherwise (`_wider_values`), in the judgements that come before that reading: what they find does not wait
-# for the look. The code past it (far longer than the commands agents run) is read so without one.
-_LOOKED_MOST = 16000
-
-
-def _looks_wider(root: Node) -> bool:
-    """Whether to look through this code for `_wider_values`: up to `_LOOKED_MOST`."""
-    line = _LINE_TIME.get()
-    if line is None:
-        return True
-    line.looked += root.descendant_count
-    return line.looked <= _LOOKED_MOST
 
 
 def _wider_values(root: Node, env: dict, loose: list) -> bool:
