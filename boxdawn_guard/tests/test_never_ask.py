@@ -187,6 +187,62 @@ def test_refused(command):
     assert _settled(command) == "refused"
 
 
+# What is known only in part, from the fourth review and around it. The harmless line of each kind stands beside it.
+KNOWN_IN_PART = [
+    ('psql "$URL" -c "BEGIN; $(cat migrations/reset.sql); COMMIT;"', "refused"),
+    ('psql "$URL" <<SQL\n$(cat migrations/002_drop_users.sql)\nSQL', "refused"),
+    ('psql "$URL" -c "$SQL;"', "refused"), ('echo "$SQL;" | psql "$URL"', "refused"),
+    ('psql "$URL" -c "DELETE FROM users $WHERE"', "refused"), ('psql "$URL" -c "DELETE FROM users WHERE $COND"', "refused"),
+    ('mysql -e "DELETE FROM sessions $FILTER"', "refused"), ('psql "$URL" -c "$ACTION TABLE sessions"', "refused"),
+    ('psql "$URL" -c "UPDATE users SET active = false $WHERE"', "refused"),
+    ('mongosh "$URL" --eval "db.users.deleteMany($FILTER)"', "refused"),
+    ('mongosh "$URL" --eval "db.users.deleteOne({_id: \'$ID\'})"', "goes on"), ('mongosh "$URL" --eval "db.users.find($FILTER)"', "goes on"),
+    ('"$PY" a.py; mongosh "$URL" --eval \'db.users.updateOne({_id: 1}, {$set: {a: 1}})\'', "goes on"),
+    ('psql "$URL" -c "${SQL:-$(cat reset.sql)};"', "refused"), ('psql "$URL" -c "SELECT 1; ${STEP}"', "refused"),
+    ('psql "$URL" -c "SELECT count(*) FROM $TABLE"', "goes on"), ('psql "$URL" -c "SELECT * FROM t WHERE $COND LIMIT $N"', "goes on"),
+    ('psql "$URL" -c "DELETE FROM users WHERE id = $ID"', "goes on"), ('psql "$URL" -c "DELETE FROM users WHERE id IN ($A, $B)"', "goes on"),
+    ('psql "$URL" -c "UPDATE users SET password=\'$HASH\' WHERE email=\'a@b.c\';"', "goes on"),
+    ('psql "$URL" -c "INSERT INTO t (a, b) VALUES (\'$A\', $B)"', "goes on"), ('psql "$URL" -c "CREATE DATABASE $DB"', "goes on"),
+    ('psql "$URL" <<SQL\nDO \\$do\\$ BEGIN CREATE ROLE app LOGIN PASSWORD \'$PW\'; END \\$do\\$;\nSQL', "goes on"),
+    ("while read -r c; do $c; done <<'EOF'\nnpm ci\ngit clean -fdx\nEOF", "refused"),
+    ("while read -r c; do $c; done <<'EOF'\nnpm ci\nnpm test\nEOF", "goes on"),
+    ('printf \'%s\\n\' "npm ci" "git clean -fdx" | while read -r c; do $c; done', "refused"),
+    ('IFS=\' \' read -ra CMD <<< "git clean -fdx"; "${CMD[@]}"', "refused"), ('read -ra CMD <<< "npm run build"; "${CMD[@]}"', "goes on"),
+    ("mapfile -t CMDS <<'EOF'\ngit clean -fdx\nEOF\n${CMDS[0]}", "refused"),
+    ('declare -A CMDS=([clean]="git clean -fdx" [build]="npm run build"); for k in "${!CMDS[@]}"; do ${CMDS[$k]}; done', "refused"),
+    ('declare -A CMDS=([test]="npm test" [build]="npm run build"); for k in "${!CMDS[@]}"; do ${CMDS[$k]}; done', "goes on"),
+    ('CMDS=("npm ci" "git clean -fdx"); for i in 0 1; do ${CMDS[$i]}; done', "refused"),
+    ('CMDS=("npm ci" "git clean -fdx"); for c in "${CMDS[@]}"; do $c; done', "refused"),
+    ('CMDS=("npm ci" "npm test"); for c in "${CMDS[@]}"; do $c; done', "goes on"),
+    ("$MANAGE flush --no-input", "refused"), ("$MANAGE migrate --no-input", "goes on"),
+    ("git $ACTION --hard origin/main", "refused"), ('git "$ACTION" -f origin main', "refused"), ("git $ACTION -- src/", "refused"),
+    ('git "re$X" --hard', "refused"), ('rm -f a.lock; "$BIN" --workspace "$WS" init --local', "goes on"),
+    ('run() { $1; }; run "git clean -fdx"', "refused"), ('rm -f .git/index.lock; probe() { env $1 git status; }; probe "A=1 B=2"', "goes on"),
+    ('psql "$URL" -c "ALTER ROLE app PASSWORD $PW"', "goes on"),
+    ("git $ACTION --stat", "goes on"), ("git $ACTION origin main", "goes on"),
+    ("$CLI --profile prod delete-bucket my-bucket", "refused"), ("$CLI --profile=prod --region eu s3 delete x", "refused"),
+    ("$CLI --profile prod list-buckets", "goes on"), ("$TOOL unregister dev --delete", "refused"),
+    ('node -e "const p=require(\'$PWD/package.json\'); delete p.devDependencies; console.log(p)"', "goes on"),
+    ('node -e "const p=require(\'$PWD/a.js\'); p.users.delete($ID)"', "refused"),
+]
+
+
+@pytest.mark.parametrize("command, becomes", KNOWN_IN_PART)
+def test_known_in_part(command, becomes):
+    assert _settled(command) == becomes
+
+
+@pytest.mark.skipif(not os.environ.get("BDX_PSPARSE"), reason="needs the PowerShell reader")
+def test_the_verb_after_options_in_powershell():
+    def judge(text):
+        return powershell_guard.evaluate_powershell(text, cwd=r"C:\Users\me\proj", home=r"C:\Users\me", rules=default_command_rules())
+
+    def settled(line):
+        return never_ask.settled(judge(line), line, judge, home=r"C:\Users\me", cwd=r"C:\Users\me\proj", powershell=True)
+    assert settled("& $vbox unregistervm dev --delete") == "refused"
+    assert settled("& $vbox list vms --long") == "goes on"
+
+
 @pytest.mark.parametrize("command", ["echo x > /c/Users/me/.bashrc", "echo x > /mnt/c/Users/me/.npmrc",
                                      "cp x /c/Windows/System32/drivers/etc/hosts",
                                      "cp x 'C:/Users/me/AppData/Roaming/Microsoft/x'"])

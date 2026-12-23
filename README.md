@@ -290,6 +290,7 @@ For Claude Code, off unless you turn it on in `/plugin`. The guard judges as bef
   - those git commands in another folder, in one known only when it runs, or in a repository or worktree inside the project; while a staged file differs from the one on disk (a snapshot has the one on disk only); and `git stash --all`;
   - a write to your home folder itself, a system folder, the top of a disk, or a dot folder of your home (other than `.cache`, `.local` and the ones agents keep worktrees and plans in; a backup copy such as `x.bak` goes on);
   - a command whose name is known only when it runs, where the guard would ask about it or deny it with the name written out (`"$TF" apply -auto-approve`);
+  - a database statement not all of which is known, unless what is missing is only a value in it (`DELETE FROM users $WHERE`);
   - what the guard cannot read, when a word in it says something is taken away (`delete`, `drop`, `reset`) or it names a secret file;
   - `source .env` on a line that shows the values (`echo $KEY`, `env`, `curl -v`) or takes something away;
   - `sudo` before anything but a short list of everyday programs;

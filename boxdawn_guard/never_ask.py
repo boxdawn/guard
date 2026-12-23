@@ -49,7 +49,7 @@ _NOT_READ = frozenset({
 GOES_ON = _WRITES | _NOT_READ | {"git.branch_delete", "git.push_force_with_lease"}
 # What `Look` answers: the finding stands only if the line judged that way has it too.
 _LOOKED_AT_AGAIN = frozenset({
-    "name.runtime", "eval.runtime", "db.runtime", "remote.run",
+    "name.runtime", "eval.runtime", "git.runtime", "db.runtime", "remote.run",
     "code.runtime", "code.stdin_runtime", "code.inline_risky", "code.inline_unknown_language",
 })
 
@@ -83,7 +83,17 @@ _HUMP = re.compile(r"(?<=[a-z])(?=[A-Z])")
 _WORD = re.compile(r"(?<![\w/-])[-/][a-z]{1,4}(?![\w/-])|[a-z]+|\*|(?<=\s)--(?=\s)")
 _NOT_GRAVE = re.compile(
     r"--force-(?:with-lease|if-includes)|reset_(?:index|peak|parameters|mock|state|default_graph)\w*|drop_duplicates"
-    r"|\.drop\(\s*(?:columns|index|labels|['\"\[])|\bdel\s+[\w.]+\[")
+    r"|\.drop\(\s*(?:columns|index|labels|['\"\[])|\bdel\s+[\w.]+\["
+    r"|(?<=[;{}(>,])\s*delete\s+[\w$]+(?:\.[\w$]+|\[[^\[\]\n]*\])+(?=\s*(?:[;,)}]|$))")  # JavaScript: a key of an object
+# What only a git command that takes something away is told: `git $ACTION --hard origin/main`.
+_GIT_TOLD = re.compile(r"--(?:hard|merge|keep|force|mirror|discard-changes)?|-[a-zA-Z]*f[a-zA-Z]*")
+# A database statement known in part. A value may stand in quotes or after one of these; anywhere else it may be the
+# statement itself or its WHERE.
+_VALUE_IN_IT = re.compile(r"\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|`[^`]*`|\$\{[^{}]*\}|\$\w+|[$`]")
+_AN_OPERATOR = re.compile(r"\$\w+(?=[\"']?\s*:)")  # MongoDB's `{$set: …}`
+_IN_QUOTES = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"")
+_AS_A_VALUE = re.compile(r"(?i)(?:[=<>,+]|\b(?:in\s*\(|like|limit|offset|between|and|password))\s*\0")
+_CHANGES_ROWS = frozenset({"delete", "update", "drop", "truncate", "alter", "remove", "replace"})
 _SENT = frozenset({"http", "https", "requests", "curl", "post", "fetch", "socket"})
 _SUDO = frozenset({
     "apt", "apt-get", "dnf", "yum", "pacman", "apk", "snap", "systemctl", "service", "journalctl", "docker", "podman",
@@ -235,8 +245,9 @@ _NOT_ABOUT_THE_WORDS = frozenset({
     "pipe.into_interpreter", "name.runtime",
 })
 # What a client no rule names is told to do first: `$DB_TOOL drop …`, `$CLI db reset`.
-_TAKES_AWAY = re.compile(r"(?i)(?:[a-z][\w-]*[\s:])?(?:delete|drop|destroy|remove|truncate|purge|wipe|erase|flushall|flushdb|shred|"
-                         r"downgrade|unpublish)(?![\w./\\])|db[\s:]reset\b")
+_TAKES_AWAY = re.compile(r"(?i)(?:--?[a-z][\w-]*(?:=\S+|\s+[^\s-]\S*)?\s+){0,6}(?:(?:[a-z][\w-]*[\s:])?(?:delete|drop|destroy|remove|truncate|"
+                         r"purge|wipe|erase|flush|flushall|flushdb|shred|downgrade|unpublish)(?![\w./\\])|db[\s:]reset\b|reset_db\b)")
+_TOLD_TO = re.compile(r"(?i)(?<!\S)--(?:delete|purge|wipe|destroy|erase)(?!\S)")
 _ELSEWHERE = re.compile(r"(?i)\b(?:invoke-command|icm|enter-pssession|new-pssession)\b")  # another machine
 # A variable is called after the program in it: `$PIP`, `"$PYTHON_BIN"`, `$tfPath`. One of these is taken for that program.
 _NAMED = frozenset("""
@@ -289,6 +300,20 @@ class Look:
         if not self.refused:
             self._suppose(judge, lambda: [judge.run(line, 1) for line in lines], _NOT_READ - {"privilege.elevated", "eval.runtime"})
 
+    def statement(self, text: str) -> None:
+        """Statements a database client runs, with a value in them left as it is written."""
+        text = _AN_OPERATOR.sub("", text.replace("\\$", "").replace("$$", ""))
+        text = _IN_QUOTES.sub("''", _VALUE_IN_IT.sub("\0", text))
+        for part in text.split(";"):
+            loose = _AS_A_VALUE.sub("", part)
+            if "\0" in loose and (part.lstrip(" \t\r\n(").startswith("\0") or
+                                  _CHANGES_ROWS & set(_WORD.findall(_HUMP.sub(" ", part).lower()))):
+                self.refused = True
+
+    def git_unnamed(self, words: list[Value]) -> None:
+        """Git told to do what is known only when it runs, with these words after it."""
+        self.refused = self.refused or any(w is not None and _GIT_TOLD.fullmatch(w) for w in words)
+
     def git(self, judge, moved: list[Value]) -> None:
         """A git command the guard asks about: the folders it may run in. `moved`: its `-C`s."""
         at = _chained_from(judge, judge.command_node) if self.follows else None
@@ -303,7 +328,9 @@ class Look:
         given = self._given(judge, node, word)
         names, guessed = _programs(word, given)
         if guessed and None in given:  # what it is may be written elsewhere on the line: `read CMD <<< "…"; $CMD`
-            self.refused = self.refused or _grave(judge.line_text)
+            m = _VARIABLE.fullmatch(word)  # a function's `$1`: in a text the line hands it
+            texts = _IN_QUOTES.findall(judge.line_text) if m is not None and m[1].isdigit() else [judge.line_text]
+            self.refused = self.refused or any(map(_grave, (t for t in texts if len(texts) == 1 or " " in t)))
         if guessed:
             names = self._guesses(names, word, args, isinstance(judge, _ContainerJudge) or judge.cwd == _REMOTE_CWD)
 
@@ -331,7 +358,7 @@ class Look:
         """Nothing says what is run: refused by what the variable is called or what it is told to do, and always in a
         container or on another machine; else judged as each of `names`, and as `rm` with a flag that recurses."""
         told = " ".join("$" if a is None else a for a in args)
-        if elsewhere or _grave(word) or _TAKES_AWAY.match(told) or _sends_the_environment(told):
+        if elsewhere or _grave(word) or _TAKES_AWAY.match(told) or _TOLD_TO.search(told) or _sends_the_environment(told):
             self.refused = True
         if self.refused:
             return []
@@ -372,8 +399,10 @@ class Look:
                 elif n.type == "for_statement":
                     gives.setdefault(n.child_by_field_name("variable").text.decode(), []).append(
                         (False, n.children_by_field_name("value")))
+        if m[1] not in gives:  # `read -r CMD`, `mapfile -t CMDS`: the line gives it, not here
+            return [None] if self._set_otherwise(judge.line_text, m[1], 0) else []
         out: list[Optional[list[Value]]] = []
-        for added, values in gives.get(m[1], ()):
+        for added, values in gives[m[1]]:
             words = [w for value in values for w in _words(value, judge.env)]
             if added:  # `cmd+=(--force)`
                 out = [None if w is None or None in words else [*w, *words[0]] for w in out]
@@ -452,7 +481,10 @@ def _words(value, env: dict) -> list[Optional[list[Value]]]:
     if value is None:
         return [[]]
     if value.type == "array":
-        return [[_value(c, env) for c in value.named_children]]
+        # Its words are a command, or each of them is one: `CMDS=("npm ci" "git clean -fd"); ${CMDS[$i]}`.
+        whole = [_value(c, env) for c in value.named_children]
+        each = [re.sub(r"^\[[^\]]*\]=", "", w) for w in whole if w is not None]
+        return [whole, *(e.split() for e in each if len(e.split()) > 1)]
     text = value.text.decode("utf-8", "replace")
     looked = _LOOKED_UP.findall(text) or _DEFAULT.findall(text)
     if looked:

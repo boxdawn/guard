@@ -6454,6 +6454,8 @@ class _Judge:
         if i >= len(args):
             return
         sub, rest = args[i], args[i + 1:]
+        if (look := _SECOND_LOOK.get()) is not None and (sub is None or _late(sub)):
+            look.git_unnamed(rest)
         if sub is None:
             self.flag("ask", "git.runtime", "the git subcommand is known only at run time")
             return
@@ -6525,7 +6527,6 @@ class _Judge:
             every = "--all" in rest or "a" in flags
             self.flag("ask", "git.stash", "`git stash` takes uncommitted changes out of the folder",
                       None if every else files)
-        look = _SECOND_LOOK.get()
         if look is not None and len(self.findings) > said:
             look.git(self, moved)
 
@@ -6668,6 +6669,8 @@ class _Judge:
         for i, a in enumerate(args):
             if a in r.db_code_flags and (i + 1 >= len(args) or args[i + 1] is None):
                 self.flag("ask", "db.runtime", f"`{name}` runs a statement known only at run time")
+            elif a in r.db_code_flags and _late(args[i + 1]):
+                _SECOND_LOOK.get().statement(args[i + 1])
             if a in r.db_file_flags:
                 self.flag("ask", "db.file", f"`{name}` runs statements from a file")
 
@@ -6675,6 +6678,8 @@ class _Judge:
         """Statements fed on stdin, checked as `-c` ones are."""
         if any(re.search(pattern, text, flags=re.I) for pattern in self.rules.db_destructive):
             self.flag("deny", "db.destructive", f"`{name}` runs a destructive statement")
+        elif _late(text):
+            _SECOND_LOOK.get().statement(text)
 
     def _remote(self, name: str, words: list[Value], shell: bool, depth: int,
                 inner: Optional["_Judge"] = None) -> None:
