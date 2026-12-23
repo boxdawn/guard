@@ -390,6 +390,142 @@ def _pieces(string: Node) -> list:
     return out + [_unescape_dq(text[at:end].decode("utf-8", "replace"))]
 
 
+def _expansions_unread(root) -> list:
+    """What to write otherwise for the grammar to read each expansion the shell does, as (start, end, bytes) in
+    the text of `root`; [] when it reads them all. It takes for text, or for a part of another command:
+    - in a here-document whose mark is not quoted, backticks, and an expansion on a line that starts with
+      blanks, with all that follows it: `$(…)` is written for the backticks, and the blanks are left out.
+    - the first line of a here-document, quoted or not, when it starts with a backslash (`bash <<'EOF'` ⏎
+      `\\rm x`), as words after the mark, and what follows a backslash right after a `"…"` or a `$x`
+      (`"r"\\m x`), as a word of its own: the character is written in quotes (`_backslash_out`).
+    - backticks after others with only blanks or line breaks between (`` `a` `b` ``), read as one: `$(…)` for each.
+    - in the word of a `${x:-…}`, backticks, and inside "…" or a here-document what is in '…', which quotes
+      nothing there: `$(…)` is written for the backticks, and the quotes are left out.
+    - a `$(…)` after a `$` and blanks or line breaks in a "…", as it takes both `$` for one `$$`: the first `$`,
+      which is a plain `$`, is written `\\$`."""
+    data, base, edits = root.text, root.start_byte, []
+    stack = [(root, False, "")]  # a node, whether it is inside "…" or a here-document, and what it is a child of
+    while stack:
+        node, quoted, parent = stack.pop()
+        _on_time()
+        kind, start, end = node.type, node.start_byte - base, node.end_byte - base
+        if kind == "command_substitution":
+            quoted = False
+            first = _BACKTICKED.search(data, start, end) if _is_backticks(node) else None
+            if first is not None and first.end() < end:
+                edits += _unread_in(data, _opens_at(node) - base, end, {}, parent == "string")
+                continue
+        elif kind == "string" or kind == "heredoc_body":
+            quoted = True
+        elif kind == "heredoc_redirect":
+            mark = next((c for c in node.children if c.type == "heredoc_start"), None)
+            body = next((c for c in node.children if c.type == "heredoc_body"), None)
+            top = _BODY_AS_WORDS.match(data, mark.end_byte - base) if mark is not None else None
+            if top is not None and (body is None or body.start_byte - base > top.end()):
+                edits.append(_backslash_out(data, top.end()))
+            elif mark is not None and body is not None and not re.search(rb"['\"\\]", mark.text):
+                # the blanks and blank lines it starts with are not in its node
+                at = data.find(b"\n", len(data[:body.start_byte - base].rstrip())) + 1
+                read = {c.start_byte - base: c.end_byte - base for c in body.children if c.type in _EXPANDS}
+                edits += _unread_in(data, at, body.end_byte - base, read)
+        elif kind == "word" and b"`" in node.text:
+            edits += _unread_in(data, start, end, {})
+        elif kind in ("word", "concatenation") and parent != "concatenation" and node.text[:1] == b"\\":
+            before = node.prev_sibling
+            if before is not None and before.is_named and before.end_byte == node.start_byte:
+                edits.append(_backslash_out(data, start, word=True))
+        elif kind == "simple_expansion" and re.fullmatch(rb"(?:\s|\\\n)*\$\s+(?:\$|\\\n)", node.text):
+            edits.append((_opens_at(node) - base, _opens_at(node) - base, b"\\"))
+        elif kind == "expansion" and quoted and any(c.type in _DEFAULTS for c in node.children):
+            for c in node.named_children:
+                for q in c.children if c.type == "concatenation" else (c,):
+                    if q.type in ("raw_string", "ansi_c_string") and re.search(rb"[$`]", q.text.lstrip(b"$")):
+                        opens, closes = q.start_byte - base, q.end_byte - base
+                        dollar = q.type == "ansi_c_string"
+                        edits += [(opens, opens + 1 + dollar, b"\\$" * dollar), (closes - 1, closes, b"")]
+        stack.extend((c, quoted, kind) for c in node.children)
+    return edits
+
+
+_DEFAULTS = frozenset({":-", "-", ":=", "=", ":+", "+"})
+_BODY_AS_WORDS = re.compile(rb"(?:[^\n\\]|\\.)*\n+(?=\\)", re.S)
+_BACKTICKED = re.compile(rb"`(?:[^`\\]|\\.)*`", re.S)
+
+
+def _backslash_out(data: bytes, at: int, word: bool = False) -> tuple:
+    """The backslash at `at` and the character it quotes, written without it: `\\r` as `'r'`, nothing for one
+    before a line break. In a here-document (not `word`) one before a quote, a `$`, a backtick or a backslash
+    stays, after a `""`: the shell may take it off before the text is read."""
+    end = at + 2 + (data[at + 1:at + 3] == b"\r\n")
+    if data[end - 1:end] == b"\n":
+        return at, end, b""
+    char = data[at + 1:end]
+    if char in b"'\"$`\\" and not word:
+        return at, at, b'""'
+    if char >= b"\x80":  # a part of a letter: it needs no quotes
+        return at, at + 1, b""
+    return at, end, b'"\'"' if char == b"'" else b"'" + char + b"'"
+
+
+def _unread_in(data: bytes, at: int, stop: int, read: dict, string: bool = False) -> list:
+    """`_expansions_unread` for the text from `at` to `stop`; `read`: where each expansion the grammar read in
+    it starts, and where it ends; `string`: right inside "…", where `\\"` in backticks is a `"`."""
+    edits, first, inside = [], at, False
+
+    def line_start() -> None:
+        """The blanks the line of `at` starts with, and those on blank lines before it, are left out."""
+        line = data.rfind(b"\n", 0, at) + 1
+        word = at - len(data[line:at].lstrip())
+        blank = max(first, len(data[:word].rstrip()))
+        if re.search(rb"[^\n]", data[blank:word]) and (not edits or edits[-1][1] <= blank):
+            edits.append((blank, word, re.sub(rb"[^\n]", b"", data[blank:word])))
+
+    while at < stop:
+        _on_time()
+        two = data[at:at + 2]
+        if read.get(at, at) > at:
+            at = read[at]
+        elif two[:1] == b"\\" or two == b"$$":
+            at += 2
+        elif two[:1] == b"`" and not inside:
+            ticks = _BACKTICKED.match(data, at, stop)
+            if ticks is None:
+                break  # not closed: the shell runs nothing
+            line_start()
+            code = re.sub(rb'\\([\\$`"])' if string else rb"\\([\\$`])", rb"\1", ticks.group()[1:-1])
+            # a comment in it ends with it; `$((` would start a number
+            code = b" " * code.startswith(b"(") + (code if code.strip() else b":") + b"\n" * (b"#" in code)
+            edits.append((at, ticks.end(), b"$(" + code + b")"))
+            at = ticks.end()
+        elif two == b"$`":  # a plain `$`, not one of `$$`
+            edits.append((at, at, b"\\"))
+            at += 1
+        else:
+            if re.match(rb"\$[({A-Za-z_]", two):
+                line_start()
+                inside = inside or two[1:] in b"({"  # where it ends is known once it is read: then the backticks
+            at += 1
+    return edits
+
+
+def _expansions_written(text: str) -> Optional[str]:
+    """`text` with each expansion the grammar does not read (`_expansions_unread`) written so that it does; None
+    when they nest deeper than this guard reads."""
+    for _ in range(_EXPANSION_FIXES_MOST):
+        root = _parse(text).root_node
+        edits = _expansions_unread(root)
+        if not edits:
+            return text
+        data, base = text.encode("utf-8"), root.start_byte
+        for start, end, new in sorted(edits, reverse=True):
+            data = data[:base + start] + new + data[base + end:]
+        text = data.decode("utf-8", "replace")
+    return None
+
+
+_EXPANSION_FIXES_MOST = 8
+
+
 def _spelled(node, parent=None) -> str:
     """A word as the shell hands it on, quotes and escapes taken off, with what it expands (`$x`,
     `$(…)`, read on their own) as `0`: a `$(` or backtick left in it was quoted or escaped.
@@ -2836,12 +2972,14 @@ def _late(text: Value) -> bool:
 
 # Set while a line is judged without some second readings, the background reading of `_Judge.run`,
 # the reading with values split of `_Judge._read`, that reading where a command is named by a value
-# that splits, the reading without comments in backticks of `_Judge.run`, and its reading with wider
+# that splits, the readings of `_Judge.run` without comments in backticks and with expansions the grammar
+# does not read written so that it does (`_expansions_written`), and its reading with wider
 # values (`_WIDE_VALUES`) (`_judged_twice`): which are not done, and a set where each that would have
 # been done is noted instead (`_noted`).
 _BACKGROUND_READING, _SPLIT_READING = "background", "split"
 _NAME_SPLIT_READING, _COMMENT_READING, _WIDE_READING = "name split", "comment", "wider values"
-_LATER_READINGS = frozenset({_NAME_SPLIT_READING, _COMMENT_READING, _WIDE_READING})
+_EXPANSION_READING = "expansions"
+_LATER_READINGS = frozenset({_NAME_SPLIT_READING, _COMMENT_READING, _EXPANSION_READING, _WIDE_READING})
 # Set during `_Judge.run`'s reading with wider values: `_collect_env` also takes a value given where it may not
 # hold for all that follows (`_wide_scopes`), and `_lookup` reads `${X:-w}` and `${X-w}` (`_default_value`).
 _WIDE_VALUES: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_wide_values", default=False)
@@ -3103,6 +3241,7 @@ class _Judge:
     env_given: dict = field(default_factory=dict)  # values with those of the names it leaves unknown (`_collect_env`)
     env_loose: list = field(default_factory=list)  # with them, the assignments it takes no value from
     parse_errors: set = field(default_factory=set)  # code `_read_code` read that the grammar could not read
+    unread: set = field(default_factory=set)  # code it read with expansions the grammar takes for text
     commands_named: set = field(default_factory=set)  # names commands judged were written as (`_alias_head`)
     alias_after_use: bool = False  # an alias text kept under such a name: the line is read once more (`run`)
     arrays: Optional[frozenset] = None  # the names the line read now may make arrays (`_array_names`)
@@ -3145,8 +3284,9 @@ class _Judge:
         every depth (`bash -c`, `eval`, a here-document), but not inside another second reading,
         once the line is denied, or in a script read from disk but for its own text (`_rereads_here`).
         Code the grammar cannot read with a comment inside backticks is read once more as bash reads
-        it, the comment taken out (`_backtick_comments_out`, `_read_first_way`). Code that gives a value
-        `_collect_env` leaves unknown, as it may not hold for all that follows (`declare`, `( … )`, an if
+        it, the comment taken out (`_backtick_comments_out`, `_read_first_way`), and code with an expansion
+        the grammar does not read once more with it written so that it does (`_expansions_written`). Code that
+        gives a value `_collect_env` leaves unknown, as it may not hold for all that follows (`declare`, `( … )`, an if
         body, `${X:-w}`: `_wider_values`), is read once more with those values too (`_WIDE_VALUES`), as one
         more way it may run; the reading only adds."""
         start = len(self.reasons)
@@ -3174,6 +3314,12 @@ class _Judge:
                 # a comment inside backticks ends there for bash (`` echo `# x`; rm … ``), where the grammar reads
                 # it to the end of the line and loses what follows: the line read once more with it taken out
                 self._read_again(start, lambda: self._read_first_way(cut, depth), by_line=True)
+        if text in self.unread and self._rereads_here(depth) and not _noted(_EXPANSION_READING):
+            written = _expansions_written(text)
+            if written is None:
+                self.flag("ask", "parse.too_deep", "commands nested too deep to read")
+            else:
+                self._read_again(start, lambda: self._read_first_way(written, depth), by_line=True)
         if wide and self._rereads_here(depth) and not _WIDE_VALUES.get() and not _noted(_WIDE_READING):
             token = _WIDE_VALUES.set(True)
             try:
@@ -3196,7 +3342,8 @@ class _Judge:
     def _read_first_way(self, text: str, depth: int) -> None:
         """`run` for `text` inside a second reading (`_read_again`), with the second readings of a first one (the
         reading with values split among them): `text` is the line written as bash reads it, which the grammar
-        could not read (`_backtick_comments_out`), where each comment it takes out makes one fewer to take out;
+        could not read (`_backtick_comments_out`), where each comment it takes out makes one fewer to take out,
+        or with every expansion written so that the grammar reads it (`_expansions_written`), where none is left;
         or the line read with wider values, where none is read so once more (`_WIDE_VALUES`)."""
         self.rereading = False
         try:
@@ -3381,6 +3528,8 @@ class _Judge:
             _WHOLE_UNSURE.get().append(True)
         if root.has_error:
             self.parse_errors.add(text)  # `run`: read once more without comments in backticks
+        if ("$" in text or "`" in text or "\\" in text) and _expansions_unread(root):
+            self.unread.add(text)  # `run`: read once more with them written so that the grammar reads them
         if root.has_error or (_HEREDOC.search(text) and _LONE_EQ.search(text)) or _folds(root) \
                 or _grammar_misreads(root):
             # a lone `==` on a line with a here-document is read as written, and may have
