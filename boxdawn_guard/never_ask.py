@@ -656,16 +656,20 @@ def _written(reason: str, unpacks: bool, folders: list[str], home: str) -> list[
     return [posixpath.dirname(p) for p in paths] if unpacks else paths
 
 
+_RUN_HERE = re.compile(r"""(?:^|[;&|\n({]|\b(?:then|do|else|exec|time|!)[ \t])[ \t]*["']?$""")  # before a command's name
 _SET_ON_THE_LINE = re.compile(r"""(?:^|[\s;&|({])\$?([A-Za-z_]\w*) ?= ?(?:"([^"$`\n]*)"|'([^'\n]*)'|([^\s;&|$`"'()<>]+))""")
 
 
 def _late_paths(part: str, home: str, line: str = "") -> list[str]:
     """The words of a write with a value in them known only when it runs, whose beginning may say enough:
-    `> ~/.ssh/$NAME`, and `"$A/$NAME"` after `A=/etc` on the `line`. Not a list of folders (`PATH=/usr/bin:$PATH`)."""
-    words = [w for w in re.split(r"""[\s"';&|<>(),=]+""", part) if re.search(r"[$%`]", w)]
+    `> ~/.ssh/$NAME`, and `"$A/$NAME"` after `A=/etc` on the `line`, where that is not the program run
+    (`"$BIN/tool" x`). Not a list of folders (`PATH=/usr/bin:$PATH`)."""
+    found = [(m.group(), _RUN_HERE.search(part, 0, m.start()) is not None)
+             for m in re.finditer(r"""[^\s"';&|<>(),=]+""", part) if re.search(r"[$%`]", m.group())]
+    words = [w for w, _ in found]
     for name, *values in _SET_ON_THE_LINE.findall(line)[:_FOLDERS_MOST]:  # every value the line gives the name
         named = re.compile(r"\$(?:%s(?!\w)|\{%s\})" % (name, name))
-        words += [named.sub(lambda _: "".join(values), w) for w in words[:_FOLDERS_MOST] if named.search(w)]
+        words += [named.sub(lambda _: "".join(values), w) for w, run in found[:_FOLDERS_MOST] if not run and named.search(w)]
     return [w for w in map(lambda w: _plain(w, home), words) if ":" not in w[2:]]
 
 

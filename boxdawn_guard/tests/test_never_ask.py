@@ -37,6 +37,7 @@ GOES_ON = [
     '"$PY" script.py', 'echo hi > "$OUT/x.txt"', 'python3 -c "print($X)"', "source ./setup.sh",
     "git branch -D old", "git push --force-with-lease", "sudo systemctl status nginx",
     'eval "$(pyenv init -)"', "sudo dmidecode -t bios",
+    'S=/home/me/.claude/plugins/x/scripts; "$S/brief" plan.md > "$OUT/b.txt"', 'PY=/usr/bin/python3; echo hi > "$D/x"; $PY "$D/x"',
     'A=sub; cp a.txt "$A/$B"', 'OUT=./out; mv a.txt "$OUT/$B"', 'A=/home/me/other; cp a.txt "$A/$B"', 'N=3; echo x > "$D/f$N"',
     # The words after a name known only when it runs, as the program they are for would take them.
     '"$VENV/bin/python" -m pytest tests/test_delete_user.py -q', '"$PY" -m pytest -k "remove or drop"', "$DOTNET restore",
