@@ -1,5 +1,5 @@
 {
   "name": "boxdawn-guard",
-  "version": "0.4.49",
+  "version": "0.4.50",
   "description": "Judges each shell command, and each file read or written by name, before Gemini CLI runs it: deny, or no decision."
 }
