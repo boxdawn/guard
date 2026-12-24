@@ -748,7 +748,8 @@ def _copies_to_go_back_to(payload: dict, data_dir: str | None) -> bool:
 
 def _said(reasons, places) -> str:
     """The reasons as the person reads them, each with the command of the line it is about
-    when the line has more than one (`Verdict.places`)."""
+    when the line has more than one (`Verdict.places`). The same words are said once: a `for`
+    loop is judged once for each value."""
     korean = _korean()
     out = []
     for reason, place in zip(reasons, [*places, *[None] * len(reasons)]):
@@ -760,7 +761,7 @@ def _said(reasons, places) -> str:
             else:
                 text += f" (line {line}: `{part}`)" if line else f" (in `{part}`)"
         out.append(text)
-    return "; ".join(out)
+    return "; ".join(dict.fromkeys(out))
 
 
 # What only rewrites the files of the project's own repository, which a snapshot holds:
