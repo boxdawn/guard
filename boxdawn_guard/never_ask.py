@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import posixpath
+import functools
 import re
 import shlex
 from dataclasses import replace
@@ -659,9 +660,13 @@ def _written(reason: str, unpacks: bool, folders: list[str], home: str) -> list[
 _RUN_HERE = re.compile(  # before a command's name: `; "$BIN/x"`, `then $PY`, `A="$A" "$PY"`
     r"""(?:^|[;&|\n({]|\b(?:then|do|else|exec|time|!)[ \t])[ \t]*(?:[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|]*)[ \t]+)*["']?$""")
 _SET_ON_THE_LINE = re.compile(r"""(?:^|[\s;&|({])\$?([A-Za-z_]\w*) ?= ?(?:"([^"`\n]*)"|'([^'\n]*)'|([^\s;&|`"'()<>]+))""")
-_WRITES_LAST = re.compile(  # programs whose last word is what they write to
-    r"(?i)(?:^|[\s/\\])(?:cp|mv|install|rsync|ln|scp|copy-item|move-item|cpi|mi|copy|move|robocopy|xcopy)(?:\.exe)?\s")
-_WRITES_NEXT = re.compile(r"""(?i)\s(?:-[tCdo]|-Destination|-OutFile|--target-directory|--directory|--output)[\s:=]+["']?$""")
+_WRITES_LAST = re.compile(  # programs whose last word is what they write to, unless `-t` names it
+    r"(?i)(?:^|[\s/\\])(?:cp|mv|install|rsync|ln|scp|copy-item|move-item|cpi|mi|copy|move|robocopy|xcopy)(?:\.exe)?\s"
+    r"(?!(?:.*\s)?(?:-t|--target-directory)[\s=])")
+_WRITES_NEXT = re.compile(r"""(?i)\s(?:-Destination|-OutFile|--target-directory)[\s:=]+["']?$""")
+_LAST_WORD = re.compile(r"""["']?(?:[ \t]+(?:\d?>>?[ \t]*[^\s;&|]+|-[A-Za-z][\w-]*))*[ \t]*(?:$|[;&|\n)}])""")
+_A_NAME = re.compile(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})")
+_LATE = re.compile(r"[$%`]")
 
 
 def _as_one(text: str) -> str:
@@ -670,35 +675,58 @@ def _as_one(text: str) -> str:
     return re.sub(r"""(?<=[^\s;&|<>()=])["'](?=[^\s;&|<>()])""", "", text)
 
 
+@functools.lru_cache(maxsize=8)
+def _set_on(line: str) -> dict[str, tuple[str, ...]]:
+    """Each name the line gives a value written out, and those values. Not a value with its own name in it."""
+    out: dict[str, list[str]] = {}
+    for name, *values in _SET_ON_THE_LINE.findall(line):
+        value = "".join(values)
+        if name not in (a or b for a, b in _A_NAME.findall(value)) and value not in out.setdefault(name, []):
+            out[name].append(value)
+    return {name: tuple(values) for name, values in out.items()}
+
+
+def _forms(word: str, values: dict[str, tuple[str, ...]]) -> Optional[set[str]]:
+    """The word with every value the line gives each name in it, a value made of another too (four deep).
+    None: more than is followed."""
+    forms, new = {word}, {word}
+    for _ in range(4):
+        made = set()
+        for f in new:
+            for name in {a or b for a, b in _A_NAME.findall(f)} & values.keys():
+                named = re.compile(r"\$(?:%s(?!\w)|\{%s\})" % (name, name))
+                made |= {named.sub(lambda _: value, f) for value in values[name]}
+                if len(forms) + len(made) > _FOLDERS_MOST or any(len(m) > 4096 for m in made):
+                    return None
+        new = made - forms
+        forms |= new
+    return forms
+
+
+@functools.lru_cache(maxsize=64)
 def _late_paths(part: str, home: str, line: str = "", written: bool = False) -> list[str]:
     """The words of a write with a value in them known only when it runs, whose beginning may say enough:
     `> ~/.ssh/$NAME`, and `"$A/$NAME"` after `A=/etc` on the `line`. `part` is as `_as_one` gives it. Unless
     every word is `written` to, not the program run (`"$BIN/tool" x`), nor a path all known by then that may
     be one read (`cp "$CONF" "$OUT/$NAME"`, not `cp "$F" "$A"`). Not a list of folders (`PATH=/usr/bin:$PATH`)."""
-    late = re.compile(r"[$%`]")
-    found = []  # the word, and whether it is run, and whether it is where a program writes
+    values, words, given = _set_on(line), [], 0
     for m in re.finditer(r"""[^\s"';&|<>(),=]+""", part):
-        if late.search(m.group()):
-            start = max(part.rfind(c, 0, m.start()) for c in ";&|\n({") + 1
-            last = re.match(r"""["']?[ \t]*(?:$|[;&|\n)}])""", part[m.end():]) is not None
-            head = part[start:m.start()]
-            found.append((re.sub(r"^-[\w-]+:", "", m.group()), _RUN_HERE.search(part, 0, m.start()) is not None,
-                          last and _WRITES_LAST.search(head) is not None or _WRITES_NEXT.search(head) is not None))
-    words = [w for w, _, _ in found]
-    sets = [(re.compile(r"\$(?:%s(?!\w)|\{%s\})" % (name, name)), "".join(values))
-            for name, *values in _SET_ON_THE_LINE.findall(line)]
-    used = [w for w, run, _ in found if not run] + [value for _, value in sets]
-    sets = [(named, value) for named, value in sets if any(named.search(w) for w in used)]
-    given = [(w, to) for w, run, to in found if not run and any(named.search(w) for named, _ in sets)]
-    if len(sets) > _FOLDERS_MOST or len(given) > _FOLDERS_MOST:
-        return ["~"]  # more than is followed: as the home itself
-    for w, to in given:
-        forms = {w}
-        for named, value in sets * 2:  # every value the line gives each name, and a value made of another
-            forms |= {named.sub(lambda _: value, f) for f in forms if named.search(f)}
-            if len(forms) > _FOLDERS_MOST:
-                return ["~"]
-        words += [f for f in forms - {w} if written or to or late.search(f)]
+        if not _LATE.search(m.group()):
+            continue
+        word = re.sub(r"^-[\w-]+:", "", m.group())
+        words.append(word)
+        if not {a or b for a, b in _A_NAME.findall(word)} & values.keys():
+            continue
+        before = part[max(0, m.start() - 400):m.start()]
+        if _RUN_HERE.search(before):
+            continue
+        head = before[max(before.rfind(c) for c in ";&|\n({") + 1:]
+        to = written or _WRITES_NEXT.search(head) is not None or \
+            _WRITES_LAST.search(head) is not None and _LAST_WORD.match(part, m.end()) is not None
+        forms, given = _forms(word, values), given + 1
+        if forms is None or given > _FOLDERS_MOST:
+            return ["~"]  # more than is followed: as the home itself
+        words += [f for f in forms - {word} if to or _LATE.search(f)]
     return [w for w in map(lambda w: _plain(w, home), words) if ":" not in w[2:]]
 
 

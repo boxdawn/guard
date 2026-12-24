@@ -41,6 +41,8 @@ GOES_ON = [
     'PY=/home/me/.conda/envs/x/bin/python; echo hi > "$D/x"; SC="$SC" "$PY" "$D/x" 2>&1 | tail -5',
     'CONF=/etc/app.conf; cp "$CONF" "../backup/$B"', 'A=/etc; cp "$A/hosts" "../$B"', 'A=/etc; ls $A; cp a.txt "../out/$B"',
     'cp a.txt ../out/"$B"', 'echo x > sub/"$B"',
+    'A=~/.config/app; [ -d "$A" ] && cp a.txt "../$B"', 'A=/etc; tar -czf "../$B" -C "$A" .', 'A=/etc; cp -t "../out/$B" "$A/hosts"',
+    'A=/tmp; ' + "A=$A/$A; " * 10 + 'cp a.txt "$A/$B"',
     'A=sub; cp a.txt "$A/$B"', 'OUT=./out; mv a.txt "$OUT/$B"', 'A=/home/me/other; cp a.txt "$A/$B"', 'N=3; echo x > "$D/f$N"',
     # The words after a name known only when it runs, as the program they are for would take them.
     '"$VENV/bin/python" -m pytest tests/test_delete_user.py -q', '"$PY" -m pytest -k "remove or drop"', "$DOTNET restore",
@@ -84,6 +86,8 @@ REFUSED = [
     "; ".join(f"V{n}=1" for n in range(70)) + '; A=/etc; cp a.txt "$A/$B"',
     'A=/etc; C=$A/x; cp a.txt "$C/$B"', '(A=/etc; cp "$B" "$A")', '{ A=/etc; cp "$B" "$A/"; }', 'A=/etc; cp a.txt "$A"\\\n/"$B"',
     "; ".join(f"{n}=s{v}" for n in "CDEFGHIJ" for v in range(8)) + '; cp a.txt "$C/$D/$E/$F/$G/$H/$I/$J/$B"',
+    'A=/etc; C=$A; D=$C; E=$D; cp a.txt "$E/$B"', '(A=/etc; cp "$B" "$A" 2>/dev/null)', 'A=/etc; cp "$B" "$A" -v',
+    'A=/tmp; ' + "A=$A/$A; " * 10 + 'B=/etc; cp a.txt "$B/$C"',
     'A=/etc; sed -i s/a/b/ "$A/$B"', 'A=/etc; tar -xf a.tar -C "$A/$B"', 'A=~/.ssh; cp a.txt "$A/$B"', "A='/usr/lib' && cp a.so $A/$B",
     "$DB_TOOL drop --force app_production", "$CLI db reset", "$SLS remove --stage prod",
     "$COMPOSE down -v", "$K delete namespace staging", '"$PY" manage.py flush --noinput', '"$REDIS_CLI" -h prod FLUSHALL',
