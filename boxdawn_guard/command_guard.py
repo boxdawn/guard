@@ -401,7 +401,8 @@ def _expansions_unread(root) -> list:
     - backticks after others with only blanks or line breaks between (`` `a` `b` ``), read as one: `$(…)` for each.
     - in the word of a `${x:-…}`, backticks, and inside "…" or a here-document what is in '…', which quotes
       nothing there: `$(…)` is written for the backticks, and the quotes are left out.
-    - a `$(…)` after a `$` and blanks or line breaks in a "…", as it takes both `$` for one `$$`: the first `$`,
+    - a `$(…)` after a `$` and blanks or line breaks in a "…" or a here-document, lines continued among them
+      (`\\` ⏎: with nothing else between, the shell has `$$`), as it takes both `$` for one `$$`: the first `$`,
       which is a plain `$`, is written `\\$`."""
     data, base, edits = root.text, root.start_byte, []
     stack = [(root, False, "")]  # a node, whether it is inside "…" or a here-document, and what it is a child of
@@ -434,7 +435,9 @@ def _expansions_unread(root) -> list:
             before = node.prev_sibling
             if before is not None and before.is_named and before.end_byte == node.start_byte:
                 edits.append(_backslash_out(data, start, word=True))
-        elif kind == "simple_expansion" and re.fullmatch(rb"(?:\s|\\\n)*\$\s+(?:\$|\\\n)", node.text):
+        elif kind == "simple_expansion" and (
+                re.fullmatch(rb"(?:\s|\\\n)*\$\s+(?:\$|\\\n)", node.text)
+                or re.fullmatch(rb"\s*\$\s+\$", re.sub(rb"\\\r?\n", b"", node.text))):
             edits.append((_opens_at(node) - base, _opens_at(node) - base, b"\\"))
         elif kind == "expansion" and quoted and any(c.type in _DEFAULTS for c in node.children):
             for c in node.named_children:

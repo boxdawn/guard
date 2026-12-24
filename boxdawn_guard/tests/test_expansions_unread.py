@@ -93,3 +93,16 @@ def test_many_in_one_document():
     body = "- use `date` here\n  $(date)\n" * 150
     assert seen(f"cat <<EOF\n{body}EOF") == (None, [])
     assert seen(f"cat <<EOF\n{body}`rm -rf ~`\nEOF") == DENIED
+
+
+@pytest.mark.parametrize("between", ["  \\\n ", " \\\n", "\\\n ", "\t\\\n\\\n\n", " \\\n \\\n "])
+@pytest.mark.parametrize("command", [
+    'echo "${}$(rm -rf ~)"', 'echo "a ${}$(rm -rf ~) b"', 'echo "${}`rm -rf ~`"', "cat <<EOF\n${}$(rm -rf ~)\nEOF",
+    "bash -c 'echo \"${}$(rm -rf ~)\"'"])
+def test_a_line_continued_between_the_dollar_and_what_runs(command, between):
+    assert seen(command.replace("{}", between)) == DENIED
+
+
+@pytest.mark.parametrize("between", ["\\\n", "\\\n\\\n"])
+def test_lines_continued_with_nothing_else_between_make_two_dollars(between):
+    assert seen('echo "$' + between + '$(rm -rf ~)"') == (None, [])  # `$$(rm -rf ~)`: the shell's number, and text
