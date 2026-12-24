@@ -88,6 +88,8 @@ REFUSED = [
     "; ".join(f"{n}=s{v}" for n in "CDEFGHIJ" for v in range(8)) + '; cp a.txt "$C/$D/$E/$F/$G/$H/$I/$J/$B"',
     'A=/etc; C=$A; D=$C; E=$D; cp a.txt "$E/$B"', '(A=/etc; cp "$B" "$A" 2>/dev/null)', 'A=/etc; cp "$B" "$A" -v',
     'A=/tmp; ' + "A=$A/$A; " * 10 + 'B=/etc; cp a.txt "$B/$C"',
+    '(A=/etc; tar -xf "$B" -C "$A")', '(A=/etc; gunzip -c "$B" | tar -x -C "$A")', '(A=/etc; unzip -o "$B" -d "$A")',
+    '(A=/etc; cp -t "$A" "$B")', '(A=/etc; mv -t "$A" "$B")', '(A=/etc; rsync -t "$B" "$A")', '(A=/etc; cp -T "$B" "$A")',
     'A=/etc; sed -i s/a/b/ "$A/$B"', 'A=/etc; tar -xf a.tar -C "$A/$B"', 'A=~/.ssh; cp a.txt "$A/$B"', "A='/usr/lib' && cp a.so $A/$B",
     "$DB_TOOL drop --force app_production", "$CLI db reset", "$SLS remove --stage prod",
     "$COMPOSE down -v", "$K delete namespace staging", '"$PY" manage.py flush --noinput', '"$REDIS_CLI" -h prod FLUSHALL',

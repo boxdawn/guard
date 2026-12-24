@@ -661,9 +661,13 @@ _RUN_HERE = re.compile(  # before a command's name: `; "$BIN/x"`, `then $PY`, `A
     r"""(?:^|[;&|\n({]|\b(?:then|do|else|exec|time|!)[ \t])[ \t]*(?:[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|]*)[ \t]+)*["']?$""")
 _SET_ON_THE_LINE = re.compile(r"""(?:^|[\s;&|({])\$?([A-Za-z_]\w*) ?= ?(?:"([^"`\n]*)"|'([^'\n]*)'|([^\s;&|`"'()<>]+))""")
 _WRITES_LAST = re.compile(  # programs whose last word is what they write to, unless `-t` names it
-    r"(?i)(?:^|[\s/\\])(?:cp|mv|install|rsync|ln|scp|copy-item|move-item|cpi|mi|copy|move|robocopy|xcopy)(?:\.exe)?\s"
-    r"(?!(?:.*\s)?(?:-t|--target-directory)[\s=])")
-_WRITES_NEXT = re.compile(r"""(?i)\s(?:-Destination|-OutFile|--target-directory)[\s:=]+["']?$""")
+    r"(?i)(?:^|[\s/\\])(?:(?:cp|mv|install|ln)(?:\.exe)?\s(?!(?:.*\s)?(?-i:-t|--target-directory)[\s=])"
+    r"|(?:rsync|scp|copy-item|move-item|cpi|mi|copy|move|robocopy|xcopy)(?:\.exe)?\s)")
+_WRITES_NEXT = re.compile(  # the word after these is written to: `tar -x … -C`, `unzip -d`, `cp -t`
+    r"""(?i)(?:\s(?:-Destination|-OutFile|--target-directory)[\s:=]+"""
+    r"""|(?:^|[\s/\\])(?:tar|bsdtar)(?:\.exe)?\s+(?=(?-i:-?[A-Za-wyz]*x|.*\s(?:-[A-Za-wyz]*x|--extract|--get)\b)).*\s(?-i:-C)\s+"""
+    r"""|(?:^|[\s/\\])unzip(?:\.exe)?\s(?:.*\s)?(?-i:-d)\s+"""
+    r"""|(?:^|[\s/\\])(?:cp|mv|install|ln)(?:\.exe)?\s(?:.*\s)?(?-i:-t)\s+)["']?$""")
 _LAST_WORD = re.compile(r"""["']?(?:[ \t]+(?:\d?>>?[ \t]*[^\s;&|]+|-[A-Za-z][\w-]*))*[ \t]*(?:$|[;&|\n)}])""")
 _A_NAME = re.compile(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})")
 _LATE = re.compile(r"[$%`]")
