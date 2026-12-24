@@ -207,9 +207,9 @@ def settled(verdict: Verdict, command: str, judge: Callable[[str], Optional[Verd
             checks[_written, reason, rule in _UNPACKS] = lambda t, u: any(
                 _guarded(p, home) or _TOP_OF_A_DISK.fullmatch(p) for p in _written(t, u, folders, home))
             if "known only at run time" in reason:
-                written = _WRITTEN_TO.findall(part) if rule == "redirect.runtime" else [part]
-                checks[(_late_paths, *written)] = lambda *ts: any(
-                    _guarded(p, home) for t in ts for p in _late_paths(t, home, command))
+                written = _WRITTEN_TO.findall(_as_one(part)) if rule == "redirect.runtime" else [_as_one(part)]
+                checks[(_late_paths, rule == "redirect.runtime", *written)] = lambda only, *ts: any(
+                    _guarded(p, home) for t in ts for p in _late_paths(t, home, command, only))
             if rule == "dotnet.outside":
                 checks[_grave, reason] = _grave
         elif rule in _NOT_READ:
@@ -661,16 +661,34 @@ _RUN_HERE = re.compile(  # before a command's name: `; "$BIN/x"`, `then $PY`, `A
 _SET_ON_THE_LINE = re.compile(r"""(?:^|[\s;&|({])\$?([A-Za-z_]\w*) ?= ?(?:"([^"$`\n]*)"|'([^'\n]*)'|([^\s;&|$`"'()<>]+))""")
 
 
-def _late_paths(part: str, home: str, line: str = "") -> list[str]:
+def _as_one(text: str) -> str:
+    """The text with a continued line joined and a word in pieces as one: `/etc/"$B"` is `/etc/$B`."""
+    text = re.sub(r"[\\`]\r?\n[ \t]*", " ", text)
+    return re.sub(r"""(?<=[^\s;&|<>()=])["'](?=[^\s;&|<>()])""", "", text)
+
+
+def _late_paths(part: str, home: str, line: str = "", written: bool = False) -> list[str]:
     """The words of a write with a value in them known only when it runs, whose beginning may say enough:
-    `> ~/.ssh/$NAME`, and `"$A/$NAME"` after `A=/etc` on the `line`, where that is not the program run
-    (`"$BIN/tool" x`). Not a list of folders (`PATH=/usr/bin:$PATH`)."""
+    `> ~/.ssh/$NAME`, and `"$A/$NAME"` after `A=/etc` on the `line`. `part` is as `_as_one` gives it. Unless
+    every word is `written` to, not the program run (`"$BIN/tool" x`) nor a path all known by then, which may
+    be read (`cp "$CONF" "$OUT/$NAME"`). Not a list of folders (`PATH=/usr/bin:$PATH`)."""
+    late = re.compile(r"[$%`]")
     found = [(m.group(), _RUN_HERE.search(part, 0, m.start()) is not None)
-             for m in re.finditer(r"""[^\s"';&|<>(),=]+""", part) if re.search(r"[$%`]", m.group())]
+             for m in re.finditer(r"""[^\s"';&|<>(),=]+""", part) if late.search(m.group())]
     words = [w for w, _ in found]
-    for name, *values in _SET_ON_THE_LINE.findall(line)[:_FOLDERS_MOST]:  # every value the line gives the name
-        named = re.compile(r"\$(?:%s(?!\w)|\{%s\})" % (name, name))
-        words += [named.sub(lambda _: "".join(values), w) for w, run in found[:_FOLDERS_MOST] if not run and named.search(w)]
+    sets = [(re.compile(r"\$(?:%s(?!\w)|\{%s\})" % (name, name)), "".join(values))
+            for name, *values in _SET_ON_THE_LINE.findall(line)]
+    sets = [(named, value) for named, value in sets if any(named.search(w) for w in words)]
+    given = [w for w, run in found if not run and any(named.search(w) for named, _ in sets)]
+    if len(sets) > _FOLDERS_MOST or len(given) > _FOLDERS_MOST:
+        return ["~"]  # more than is followed: as the home itself
+    for w in given:
+        forms = {w}
+        for named, value in sets:  # every value the line gives each name
+            forms |= {named.sub(lambda _: value, f) for f in forms if named.search(f)}
+        if len(forms) > _FOLDERS_MOST:
+            return ["~"]
+        words += [f for f in forms - {w} if written or late.search(f)]
     return [w for w in map(lambda w: _plain(w, home), words) if ":" not in w[2:]]
 
 

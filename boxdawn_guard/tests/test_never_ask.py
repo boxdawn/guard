@@ -39,6 +39,8 @@ GOES_ON = [
     'eval "$(pyenv init -)"', "sudo dmidecode -t bios",
     'S=/home/me/.claude/plugins/x/scripts; "$S/brief" plan.md > "$OUT/b.txt"', 'PY=/usr/bin/python3; echo hi > "$D/x"; $PY "$D/x"',
     'PY=/home/me/.conda/envs/x/bin/python; echo hi > "$D/x"; SC="$SC" "$PY" "$D/x" 2>&1 | tail -5',
+    'CONF=/etc/app.conf; cp "$CONF" "../backup/$B"', 'A=/etc; cp "$A/hosts" "../$B"', 'A=/etc; ls $A; cp a.txt "../out/$B"',
+    'cp a.txt ../out/"$B"', 'echo x > sub/"$B"',
     'A=sub; cp a.txt "$A/$B"', 'OUT=./out; mv a.txt "$OUT/$B"', 'A=/home/me/other; cp a.txt "$A/$B"', 'N=3; echo x > "$D/f$N"',
     # The words after a name known only when it runs, as the program they are for would take them.
     '"$VENV/bin/python" -m pytest tests/test_delete_user.py -q', '"$PY" -m pytest -k "remove or drop"', "$DOTNET restore",
@@ -78,6 +80,8 @@ REFUSED = [
     'echo "$KEY" > ~/.ssh/$NAME', "echo x > /etc/$FILE", 'echo "$D" | tee "$HOME/.ssh/$F"', 'cp a.tgz "$HOME/.config/$NAME"',
     # The same folders, set on the line.
     'A=/etc; cp a.txt "$A/$B"', 'A=/etc; mv a.txt "${A}/w$B"', 'export A=/etc; echo x > "$A/$B"', 'A="/etc"; echo x | tee "$A/$B"',
+    'A=/etc; cp a.txt \\\n  "$A/$B"', 'A=/e; C=tc; cp a.txt "$A$C/$B"', 'cp a.txt /etc/"$B"', 'echo x > ~/.ssh/"$B"', 'cp a.txt ~/.ssh/"$B"',
+    "; ".join(f"V{n}=1" for n in range(70)) + '; A=/etc; cp a.txt "$A/$B"',
     'A=/etc; sed -i s/a/b/ "$A/$B"', 'A=/etc; tar -xf a.tar -C "$A/$B"', 'A=~/.ssh; cp a.txt "$A/$B"', "A='/usr/lib' && cp a.so $A/$B",
     "$DB_TOOL drop --force app_production", "$CLI db reset", "$SLS remove --stage prod",
     "$COMPOSE down -v", "$K delete namespace staging", '"$PY" manage.py flush --noinput', '"$REDIS_CLI" -h prod FLUSHALL',
