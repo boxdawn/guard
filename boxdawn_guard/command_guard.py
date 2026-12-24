@@ -3316,7 +3316,9 @@ class _Judge:
             puts, wide = self.puts_shell_set, self.wide_values
         finally:
             self.puts_shell_set, self.wide_values = outer
-        plain = None if self.rereading or self.splitting else _reserved_words_out(text)
+        # where the words are read whole, with them whole: `! X=$S/w$i.txt > out rm -rf ~` is told by its shape
+        plain = None if self.rereading or self.splitting else _reserved_words_out(
+            _whole_words(text) or text if _WHOLE_WORDS.get() else text)
         if plain is not None:
             # `time X=1 rm -rf ~`: read once more as the command bash runs, with second readings of its own.
             # Only adds. Done for code at every depth, denied or not, and in a script read from disk; not

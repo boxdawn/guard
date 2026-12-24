@@ -136,3 +136,11 @@ def test_code_with_a_cut_word_is_still_read_once_more_where_the_grammar_does_not
     line = code.format("S=sub; i=1; ls $S/w$i.txt; " + hidden)
     assert "git.reset_hard" in {f.rule for f in judged(line).findings}
     assert "git.reset_hard" in {f.rule for f in judged(line.replace("$i", "${i}")).findings}
+
+
+@pytest.mark.parametrize("code", ["bash <<'X'\n{}\nX", "sh -s <<'X'\n{}\nX", "bash -c '{}'", "eval '{}'", "{}"])
+@pytest.mark.parametrize("command", [
+    "! X=$S/w$i.txt > out git reset --hard", "time X=$S/w$i.txt git reset --hard", "S=sub; i=1; ls $S/w$i.txt; ! X=1 > out git reset --hard"])
+def test_a_reserved_word_is_read_out_of_code_with_a_cut_word(code, command):
+    line = code.format(command)
+    assert "git.reset_hard" in {f.rule for f in judged(line).findings}
