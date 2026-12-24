@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "boxdawn-guard",
-  "version": "0.4.48",
+  "version": "0.4.49",
   "description": "Judges each shell command before GitHub Copilot CLI runs it: deny, ask, or no decision.",
   "author": { "name": "Boxdawn" },
   "license": "Apache-2.0"
