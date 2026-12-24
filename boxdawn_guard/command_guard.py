@@ -403,7 +403,11 @@ def _expansions_unread(root) -> list:
       nothing there: `$(…)` is written for the backticks, and the quotes are left out.
     - a `$(…)` after a `$` and blanks or line breaks in a "…" or a here-document, lines continued among them
       (`\\` ⏎: with nothing else between, the shell has `$$`), as it takes both `$` for one `$$`: the first `$`,
-      which is a plain `$`, is written `\\$`."""
+      which is a plain `$`, is written `\\$`.
+    - backticks after a `$` and a line continued in a here-document (`$\\` ⏎ `` `…` ``), as it takes the `$\\` ⏎ for
+      an expansion: the `$` is written `\\$`, then `$(…)` for the backticks.
+    - in the word of a `${x:-…}`, after a blank, a `$(…)` after `\\$` (`${x:-a \\$$(…)}`): `\\\\` is written for
+      the `\\$`."""
     data, base, edits = root.text, root.start_byte, []
     stack = [(root, False, "")]  # a node, whether it is inside "…" or a here-document, and what it is a child of
     while stack:
@@ -431,10 +435,15 @@ def _expansions_unread(root) -> list:
                 edits += _unread_in(data, at, body.end_byte - base, read)
         elif kind == "word" and b"`" in node.text:
             edits += _unread_in(data, start, end, {})
+        elif kind == "word" and b"\\$$" in node.text:
+            edits += [(start + m.start(1), start + m.end(1), b"\\\\") for m in _PLAIN_DOLLAR_THEN.finditer(node.text)]
         elif kind in ("word", "concatenation") and parent != "concatenation" and node.text[:1] == b"\\":
             before = node.prev_sibling
             if before is not None and before.is_named and before.end_byte == node.start_byte:
-                edits.append(_backslash_out(data, start, word=True))
+                # `${a:-$x\$$(…)}` in a "…" or a here-document: quotes are text there, and left out the `$` would be
+                # the first of a `$$`
+                plain = quoted and data[start:start + 3] == b"\\$$"
+                edits.append((start, start + 2, b"\\\\") if plain else _backslash_out(data, start, word=True))
         elif kind == "simple_expansion" and (
                 re.fullmatch(rb"(?:\s|\\\n)*\$\s+(?:\$|\\\n)", node.text)
                 or re.fullmatch(rb"\s*\$\s+\$", re.sub(rb"\\\r?\n", b"", node.text))):
@@ -453,6 +462,8 @@ def _expansions_unread(root) -> list:
 _DEFAULTS = frozenset({":-", "-", ":=", "=", ":+", "+"})
 _BODY_AS_WORDS = re.compile(rb"(?:[^\n\\]|\\.)*\n+(?=\\)", re.S)
 _BACKTICKED = re.compile(rb"`(?:[^`\\]|\\.)*`", re.S)
+_PLAIN_DOLLAR_THEN = re.compile(rb"(?<!\\)(?:\\\\)*(\\\$)(?=\$[({])")
+_DOLLAR_CONTINUED_TICK = re.compile(rb"\$(?:\\\r?\n)+[ \t]*`")
 
 
 def _backslash_out(data: bytes, at: int, word: bool = False) -> tuple:
@@ -486,7 +497,12 @@ def _unread_in(data: bytes, at: int, stop: int, read: dict, string: bool = False
     while at < stop:
         _on_time()
         two = data[at:at + 2]
-        if read.get(at, at) > at:
+        if two == b"$\\" and _DOLLAR_CONTINUED_TICK.match(data, at, stop):
+            # `$\` ⏎ `` `…` ``: a plain `$`, the line continued, then backticks the shell runs. Written `\$`, or the
+            # `$(…)` written for the backticks would make it `$$` (the grammar reads `$\` ⏎ as an expansion)
+            edits.append((at, at, b"\\"))
+            at += 1
+        elif read.get(at, at) > at:
             at = read[at]
         elif two[:1] == b"\\" or two == b"$$":
             at += 2

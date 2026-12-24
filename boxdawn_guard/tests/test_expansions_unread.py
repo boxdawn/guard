@@ -106,3 +106,26 @@ def test_a_line_continued_between_the_dollar_and_what_runs(command, between):
 @pytest.mark.parametrize("between", ["\\\n", "\\\n\\\n"])
 def test_lines_continued_with_nothing_else_between_make_two_dollars(between):
     assert seen('echo "$' + between + '$(rm -rf ~)"') == (None, [])  # `$$(rm -rf ~)`: the shell's number, and text
+
+
+@pytest.mark.parametrize("between", ["\\\n", "\\\n ", "\\\n\t", "\\\n\\\n", "\\\r\n"])
+@pytest.mark.parametrize("shape", [
+    "cat <<EOF\n${}`rm -rf ~`\nEOF", "cat <<EOF > out.txt\n${}`rm -rf ~`\nEOF\n", "cat <<EOF\nfirst\n$x${}`rm -rf ~` tail\nEOF",
+    "bash -c 'cat <<EOF\n${}`rm -rf ~`\nEOF'", "f() {{ cat <<EOF\n${}`rm -rf ~`\nEOF\n}}; f"])
+def test_backticks_after_a_dollar_and_a_line_continued_in_a_here_document(shape, between):
+    assert seen(shape.format(between)) == DENIED  # bash: a plain `$`, then what the backticks print
+
+
+@pytest.mark.parametrize("command", [
+    'echo "${a:-x \\$$(rm -rf ~)}"', "cat <<EOF\n${a:-x \\$$(rm -rf ~)}\nEOF", "cat <<EOF\n${a:-x $`rm -rf ~`}\nEOF",
+    "cat <<EOF\n${a:-x $\\\n$`rm -rf ~`}\nEOF", "cat <<EOF\n${a:-${x}$`rm -rf ~`}\nEOF",
+    "cat <<EOF\n${a:-$(true)$`rm -rf ~`}\nEOF", 'echo "${a:-x \\\\\\$$(rm -rf ~)}"'])
+def test_what_runs_after_a_plain_dollar_in_the_word_of_a_default(command):
+    assert seen(command) == DENIED
+
+
+@pytest.mark.parametrize("command", [
+    "cat <<EOF\n$\\\n`date`\nEOF", "cat <<'EOF'\n$\\\n`rm -rf ~`\nEOF", 'echo "${a:-x \\$$(date)}"', "cat <<EOF\n${a:-${x}$`date`}\nEOF", 'echo "${a:-x \\\\$$}"',
+    "cat <<EOF\ncost: $\\\n5\nEOF"])
+def test_what_runs_nothing_risky_there_is_not_asked_about(command):
+    assert seen(command) == (None, [])
