@@ -3517,6 +3517,7 @@ class _Judge:
         self.code_read.add(text.strip())
         if _RUNS_LOOKED_UP.search(re.sub(r"[\"'\\]", "", text)):
             self.runs_looked_up = True
+        given = text  # what `run` knows this code by, where the words are read whole too
         whole = _whole_words(text) if _WHOLE_WORDS.get() or _CUT_SEEN.get() == [] else None
         if whole is not None and _WHOLE_WORDS.get():
             text = whole
@@ -3527,9 +3528,9 @@ class _Judge:
         if root.has_error and _WHOLE_UNSURE.get() is not None:
             _WHOLE_UNSURE.get().append(True)
         if root.has_error:
-            self.parse_errors.add(text)  # `run`: read once more without comments in backticks
+            self.parse_errors.add(given)  # `run`: read once more without comments in backticks
         if ("$" in text or "`" in text or "\\" in text) and _expansions_unread(root):
-            self.unread.add(text)  # `run`: read once more with them written so that the grammar reads them
+            self.unread.add(given)  # `run`: read once more with them written so that the grammar reads them
         if root.has_error or (_HEREDOC.search(text) and _LONE_EQ.search(text)) or _folds(root) \
                 or _grammar_misreads(root):
             # a lone `==` on a line with a here-document is read as written, and may have

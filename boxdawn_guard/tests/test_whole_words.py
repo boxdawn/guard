@@ -126,3 +126,13 @@ def test_a_grep_is_still_placed_in_the_line_typed(monkeypatch):
     now = judged(command)
     monkeypatch.setattr(command_guard, "_whole_words", lambda text: None)
     assert now.grep_ends == judged(command).grep_ends != ()
+
+
+@pytest.mark.parametrize("hidden", [
+    "cat <<EOF\n`git reset --hard`\nEOF", "cat <<EOF\n  $(git reset --hard)\nEOF", "echo `:` `git reset --hard`",
+    "echo ${x:-`git reset --hard`}", "echo `# x`; git reset --hard"])
+@pytest.mark.parametrize("code", ["bash <<'X'\n{}\nX", "sh -s <<'X'\n{}\nX", "{}"])
+def test_code_with_a_cut_word_is_still_read_once_more_where_the_grammar_does_not_read_it(code, hidden):
+    line = code.format("S=sub; i=1; ls $S/w$i.txt; " + hidden)
+    assert "git.reset_hard" in {f.rule for f in judged(line).findings}
+    assert "git.reset_hard" in {f.rule for f in judged(line.replace("$i", "${i}")).findings}
