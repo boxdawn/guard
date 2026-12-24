@@ -1069,6 +1069,10 @@ class _LineTime:
     later: list = field(default_factory=list)
 
 
+# Whether each word the grammar cuts in two is read whole (`_whole_words`), and, in a reading that does not,
+# where one is noted.
+_WHOLE_WORDS: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_whole_words", default=False)
+_CUT_SEEN: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("bdx_cut_seen", default=None)
 _LINE_TIME: contextvars.ContextVar[Optional[_LineTime]] = contextvars.ContextVar("bdx_line_time", default=None)
 _TOO_LONG = "this line takes too long to read"
 _TOO_MANY_FUNCTIONS = "the functions this line calls are too many or too deep to read"
@@ -1354,6 +1358,88 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
 
 def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
               unattended: bool, known_env: dict[str, str] | None) -> Verdict:
+    """`_evaluate_as_cut`, and where the grammar cut a word of the line in two (`_whole_words`), the line read
+    once more with it whole, code in the line too (`bash -c '…'`). That reading only adds."""
+    kw = dict(cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
+    if _WHOLE_WORDS.get():
+        return _evaluate_as_cut(command, **kw)
+    cut: list = []
+    token = _CUT_SEEN.set(cut)
+    try:
+        verdict = _evaluate_as_cut(command, **kw)
+    finally:
+        _CUT_SEEN.reset(token)
+    if not cut or _strength(verdict) == _strength_most:
+        return verdict
+    line = _LINE_TIME.get()
+    before = len(line.later)
+    token = _WHOLE_WORDS.set(True)
+    try:
+        verdict = _another_reading(verdict, command, lambda c: _whole_words(c) or c, _TOO_LONG,
+                                   judged_by=_evaluate_as_cut, **kw)
+    finally:
+        _WHOLE_WORDS.reset(token)
+    line.later[before:] = [(_read_whole(judged), fold, rewritten) for judged, fold, rewritten in line.later[before:]]
+    return verdict
+
+
+def _read_whole(judged: Callable[[], Optional[Verdict]]) -> Callable[[], Optional[Verdict]]:
+    """`judged`, put off until after the reading with whole words, still read so."""
+    def again() -> Optional[Verdict]:
+        token = _WHOLE_WORDS.set(True)
+        try:
+            return judged()
+        finally:
+            _WHOLE_WORDS.reset(token)
+    return again
+
+
+def _whole_words(text: str) -> Optional[str]:
+    """`text` with each word the grammar cuts in two written so that it reads it as the shell does, as one:
+    `$S/w$i.txt` (read as `$S/w$` and `i.txt`) as `$S/w${i}.txt`; a character after a `\\` that follows a value
+    or a quoted text (`$S\\ b`, `'a b'\\ c`: read as two words) in quotes; and a line continued inside a word
+    (`a\\`⏎`b`) put together, as the shell does before it reads words. None when it has none."""
+    data = text.encode("utf-8")
+    for _ in range(_CUT_PASSES_MOST):  # a word may be cut again further on
+        if not _MAY_BE_CUT.search(data):
+            break
+        edits: dict[int, tuple[int, bytes]] = {}  # where -> (up to where, what is there instead)
+        for n in _walk(_parse(data.decode("utf-8", "replace")).root_node):
+            _on_time()
+            end = n.end_byte
+            after = data[end:end + 1]
+            if n.type == "$":
+                if n.next_sibling is None and n.parent.type == "concatenation" and after and after not in _ENDS_WORD:
+                    name = _NAME_AFTER.match(data, end)
+                    edits[end if name else end - 1] = (name.end(), b"{" + name.group() + b"}") if name else (end, b"'$'")
+            elif after == b"\\" and end not in edits and (n.type in _WORDS or n.type in _EXPANDS) \
+                    and n.parent.type not in _NOT_CUT_IN:
+                up = n
+                while up.parent is not None and up.parent.type == "concatenation" and up.parent.end_byte == end:
+                    up = up.parent
+                if up.parent.type in _NOT_CUT_IN or up.parent.type == "concatenation" and up.parent.end_byte != end:
+                    continue
+                run = _ESCAPED_RUN.match(data, end)
+                quoted = b"".join(b'"\'"' if c == b"'" else b"'" + c + b"'"
+                                  for c in _ESCAPED.findall(run.group())) if run else b""
+                if quoted:
+                    edits[end] = (run.end(), quoted)
+                elif _CONTINUED.match(data, end):
+                    edits[end] = (_CONTINUED.match(data, end).end(), b"")
+        if not edits:
+            break
+        out, at = [], 0
+        for start, (stop, new) in sorted(edits.items()):
+            if start >= at:
+                out += [data[at:start], new]
+                at = stop
+        data = b"".join(out + [data[at:]])
+    whole = data.decode("utf-8", "replace")
+    return None if whole == text else whole
+
+
+def _evaluate_as_cut(command: str, *, cwd: str, home: str, rules: CommandRules,
+                     unattended: bool, known_env: dict[str, str] | None) -> Verdict:
     verdict = _evaluate_folded(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                known_env=known_env)
     kw = dict(cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
@@ -1498,7 +1584,8 @@ def _aliases_inlined(command: str) -> Optional[str]:
 
 
 def _another_reading(verdict: Verdict, command: str, rewrite, reason: str, *, cwd: str, home: str,
-                     rules: CommandRules, unattended: bool, known_env: dict[str, str] | None) -> Verdict:
+                     rules: CommandRules, unattended: bool, known_env: dict[str, str] | None,
+                     judged_by: Optional[Callable[..., Verdict]] = None) -> Verdict:
     """`verdict`, with what the line is found to do when read as `rewrite` gives it (None: as
     it is). The reading gets `_INLINE_SECONDS` of the line's time: past them, the line is asked
     about (`reason`) without it."""
@@ -1515,8 +1602,8 @@ def _another_reading(verdict: Verdict, command: str, rewrite, reason: str, *, cw
         except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
             return verdict
         try:
-            other = _evaluate_folded(text, cwd=cwd, home=home, rules=rules, unattended=unattended,
-                                     known_env=known_env)
+            other = (judged_by or _evaluate_folded)(text, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                                    known_env=known_env)
         except Exception:  # noqa: BLE001 - this reading only adds; it never costs the first
             return verdict
     except _TooLong:
@@ -1530,7 +1617,11 @@ def _another_reading(verdict: Verdict, command: str, rewrite, reason: str, *, cw
         _LINE_TIME.reset(token)
         line.later += [(judged, fold, True) for judged, fold, _ in share.later]
     # Its lines may not be the line typed: a part it points at is named without a line number.
-    return _stronger_of(verdict, _unplaced(other))
+    if judged_by is None or any(f.rule == "guard.crashed" for f in other.findings):
+        return _stronger_of(verdict, _unplaced(other))
+    # The words read whole say where the line writes: its reasons come first, where it decides as much
+    # (`never_ask` goes by them). What is told in places of the line typed stays the first reading's.
+    return replace(_stronger_of(_unplaced(other), verdict), grep_ends=verdict.grep_ends, commits=verdict.commits)
 
 
 def _evaluate_folded(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -1624,6 +1715,15 @@ _RESERVED_ALIAS = "this line defines an alias named as one of the shell's reserv
 _SHELL_RESERVED = frozenset(b"! [[ ]] { } case coproc do done elif else esac fi for function if in select then time "
                             b"until while".split())  # bash's reserved words (`_alias_text`)
 _TIMED = re.compile(r"\btime\b")
+# A word the grammar may cut in two (`_whole_words`), and what stands where it does.
+_MAY_BE_CUT = re.compile(rb"\$[^\n]*\$|[^\s\\]\\")
+_CUT_PASSES_MOST = 8
+_ENDS_WORD = b" \t\r\n;&|<>()`\"'"
+_NAME_AFTER = re.compile(rb"[A-Za-z_]\w*|[0-9@*#?!$-]")
+_ESCAPED = re.compile(rb"\\((?:[^\r\n\x80-\xff]|[\xc0-\xff][\x80-\xbf]*))")
+_ESCAPED_RUN = re.compile(rb"(?:" + _ESCAPED.pattern + rb")+")
+_CONTINUED = re.compile(rb"(?:\\\r?\n)+(?=[^\s;&|<>()\\])")
+_NOT_CUT_IN = frozenset({"string", "heredoc_body", "expansion", "regex", "extglob_pattern"})
 # `$X{a,b}`, `export Y={a,b}` (`_braces_first`): where a word's braces are made into words before its
 # values are read (bash does not make them in `X=…`, `[[ ]]`).
 _NAME_THEN_BRACE = re.compile(r"\$[A-Za-z_]\w*\{")
@@ -3140,6 +3240,11 @@ class _Judge:
         self.code_read.add(text.strip())
         if _RUNS_LOOKED_UP.search(re.sub(r"[\"'\\]", "", text)):
             self.runs_looked_up = True
+        whole = _whole_words(text) if _WHOLE_WORDS.get() or _CUT_SEEN.get() == [] else None
+        if whole is not None and _WHOLE_WORDS.get():
+            text = whole
+        elif whole is not None:
+            _CUT_SEEN.get().append(True)
         tree = _parse(text)
         root = tree.root_node
         if root.has_error:
