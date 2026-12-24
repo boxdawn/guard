@@ -103,11 +103,12 @@ _CHANGES_ROWS = frozenset({"delete", "update", "drop", "truncate", "alter", "rem
 _ADDS = frozenset({"select", "insert", "create", "grant", "revoke", "show", "set", "comment", "copy", "use", "describe", "desc"})
 # But where one that changes rows follows with no `;` between: `SET NOCOUNT ON DELETE users …`, a next line of mongosh.
 # Any such word is taken for one, but where it is known to be a part of the statement (`_PART_OF_IT`).
-_ROWS_CHANGED = re.compile(r"(?i)(?<![\w.$-])(?:delete|update|drop|truncate|alter|replace)(?![\w(-])"
+_ROWS_CHANGED = re.compile(r"(?i)(?<![\w.$-])(?:delete|update|drop|truncate|alter|replace)(?![\w(]|-\w)"
                            r"|\.\w{0,40}(?:delete|remove|update|replace|drop|bulkwrite|findandmodify)\w{0,40}\s*\(")
 _PART_OF_IT = re.compile(
-    r"(?i)\bon\s+(?:delete|update)\s+(?:cascade|restrict|set\s+(?:null|default)|no\s+action|current_timestamp|now\b)"
-    r"|\bfor\s+(?:no\s+key\s+)?update\b(?=\s*(?:\Z|\)|(?:of|nowait|skip|wait)\b))|\bdo\s+update\s+set\b|\bkey\s+update\b"
+    r"(?i)\bon\s+(?:delete|update)\s+(?:cascade\b(?!\s+set\b)|restrict|set\s+(?:null|default)|no\s+action|current_timestamp|now\b)"
+    r"|\bfor\s+(?:no\s+key\s+)?update\b(?=\s*(?:\Z|\)|(?:of|nowait|skip|wait)\b))"
+    r"|\bfor\s+(?:delete|update)(?=\s+(?:to|using|with)\b)|\bdo\s+update\s+set\b|\bkey\s+update\b"
     r"|\bor\s+(?:replace|alter)\b|\b(?:after|before|of|or)\s+(?:delete|update|truncate)(?=\s+(?:on|or|of)\b)"
     r"|\b(?:grant|revoke)\s+\w+(?:\s*\([^()]*\))?(?:\s*,\s*\w+(?:\s*\([^()]*\))?)*\s+on\b")
 # What gives a variable a value the assignments read do not: after one of these its name (`read -r CMD`, `mapfile -t CMDS`),
