@@ -1715,6 +1715,13 @@ _RESERVED_ALIAS = "this line defines an alias named as one of the shell's reserv
 _SHELL_RESERVED = frozenset(b"! [[ ]] { } case coproc do done elif else esac fi for function if in select then time "
                             b"until while".split())  # bash's reserved words (`_alias_text`)
 _TIMED = re.compile(r"\btime\b")
+# A reserved word bash reads before a command and the grammar reads as a program, the command as its words
+# (`_reserved_words_out`): what may hold one, and the name `coproc` may be given before a group.
+_MAY_HOLD_RESERVED = re.compile(r"\btime\b|\bcoproc\b|!")
+_COPROC_NAME = re.compile(rb"\s+[A-Za-z_]\w*(?=\s+(?:[{(]|\[\[|(?:if|for|while|until|case|select)\b))")
+# What the grammar reads as the program of a command after a `!`, where bash reads a reserved word.
+_AFTER_NOT = frozenset(b"! { if for while until case select time coproc function".split())
+_RESERVED_PASSES_MOST = 8
 # A word the grammar may cut in two (`_whole_words`), and what stands where it does.
 _MAY_BE_CUT = re.compile(rb"\$[^\n]*\$|[^\s\\]\\")
 _CUT_PASSES_MOST = 8
@@ -1896,6 +1903,76 @@ def _inline_functions(command: str) -> Optional[str]:
         if data == root.text or not _readable(data):
             return None
     return data.decode("utf-8", "replace")
+
+
+def _words_after_redirect(node: Node) -> bool:
+    """Whether a redirect of the statement `node` ends has a word after the place it writes to or reads
+    (`> out rm -rf ~`): the grammar files it as one more such place."""
+    while node.parent is not None and node.parent.type != "redirected_statement":
+        if node.parent.children[-1].end_byte != node.end_byte:
+            return False
+        node = node.parent
+    return node.parent is not None and any(
+        len(r.children_by_field_name("destination")) > 1
+        for r in node.parent.children_by_field_name("redirect") if r.type == "file_redirect")
+
+
+def _reserved_words_out(text: str) -> Optional[str]:
+    """`text` with each `time` (and its `-p`, `--`), `coproc` (and the name it gives a group) and `!` that the
+    grammar reads as the program of a command blanked out, and each `!` before a reserved word it reads as
+    one (`! { …; }`, `! if …`) or before a lone assignment (`! X=1 > out rm -rf ~`), so that what bash runs after it reads as the command it is: `time X=1 rm -rf ~`,
+    `time { …; }`, `time ! …`, `! ! …`, `coproc rm -rf ~`, `coproc N { …; }`. None when it has none. Blanked
+    with spaces, again while one is left (`time ! ! …`), `_RESERVED_PASSES_MOST` times at most; before an
+    assignment and its command (`time X=1 rm -rf ~`), `env` is written in the blanks. After an assignment or
+    a redirect (`X=1 time …`) these are no reserved words, and are left."""
+    if not _MAY_HOLD_RESERVED.search(text):
+        return None
+    data = bytearray(text.encode("utf-8"))
+    aliases = b"alias" in data
+    for _ in range(_RESERVED_PASSES_MOST):
+        root = _parse(data.decode("utf-8", "replace")).root_node
+        changed = False
+        for n in _walk(root):
+            _on_time()
+            if n.type == "negated_command":
+                inner = n.named_children[0] if n.named_children else None
+                name = inner.child_by_field_name("name") if inner is not None and inner.type == "command" else None
+                # `! X=1 > out rm -rf ~`: the grammar ends the `!` at the assignment, and reads the command as
+                # places the redirect writes to
+                lone = inner is not None and inner.type == "variable_assignment" and _words_after_redirect(n)
+                if (lone or name is not None and name.text in _AFTER_NOT
+                        and inner.children[0].start_byte == name.start_byte) \
+                        and data[n.start_byte:n.start_byte + 1] == b"!":
+                    data[n.start_byte:n.start_byte + 1] = b" "
+                    changed = True
+                continue
+            head = n.child_by_field_name("name") if n.type == "command" else None
+            if head is None or head.text not in (b"time", b"coproc", b"!") \
+                    or n.children[0].start_byte != head.start_byte:
+                continue
+            if head.text == b"!" and n.parent is not None and n.parent.type == "negated_command":
+                continue  # its `!` is blanked above
+            end, args = head.end_byte, _arguments(n)
+            if head.text == b"time":
+                while args and args[0].text in (b"-p", b"--"):
+                    end, args = args[0].end_byte, args[1:]
+            elif head.text == b"coproc":
+                name = _COPROC_NAME.match(data, end)
+                end = name.end() if name else end
+            # Before a command, an assignment is that command's alone (`time D=x true; echo > "$D"` leaves D as
+            # it was): where the code reads such a name after the command, the assignments are read as given to
+            # `env`, which the guard reads so, unless an alias may name the command (`env` runs none). With
+            # nothing but assignments (`time D=x`) the shell keeps them, as `_timed_assignments` reads it.
+            names = [m.group().rstrip(b"+=").split(b"[")[0] for m in (_ASSIGNMENT_WORD.match(a.text) for a in args) if m]
+            given = bool(head.text != b"!" and names and _ASSIGNMENT_WORD.match(args[0].text) and not aliases
+                         and len(names) < len(args)
+                         and re.search(rb"\$\{?[!#]?(?:" + b"|".join(names) + rb")\b", data[n.end_byte:]))
+            data[head.start_byte:end] = (b"env" if given else b"").ljust(end - head.start_byte)
+            changed = True
+        if not changed:
+            break
+    plain = data.decode("utf-8", "replace")
+    return None if plain == text else plain
 
 
 def _timed_assignments(command: str) -> Optional[str]:
@@ -3038,6 +3115,17 @@ class _Judge:
             puts, wide = self.puts_shell_set, self.wide_values
         finally:
             self.puts_shell_set, self.wide_values = outer
+        plain = None if self.rereading or self.splitting else _reserved_words_out(text)
+        if plain is not None:
+            # `time X=1 rm -rf ~`: read once more as the command bash runs, with second readings of its own.
+            # Only adds. Done for code at every depth, denied or not, and in a script read from disk; not
+            # inside another second reading, whose code had it in the first. What was said already is said once.
+            said = len(self.reasons)
+            self._read_again(start, lambda: self._read_first_way(plain, depth + 1), by_line=True)
+            first = set(zip(self.reasons[start:said], self.findings[start:said]))  # whatever part it names
+            keep = [i for i in range(said, len(self.reasons)) if (self.reasons[i], self.findings[i]) not in first]
+            for rows in (self.reasons, self.findings, self.places):
+                rows[said:] = [rows[i] for i in keep]
         if text in self.parse_errors and "`" in text and "#" in text and self._rereads_here(depth):
             cut = _backtick_comments_out(text)
             if cut is not None and not _noted(_COMMENT_READING):
