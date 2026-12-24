@@ -257,6 +257,34 @@ KNOWN_IN_PART = [
     ("$CLI --profile prod list-buckets", "goes on"), ("$TOOL unregister dev --delete", "refused"),
     ('node -e "const p=require(\'$PWD/package.json\'); delete p.devDependencies; console.log(p)"', "goes on"),
     ('node -e "const p=require(\'$PWD/a.js\'); p.users.delete($ID)"', "refused"),
+    # Found by a third check: what still went on, each beside the harmless line of its kind.
+    *((f'sqlcmd -Q "{s} WHERE $COND"', "refused") for s in (
+        "SET NOCOUNT ON DELETE users", "SET NOCOUNT ON DELETE TOP (10) FROM users", "USE app DELETE u FROM users u",
+        "SET NOCOUNT ON UPDATE TOP (5) users SET a = 1", "SELECT * FROM [a--b]; DELETE FROM users")),
+    *((f"mysql <<EOF\nuse app\n{s} WHERE $COND;\nEOF", "refused") for s in (
+        "DELETE u FROM users u", "DELETE QUICK FROM users", "UPDATE users u JOIN o ON u.id = o.id SET u.a = 1",
+        "UPDATE LOW_PRIORITY users SET a = 1", "REPLACE INTO users SELECT * FROM x", "/*!50000 DELETE FROM users */")),
+    *((f'mongosh "$U" <<EOF\nuse app\ndb.users.{s}\nEOF', "refused") for s in (
+        "findOneAndDelete({ $COND })", "bulkWrite([{ deleteMany: { filter: { $COND } } }])",
+        "findAndModify({ query: { $COND }, remove: true })")),
+    ('mongosh --eval "let i = 3; i--; db.users.deleteMany({ $COND })"', "refused"),
+    ('mysql -e "SELECT 5--1; DELETE FROM users WHERE $COND"', "refused"),
+    ('mysql -e "SELECT \'it\\\'s\'; DELETE FROM users WHERE $COND; SELECT \'x\'"', "refused"),
+    ('psql "$U" -c "SELECT \\$\\$--\\$\\$; DELETE FROM users WHERE $COND"', "refused"),
+    ('mysql -e "SELECT 1 -- it\'s all\n; DELETE FROM users WHERE id = $ID"', "goes on"),
+    ('mysql <<EOF\nuse app\nUPDATE users SET a = 1 WHERE id = $ID;\nEOF', "goes on"),
+    ('psql "$U" -c "SELECT id FROM $T FOR UPDATE SKIP LOCKED"', "goes on"),
+    ('psql "$U" -c "CREATE TABLE $T (id int REFERENCES u(id) ON DELETE SET NULL ON UPDATE CASCADE)"', "goes on"),
+    ('psql "$U" -c "CREATE TRIGGER $T AFTER INSERT OR DELETE ON users EXECUTE FUNCTION f()"', "goes on"),
+    ('mysql -e "INSERT INTO $T VALUES (1) ON DUPLICATE KEY UPDATE n = 2"', "goes on"),
+    ('psql "$U" -c "CREATE OR REPLACE VIEW $V AS SELECT 1"', "goes on"),
+    ('psql "$U" -c "SELECT deleted_at, update_count FROM $T"', "goes on"),
+    ('mongosh "$U" <<EOF\nuse app\ndb.users.find({ $COND })\nEOF', "goes on"),
+    ('read -p "a & b" "CMD" <<< "git clean -fdx"; $CMD', "refused"), ('read -r \\\n  CMD <<< "git clean -fdx"; $CMD', "refused"),
+    ('read -p "say \\"x; y\\" " CMD <<< "git clean -fdx"; $CMD', "refused"),
+    ("mapfile -t -d ';' \"CMDS\" <<< \"git clean -fdx\"; ${CMDS[0]}", "refused"),
+    ("cat > e.sh <<'EOF'\nCMD[0]=\"git clean -fdx\"\nEOF\nsource e.sh\n$CMD", "refused"),
+    ('read -p "a & b" "CMD" <<< "npm test"; $CMD', "goes on"), ('read -r OK; "$TOOL" build; rm -rf dist', "goes on"),
 ]
 
 
@@ -331,6 +359,9 @@ def test_a_long_line_takes_no_longer_than_its_length(text):
 @pytest.mark.parametrize("reads, unit", [
     (never_ask._command_texts, "'\\"), (never_ask._command_texts, "\\'"), (never_ask._command_texts, "`\\"), (never_ask._command_texts, "['a',"),
     (never_ask._shows_values, "\n"), (never_ask._shows_values, "print("), (never_ask._shows_values, "curl -"), (never_ask._shows_values, "env "),
+    *((lambda text: never_ask.Look(text, False).statement("$X; " + text + "*/ x"), unit) for unit in (
+        "[a", "/*!", "/* ", "`a", "$$a", "-- ", ".delete", "delete ", "grant a, ", "' ;delete$X", "on update ", "for update ")),
+    (lambda text: never_ask._reads_into(text, "CMD"), "read "), (lambda text: never_ask._reads_into(text, "CMD"), "CMD["),
     (never_ask._git_elsewhere, "xargs "), (never_ask._git_elsewhere, " -exec "), (never_ask._git_elsewhere, "stash -"),
 ])
 def test_a_reading_of_a_long_text_takes_no_longer_than_its_length(reads, unit):

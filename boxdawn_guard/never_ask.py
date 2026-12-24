@@ -90,8 +90,10 @@ _GIT_TOLD = re.compile(r"--(?:hard|force|mirror|discard-changes)|-(?=[a-zA-Z]*f)
 _GIT_READS = frozenset({"diff", "log", "show", "status", "grep", "blame", "ls-files", "shortlog", "rev-list"})
 # A database statement known in part. A value may stand in quotes or after one of these, and so may a name; anywhere
 # else it may be the statement itself or its WHERE.
-# In quotes it is no comment, and one that is not closed is kept.
-_SQL_COMMENT = re.compile(r"""('[^']*'|"[^"]*"|/\*(?:[^*]|\*(?!/))*\Z)|/\*(?:[^*]|\*(?!/))*\*/|--[^\n]*""")
+# In quotes or in a name it is no comment, and one that is not closed is kept, as is MySQL's `/*! … */`, which it runs.
+# `--` begins one only between blanks: `i--;` in mongosh and MySQL's `5--1` do not.
+_SQL_COMMENT = re.compile(r"""('[^']*'|"[^"]*"|`[^`\n]*`|\[[^\]\n]{0,200}\]|\$\$[^$\n]*\$\$|/\*!(?:[^*]|\*(?!/))*\*/|/\*(?:[^*]|\*(?!/))*\Z)"""
+                          r"""|/\*(?:[^*]|\*(?!/))*\*/|(?:(?<=[\s;])|\A)--(?=\s|\Z)[^\n]*""")
 _VALUE_IN_IT = re.compile(r"\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|`[^`]*`|\$\{[^{}]*\}|\$\w+|[$`]")
 _AN_OPERATOR = re.compile(r"\$\w+(?=[\"']?\s*:(?!:))")  # MongoDB's `{$set: …}`
 _IN_QUOTES = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"")
@@ -99,13 +101,18 @@ _AS_A_VALUE = re.compile(r"(?i)(?:[=<>,+]|\b(?:in\s*\(|like|limit|offset|between
 _CHANGES_ROWS = frozenset({"delete", "update", "drop", "truncate", "alter", "remove", "replace"})
 # A statement that begins so takes nothing away, whatever words it has after (`GRANT DELETE ON …`, `ON DELETE CASCADE`).
 _ADDS = frozenset({"select", "insert", "create", "grant", "revoke", "show", "set", "comment", "copy", "use", "describe", "desc"})
-# But where one that changes rows follows with no `;` between: `SET NOCOUNT ON DELETE FROM …`, a next line of mongosh.
-_ROWS_CHANGED = re.compile(r"(?i)\bdelete\s+from\b|\bupdate\s+[^\s;]+\s+set\b|\.(?:delete|remove|update|replace|drop)\w*\s*\(")
-# What gives a variable a value the assignments read do not: `read -r CMD`, `mapfile -t CMDS`, `${CMD:=…}`, and
-# `CMD=` in a text the line writes to a file it loads or gives to `eval`.
-_READS_INTO = (r"\b(?:read|mapfile|readarray|getopts|printf\s+-v)\b(?:'[^'\n]{{0,400}}'|\"[^\"\n]{{0,400}}\"|[^;&|\n'\"]){{0,400}}?"
-               r"(?<![\w${{]){0}(?!\w)|\b(?:read|mapfile|readarray|getopts|printf\s+-v)\b[^;&|\n]{{0,400}}?(?<![\w${{]){0}(?!\w)|"
-               r"(?<![\w${{-]){0}\+?=|\$\{{{0}:?=")
+# But where one that changes rows follows with no `;` between: `SET NOCOUNT ON DELETE users …`, a next line of mongosh.
+# Any such word is taken for one, but where it is known to be a part of the statement (`_PART_OF_IT`).
+_ROWS_CHANGED = re.compile(r"(?i)(?<![\w.$-])(?:delete|update|drop|truncate|alter|replace)(?![\w(-])"
+                           r"|\.\w{0,40}(?:delete|remove|update|replace|drop|bulkwrite|findandmodify)\w{0,40}\s*\(")
+_PART_OF_IT = re.compile(
+    r"(?i)\bon\s+(?:delete|update)\s+(?:cascade|restrict|set\s+(?:null|default)|no\s+action|current_timestamp|now\b)"
+    r"|\bfor\s+(?:no\s+key\s+)?update\b(?=\s*(?:\Z|\)|(?:of|nowait|skip|wait)\b))|\bdo\s+update\s+set\b|\bkey\s+update\b"
+    r"|\bor\s+(?:replace|alter)\b|\b(?:after|before|of|or)\s+(?:delete|update|truncate)(?=\s+(?:on|or|of)\b)"
+    r"|\b(?:grant|revoke)\s+\w+(?:\s*\([^()]*\))?(?:\s*,\s*\w+(?:\s*\([^()]*\))?)*\s+on\b")
+# What gives a variable a value the assignments read do not: after one of these its name (`read -r CMD`, `mapfile -t CMDS`),
+# or `${CMD:=…}`, or `CMD=` in a text the line writes to a file it loads or gives to `eval`.
+_READS = re.compile(r"\b(?:read|mapfile|readarray|getopts|printf\s+-v)\b")
 _SENT = frozenset({"http", "https", "requests", "curl", "post", "fetch", "socket"})
 _SUDO = frozenset({
     "apt", "apt-get", "dnf", "yum", "pacman", "apk", "snap", "systemctl", "service", "journalctl", "docker", "podman",
@@ -315,14 +322,16 @@ class Look:
     def statement(self, text: str) -> None:
         """Statements a database client runs, with a value in them left as it is written."""
         text = _AN_OPERATOR.sub("", _SQL_COMMENT.sub(lambda m: m[1] or " ", text).replace("\\$", "").replace("$$", ""))
-        text = _IN_QUOTES.sub("''", _VALUE_IN_IT.sub("\0", text))
+        # Quotes that do not pair as they seem to (`'it\'s'`) may hold a statement of their own.
+        text = _IN_QUOTES.sub(lambda m: m[0] if "\0" in m[0] and ";" in m[0] and _ROWS_CHANGED.search(m[0]) else "''",
+                              _VALUE_IN_IT.sub("\0", text))
         for part in text.split(";"):
             if "\0" not in part:
                 continue
             words = _WORD.findall(_HUMP.sub(" ", part).lower())
             if part.lstrip(" \t\r\n(").startswith("\0"):
                 self.refused = True
-            elif words[:1] and (words[0] not in _ADDS or _ROWS_CHANGED.search(part)) \
+            elif words[:1] and (words[0] not in _ADDS or _ROWS_CHANGED.search(_PART_OF_IT.sub(" ", part))) \
                     and _CHANGES_ROWS & set(words):
                 self.refused = self.refused or "\0" in _AS_A_VALUE.sub("", part) or words[0] in ("drop", "truncate") \
                     or words[0] == "delete" and "where" not in words
@@ -420,7 +429,7 @@ class Look:
                     gives.setdefault(n.child_by_field_name("variable").text.decode(), []).append(
                         (False, n.children_by_field_name("value")))
         if m[1] not in gives:  # `read -r CMD`, `mapfile -t CMDS`: the line gives it, not here
-            return [None] if m[1].isdigit() or re.search(_READS_INTO.format(re.escape(m[1])), judge.line_text) else []
+            return [None] if m[1].isdigit() or _reads_into(judge.line_text, m[1]) else []
         out: list[Optional[list[Value]]] = []
         for added, values in gives[m[1]]:
             words = [w for value in values for w in _words(value, judge.env)]
@@ -437,6 +446,14 @@ class Look:
             self.otherwise[text, name] = _SPLITS.search(text) is not None or len(
                 re.findall(rf"(?<![\w${{:.-]){re.escape(name)}(?!\w)", text)) > known
         return self.otherwise[text, name]
+
+
+def _reads_into(text: str, name: str) -> bool:
+    """Whether the line may give the variable a value in a way its assignments do not show. Quotes, line breaks and `;`
+    between `read` and the name are not looked at: they may be in the question it asks."""
+    reads, name = _READS.search(text), re.escape(name)
+    return reads is not None and re.compile(rf"(?<![\w${{]){name}(?!\w)").search(text, reads.end()) is not None \
+        or re.search(rf"(?<![\w${{-]){name}(?:\[[^\]\n]{{0,200}}\])?\+?=|\$\{{{name}:?=", text) is not None
 
 
 def _chained_from(judge, node) -> Optional[str]:
