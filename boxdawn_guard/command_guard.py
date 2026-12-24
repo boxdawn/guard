@@ -2093,6 +2093,22 @@ def _inline_functions(command: str) -> Optional[str]:
     return data.decode("utf-8", "replace")
 
 
+def _words_after_mark(heredoc: Node) -> list:
+    """The command the grammar files as words of a here-document's redirect, after nothing but assignments
+    (`X=1 <<EOF rm -rf ~`, `! X=1 <<EOF >out rm -rf ~`): its words in order, [] when there is none."""
+    body = heredoc.parent.child_by_field_name("body") if heredoc.parent is not None \
+        and heredoc.parent.type == "redirected_statement" else None
+    while body is not None and body.type in ("negated_command", "list", "pipeline") and body.named_children:
+        body = body.named_children[-1]  # `true && ! X=1 <<EOF rm -rf ~`: the here-document is the last one's
+    if body is None or body.type not in ("variable_assignment", "variable_assignments"):
+        return []
+    words = heredoc.children_by_field_name("argument")
+    for r in heredoc.children_by_field_name("redirect"):
+        if r.type == "file_redirect":
+            words += r.children_by_field_name("destination")[1:]
+    return sorted(words, key=lambda w: w.start_byte)
+
+
 def _words_after_redirect(node: Node) -> bool:
     """Whether a redirect of the statement `node` ends has a word after the place it writes to or reads
     (`> out rm -rf ~`): the grammar files it as one more such place."""
@@ -2154,6 +2170,8 @@ def _reserved_words_out(text: str) -> Optional[str]:
             names = [m.group().rstrip(b"+=").split(b"[")[0] for m in (_ASSIGNMENT_WORD.match(a.text) for a in args) if m]
             given = bool(head.text != b"!" and names and _ASSIGNMENT_WORD.match(args[0].text) and not aliases
                          and len(names) < len(args)
+                         # a value known only at run time is not known to `env` either: read as the shell's
+                         and not any(re.search(rb"[$`]", a.text) for a in args if _ASSIGNMENT_WORD.match(a.text))
                          and re.search(rb"\$\{?[!#]?(?:" + b"|".join(names) + rb")\b", data[n.end_byte:]))
             data[head.start_byte:end] = (b"env" if given else b"").ljust(end - head.start_byte)
             changed = True
@@ -3677,6 +3695,13 @@ class _Judge:
                     if depth == 0:
                         self.spot = (node.start_byte, node.end_byte)
                     self._command(node, depth)
+                elif node.type == "heredoc_redirect":
+                    # `X=1 <<EOF rm -rf ~`: after an assignment and the mark the grammar files the command as
+                    # words of the redirect; it runs, fed the here-document
+                    words = _words_after_mark(node)
+                    if words:
+                        values = [_value(w, self.env) for w in words]
+                        self._judge(values[0], values[1:], depth, stdin_fed=True, stdin_text=self._redirect_text(node))
                 elif node.type == "variable_assignment":  # `BASH_ALIASES[q]=…` defines an alias
                     for name, text in _bash_aliases_made(node, self._value_bytes) or ():
                         self._alias_text(name, text, depth)
@@ -5238,6 +5263,10 @@ class _Judge:
         name = self._program(name)  # `env /bin/rm`, `sudo /usr/bin/rm`, `nohup RM`
         if r.custom:
             self._custom(name, args)
+
+        if name in ("noglob", "nocorrect"):  # zsh: the command after it runs, with the assignments before it
+            self._judge("env", args, depth, stdin_fed=stdin_fed, stdin_text=stdin_text)
+            return
 
         if name in _MULTICALL:  # `busybox rm -rf /`: its first word is the program it runs
             rest = _multicall_rest(name, args)
@@ -7521,7 +7550,10 @@ class _Judge:
             # The words reach the distro's shell as one line, with the quoting
             # they had on this side: read them both as a command and as that line.
             self._judge(rest[0], rest[1:], depth)
-            if any(w is None or re.search(r"[;&|<>`$()]", w) for w in rest):
+            # so does a line the distro's shell reads otherwise than word by word: `wsl X=1 rm -rf ~`,
+            # `wsl time X=1 rm -rf ~`, `wsl ! rm -rf ~`
+            if any(w is None or re.search(r"[;&|<>`$()]", w) for w in rest) or _SHELL_READS_FIRST.match(rest[0]) \
+                    or rest[0] == "time" and any(_SHELL_READS_FIRST.match(w) for w in rest[1:4]):
                 self._judge("sh", ["-c", None if any(w is None for w in rest) else " ".join(rest)], depth)
 
     def _device(self, name: str, args: list[Value], depth: int) -> None:
@@ -7554,6 +7586,7 @@ class _Judge:
 _MULTICALL = frozenset({"busybox", "toybox", "winpty"})  # `busybox rm …` runs its rm; `winpty rm …` runs rm
 # Run the rest of the line too, judged here in the code rather than in the fixed rules' wrappers.
 # cross-env (npm) sets variables and runs the rest; cross-env-shell hands the rest to a shell.
+_SHELL_READS_FIRST = re.compile(r"(?:!|coproc|[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=.*)\Z", re.S)
 _MORE_WRAPPERS = frozenset({"unshare", "parallel", "cross-env", "cross-env-shell"})
 # macOS `diskutil` verbs that erase or repartition (lower case; `apfs …` by its second word).
 _DISKUTIL_ERASE = frozenset({
