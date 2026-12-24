@@ -656,7 +656,8 @@ def _written(reason: str, unpacks: bool, folders: list[str], home: str) -> list[
     return [posixpath.dirname(p) for p in paths] if unpacks else paths
 
 
-_RUN_HERE = re.compile(r"""(?:^|[;&|\n({]|\b(?:then|do|else|exec|time|!)[ \t])[ \t]*["']?$""")  # before a command's name
+_RUN_HERE = re.compile(  # before a command's name: `; "$BIN/x"`, `then $PY`, `A="$A" "$PY"`
+    r"""(?:^|[;&|\n({]|\b(?:then|do|else|exec|time|!)[ \t])[ \t]*(?:[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|]*)[ \t]+)*["']?$""")
 _SET_ON_THE_LINE = re.compile(r"""(?:^|[\s;&|({])\$?([A-Za-z_]\w*) ?= ?(?:"([^"$`\n]*)"|'([^'\n]*)'|([^\s;&|$`"'()<>]+))""")
 
 

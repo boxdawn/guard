@@ -38,6 +38,7 @@ GOES_ON = [
     "git branch -D old", "git push --force-with-lease", "sudo systemctl status nginx",
     'eval "$(pyenv init -)"', "sudo dmidecode -t bios",
     'S=/home/me/.claude/plugins/x/scripts; "$S/brief" plan.md > "$OUT/b.txt"', 'PY=/usr/bin/python3; echo hi > "$D/x"; $PY "$D/x"',
+    'PY=/home/me/.conda/envs/x/bin/python; echo hi > "$D/x"; SC="$SC" "$PY" "$D/x" 2>&1 | tail -5',
     'A=sub; cp a.txt "$A/$B"', 'OUT=./out; mv a.txt "$OUT/$B"', 'A=/home/me/other; cp a.txt "$A/$B"', 'N=3; echo x > "$D/f$N"',
     # The words after a name known only when it runs, as the program they are for would take them.
     '"$VENV/bin/python" -m pytest tests/test_delete_user.py -q', '"$PY" -m pytest -k "remove or drop"', "$DOTNET restore",
