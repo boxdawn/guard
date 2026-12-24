@@ -1070,8 +1070,10 @@ class _LineTime:
 
 
 # Whether each word the grammar cuts in two is read whole (`_whole_words`), and, in a reading that does not,
-# where one is noted.
+# where one is noted; and, in one that does, where it is noted that the line so read may not be the line the
+# shell reads (`_evaluate`).
 _WHOLE_WORDS: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_whole_words", default=False)
+_WHOLE_UNSURE: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("bdx_whole_unsure", default=None)
 _CUT_SEEN: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("bdx_cut_seen", default=None)
 _LINE_TIME: contextvars.ContextVar[Optional[_LineTime]] = contextvars.ContextVar("bdx_line_time", default=None)
 _TOO_LONG = "this line takes too long to read"
@@ -1359,11 +1361,19 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
 def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
               unattended: bool, known_env: dict[str, str] | None) -> Verdict:
     """`_evaluate_as_cut`, and where the grammar cut a word of the line in two (`_whole_words`), the line read
-    once more with it whole, code in the line too (`bash -c '…'`). That reading only adds."""
+    once more with it whole, code in the line too (`bash -c '…'`).
+    The line with its words whole is the one the shell runs; the first reading is of a line it never sees.
+    So where every word made whole is one this guard is sure of, the second reading alone is the verdict:
+    only a `$name` written `${name}`, which the shell reads the same wherever it reads `$name` at all, in
+    texts the grammar reads without an error, with no word left cut. Anywhere else (a `\\` after a value,
+    a line continued in a word, a lone `$`, a reading that crashed or ran out of time), and where the first
+    reading denies, the second only adds."""
     kw = dict(cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
     if _WHOLE_WORDS.get():
         return _evaluate_as_cut(command, **kw)
     cut: list = []
+    line = _LINE_TIME.get()
+    start = len(line.later)
     token = _CUT_SEEN.set(cut)
     try:
         verdict = _evaluate_as_cut(command, **kw)
@@ -1371,15 +1381,27 @@ def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
         _CUT_SEEN.reset(token)
     if not cut or _strength(verdict) == _strength_most:
         return verdict
-    line = _LINE_TIME.get()
     before = len(line.later)
-    token = _WHOLE_WORDS.set(True)
+    unsure: list = []
+    alone: list = []
+
+    def joined(first: Verdict, whole: Verdict) -> Verdict:
+        # What is told in places of the line typed stays the first reading's.
+        if not unsure:
+            alone.append(True)
+            return replace(whole, grep_ends=first.grep_ends, commits=first.commits)
+        # Its reasons come first, where it decides as much (`never_ask` goes by them).
+        return replace(_stronger_of(whole, first), grep_ends=first.grep_ends, commits=first.commits)
+    token, noted = _WHOLE_WORDS.set(True), _WHOLE_UNSURE.set(unsure)
     try:
         verdict = _another_reading(verdict, command, lambda c: _whole_words(c) or c, _TOO_LONG,
-                                   judged_by=_evaluate_as_cut, **kw)
+                                   judged_by=_evaluate_as_cut, joined=joined, **kw)
     finally:
         _WHOLE_WORDS.reset(token)
+        _WHOLE_UNSURE.reset(noted)
     line.later[before:] = [(_read_whole(judged), fold, rewritten) for judged, fold, rewritten in line.later[before:]]
+    if alone:
+        del line.later[start:before]  # what the first reading put off is of the line as cut
     return verdict
 
 
@@ -1398,13 +1420,18 @@ def _whole_words(text: str) -> Optional[str]:
     """`text` with each word the grammar cuts in two written so that it reads it as the shell does, as one:
     `$S/w$i.txt` (read as `$S/w$` and `i.txt`) as `$S/w${i}.txt`; a character after a `\\` that follows a value
     or a quoted text (`$S\\ b`, `'a b'\\ c`: read as two words) in quotes; and a line continued inside a word
-    (`a\\`⏎`b`) put together, as the shell does before it reads words. None when it has none."""
+    (`a\\`⏎`b`) put together, as the shell does before it reads words. None when it has none.
+    Where any but the first of these is done, where the grammar reads the text with an error, and where a
+    word may be left cut, that is noted (`_WHOLE_UNSURE`)."""
     data = text.encode("utf-8")
+    unsure = False
     for _ in range(_CUT_PASSES_MOST):  # a word may be cut again further on
         if not _MAY_BE_CUT.search(data):
             break
         edits: dict[int, tuple[int, bytes]] = {}  # where -> (up to where, what is there instead)
-        for n in _walk(_parse(data.decode("utf-8", "replace")).root_node):
+        root = _parse(data.decode("utf-8", "replace")).root_node
+        unsure = unsure or root.has_error
+        for n in _walk(root):
             _on_time()
             end = n.end_byte
             after = data[end:end + 1]
@@ -1412,6 +1439,7 @@ def _whole_words(text: str) -> Optional[str]:
                 if n.next_sibling is None and n.parent.type == "concatenation" and after and after not in _ENDS_WORD:
                     name = _NAME_AFTER.match(data, end)
                     edits[end if name else end - 1] = (name.end(), b"{" + name.group() + b"}") if name else (end, b"'$'")
+                    unsure = unsure or not name
             elif after == b"\\" and end not in edits and (n.type in _WORDS or n.type in _EXPANDS) \
                     and n.parent.type not in _NOT_CUT_IN:
                 up = n
@@ -1424,8 +1452,10 @@ def _whole_words(text: str) -> Optional[str]:
                                   for c in _ESCAPED.findall(run.group())) if run else b""
                 if quoted:
                     edits[end] = (run.end(), quoted)
+                    unsure = True
                 elif _CONTINUED.match(data, end):
                     edits[end] = (_CONTINUED.match(data, end).end(), b"")
+                    unsure = True
         if not edits:
             break
         out, at = [], 0
@@ -1434,7 +1464,11 @@ def _whole_words(text: str) -> Optional[str]:
                 out += [data[at:start], new]
                 at = stop
         data = b"".join(out + [data[at:]])
+    else:
+        unsure = True
     whole = data.decode("utf-8", "replace")
+    if unsure and whole != text and _WHOLE_UNSURE.get() is not None:
+        _WHOLE_UNSURE.get().append(True)
     return None if whole == text else whole
 
 
@@ -1585,7 +1619,8 @@ def _aliases_inlined(command: str) -> Optional[str]:
 
 def _another_reading(verdict: Verdict, command: str, rewrite, reason: str, *, cwd: str, home: str,
                      rules: CommandRules, unattended: bool, known_env: dict[str, str] | None,
-                     judged_by: Optional[Callable[..., Verdict]] = None) -> Verdict:
+                     judged_by: Optional[Callable[..., Verdict]] = None,
+                     joined: Optional[Callable[[Verdict, Verdict], Verdict]] = None) -> Verdict:
     """`verdict`, with what the line is found to do when read as `rewrite` gives it (None: as
     it is). The reading gets `_INLINE_SECONDS` of the line's time: past them, the line is asked
     about (`reason`) without it."""
@@ -1617,11 +1652,9 @@ def _another_reading(verdict: Verdict, command: str, rewrite, reason: str, *, cw
         _LINE_TIME.reset(token)
         line.later += [(judged, fold, True) for judged, fold, _ in share.later]
     # Its lines may not be the line typed: a part it points at is named without a line number.
-    if judged_by is None or any(f.rule == "guard.crashed" for f in other.findings):
+    if joined is None or any(f.rule == "guard.crashed" for f in other.findings):
         return _stronger_of(verdict, _unplaced(other))
-    # The words read whole say where the line writes: its reasons come first, where it decides as much
-    # (`never_ask` goes by them). What is told in places of the line typed stays the first reading's.
-    return replace(_stronger_of(_unplaced(other), verdict), grep_ends=verdict.grep_ends, commits=verdict.commits)
+    return joined(verdict, _unplaced(other))
 
 
 def _evaluate_folded(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -3335,6 +3368,8 @@ class _Judge:
             _CUT_SEEN.get().append(True)
         tree = _parse(text)
         root = tree.root_node
+        if root.has_error and _WHOLE_UNSURE.get() is not None:
+            _WHOLE_UNSURE.get().append(True)
         if root.has_error:
             self.parse_errors.add(text)  # `run`: read once more without comments in backticks
         if root.has_error or (_HEREDOC.search(text) and _LONE_EQ.search(text)) or _folds(root) \

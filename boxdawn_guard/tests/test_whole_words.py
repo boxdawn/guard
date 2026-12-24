@@ -67,12 +67,31 @@ def test_how_a_cut_word_is_written(text, whole):
 
 
 @pytest.mark.parametrize("command", [
-    "S=sub; i=1; echo a > $S/w$i.txt", "S=sub; i=1; rm $S/w$i.txt", "$S/w$i.sh a", "S=sub; i=1; cp a $S/w$i.txt"])
-def test_reading_words_whole_never_takes_away(monkeypatch, command):
+    "S=sub; i=1; echo a > $S/w$i.txt", "S=sub; i=1; rm $S/w$i.txt", "S=sub; i=1; mv a $S/w$i.txt",
+    "S=sub; i=1; echo a > $S/w$i.txt & wait", "S=/etc; i=1; echo a > $S/w$i.txt", "$S/w$i.sh a",
+    "S=sub; i=1; cp a $S/w$i.txt", "S=sub; i=1; bash -c 'echo a > $S/w$i.txt'", "echo a > $S/w$i.txt\\ b"])
+def test_a_line_whose_cut_words_are_names_is_judged_as_the_line_with_them_in_braces(command):
+    now, braced = judged(command), judged(command.replace("$i", "${i}"))
+    assert (now.decision, {f.rule for f in now.findings}) == (braced.decision, {f.rule for f in braced.findings})
+
+
+def test_a_cut_word_inside_the_project_is_not_asked_about():
+    assert judged("S=sub; i=1; echo a > $S/w$i.txt").decision is None
+    assert judged("for i in 1 2; do echo a > out/w$i.txt; mv out/w$i.txt out/v$i.txt; done").decision is None
+
+
+@pytest.mark.parametrize("command", [
+    "S=sub; i=1; echo a > $S/w$i.txt $S\\ b",  # a `\` after a value
+    "S=sub; i=1; echo a > $S$/w$i.txt",  # a `$` by itself
+    "S=sub; i=1; echo a > $S/w$i.txt; if x",  # a text the grammar reads with an error
+    "S=sub; i=1; rm -rf $S/w$i.txt",  # the reading as cut denies
+])
+def test_where_it_is_not_sure_reading_words_whole_only_adds(monkeypatch, command):
     now = judged(command)
     monkeypatch.setattr(command_guard, "_whole_words", lambda text: None)
     before = judged(command)
     level = {None: 0, "ask": 1, "deny": 2}
+    assert before.decision is not None
     assert level[now.decision] >= level[before.decision]
     assert {f.rule for f in before.findings} <= {f.rule for f in now.findings}
 
