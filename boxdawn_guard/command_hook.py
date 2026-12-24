@@ -26,7 +26,8 @@ import shutil
 import subprocess
 import sys
 
-from boxdawn_guard import block_log, commit_secrets, copilot_hook, hook_time, judgment_log, messages_ko, secret_files, undo
+from boxdawn_guard import (block_log, commit_secrets, copilot_hook, hook_time, judgment_log, messages_ko, never_ask,
+                           secret_files, undo)
 from boxdawn_guard.command_guard import Verdict, evaluate, evaluate_file_tool, wider_last
 from boxdawn_guard.rules_bundle import load_stored
 from boxdawn_guard.powershell_guard import evaluate_powershell
@@ -549,15 +550,33 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
         if tool == "Bash":
             return _grep_without_secrets(tool_input, verdict.grep_ends, payload.get("cwd"))
         return _search_without_secrets(tool, tool_input, payload.get("cwd"), droid)
-    if alone and not droid and _undo_can_take(payload, tool, verdict):
+    never = None
+    if alone and payload.get(_NEVER_ASK) is True and verdict.decision == "ask":
+        judging = evaluate if tool == "Bash" else evaluate_powershell
+        never = never_ask.settled(
+            verdict, tool_input.get("command") or "",
+            lambda text: judging(text, known_env=known_env, started=hook_time.started(), **where),
+            home=where["home"], cwd=where["cwd"], project=undo.project_of(payload), powershell=tool == "PowerShell",
+            holds=lambda folders: _snapshot_holds_it(payload, folders))
+    if never == "goes on":
+        judgment_log.record(data_dir, verdict, tool=tool, went_on=True)
+        if tool == "Bash":
+            return _grep_without_secrets(tool_input, verdict.grep_ends, payload.get("cwd"))
+        return None
+    if alone and not droid and (never == "snapshot" or _undo_can_take(payload, tool, verdict)):
         payload[_SNAPSHOT_TAKEN] = True  # one snapshot per call: `_snapshot_before` takes no second one
         try:
             row = undo.before_command(payload, data_dir)
         except Exception:  # noqa: BLE001 - a snapshot that fails leaves the ask as it was
             row = None
         if row is not None and not any(row.get(k) for k in ("too_large", "unreadable", "special")) \
-                and _left_out_untracked(undo.project_of(payload), row):
+                and _left_out_untracked(undo.project_of(payload), row) \
+                and (never is None or not _stashes_a_folder_left_out(tool_input["command"], row)):
+            if never is not None:
+                judgment_log.record(data_dir, verdict, tool=tool, went_on=True)
             return None  # every file git would rewrite is in that snapshot: no need to ask
+    if never in ("snapshot", "refused"):
+        verdict = _last_verdict = never_ask.refusal(verdict)
     if alone and bundle_exp is not None:
         block_log.record(data_dir, verdict, tool=tool, exp=bundle_exp)
     if alone:
@@ -750,6 +769,7 @@ def _said(reasons, places) -> str:
 # snapshot leaves out: repositories inside the project, large files), anything outside.
 _UNDO_COVERS = frozenset({"git.reset_hard", "git.discard_changes", "git.stash"})
 _SNAPSHOT_TAKEN = "_boxdawn_snapshot_taken"
+_NEVER_ASK = "_boxdawn_never_ask"  # set by `main` alone: Claude Code, with `never_ask` on
 # Variables that move git to another folder's files (not GIT_ASKPASS, GIT_EDITOR, ...: Claude Code sets those).
 _GIT_PLACES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_CONFIG",
                "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
@@ -798,6 +818,40 @@ _UNDO_LINE = re.compile(
     rf"|stash(?:[ \t]+push)?{_Q}"
     rf"|stash[ \t]+(?:pop|apply){_Q}"
     r")[ \t]*")
+
+
+def _snapshot_holds_it(payload: dict, folders: list[str]) -> bool:
+    """`never_ask`, where git rewrites the project's files on a line that may do more (`git stash && npm test;
+    git stash pop`), from `folders` of the project: none of them is in a repository inside it, git's top folder is
+    the project, no git variable is in play, and nothing is staged that differs from the file on disk, which no
+    snapshot has. Commits left behind stay in git's reflog."""
+    project, git = undo.project_of(payload), undo._git_exe(undo.project_of(payload))
+    if not undo.enabled() or not project or not git or any(os.environ.get(k) for k in _GIT_PLACES):
+        return False
+    for folder in folders:
+        full = os.path.realpath(folder)
+        while full.startswith(project + os.sep):
+            if os.path.lexists(os.path.join(full, ".git")):
+                return False
+            full = os.path.dirname(full)
+
+    def said(*words: str) -> tuple[int, str]:
+        out = subprocess.run([git, "-C", project, *words], capture_output=True, timeout=2)
+        return out.returncode, out.stdout.decode("utf-8", "replace").strip("\n")
+    try:
+        code, top = said("rev-parse", "--show-toplevel")
+        if code or os.path.realpath(top) != project or said("config", "--type=bool", "submodule.recurse")[1] == "true":
+            return False
+        code, changed = said("status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all")
+        return code == 0 and not any(line[0] in "MARC" and line[1] != " " for line in changed.split("\n") if line)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _stashes_a_folder_left_out(command: str, row: dict) -> bool:
+    """`git stash -u` cleans a link through to the folder it points at, and takes a broken repository's `.git`."""
+    return never_ask.in_one_command(command, never_ask.STASH, re.compile(r"\s(?:-(?=[a-z]*u)[a-z]|--include-untracked)")) \
+        and any(f.endswith((" (link)", " (repository)")) for f in row.get("folders") or [])
 
 
 def _left_out_untracked(project: str, row: dict) -> bool:
@@ -877,13 +931,15 @@ def _late(payload) -> dict | None:
     tool = payload.get("tool_name") if isinstance(payload, dict) else None
     if isinstance(tool, str) and (tool in _FILE_TOOLS or tool == _DROID_PATCH):
         return None
-    reasons = ["this line takes too long to read"] + (["nobody is present to approve it"] if _unattended else [])
+    never = isinstance(payload, dict) and payload.get(_NEVER_ASK) is True and _unattended is False
+    reasons = ["this line takes too long to read"] + (
+        ["nobody is present to approve it"] if _unattended else [never_ask.TOLD] if never else [])
     try:
         said = _said(reasons, ())
     except Exception:  # noqa: BLE001 - the language is never worth the answer
         said = "; ".join(reasons)
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                   "permissionDecision": "ask" if _unattended is False else "deny",
+                                   "permissionDecision": "ask" if _unattended is False and not never else "deny",
                                    "permissionDecisionReason": "Boxdawn guard: " + said}}
 
 
@@ -903,6 +959,9 @@ def main() -> int:
             # itself at its own limit (no `onFailure` there). A search kept off the secret files
             # (`_search_without_secrets`) may take longer and still be in time.
             answer.stop()
+        if isinstance(payload, dict):
+            # Not Droid nor Grok Build, which run this hook too: what a call with no decision meets there is theirs.
+            payload[_NEVER_ASK] = never_ask.on() and not _from_droid(payload) and payload.get(_GROK_CUT) is None
         out = decide(payload)
         answer.decided(out)
         answer.stop()  # a snapshot has its own time (`undo.HOOK_BUDGET`), and Claude Code waits for it

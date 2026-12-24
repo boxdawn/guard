@@ -2581,11 +2581,15 @@ def _value(node: Node, env: dict | None = None) -> Value:
         for piece in _pieces(node):
             part = piece if isinstance(piece, str) else _value(piece, env)
             if part is None:
-                return None
+                if _SECOND_LOOK.get() is None or len(node.named_children) == 1:
+                    return None
+                part = piece.text[_opens_at(piece) - piece.start_byte:].decode("utf-8", "replace")
             parts.append(part)
         return "".join(parts)
     if kind == "concatenation":
         parts = [_value(c, env) for c in node.children]
+        if None in parts and _SECOND_LOOK.get() is not None:
+            parts = [c.text.decode("utf-8", "replace") if p is None else p for c, p in zip(node.children, parts)]
         return None if any(p is None for p in parts) else "".join(parts)
     if kind in ("simple_expansion", "expansion"):
         return _lookup(node, env)
@@ -2599,6 +2603,18 @@ def _value(node: Node, env: dict | None = None) -> Value:
 # The second reading `evaluate` gives a line: `$'…'` decoded and `$(echo …)` replaced by
 # what it prints, where every word is known. Only ever added to the first reading.
 _FOLD: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_fold", default=False)
+# Set while `never_ask` has a line it would be asked about judged once more (`never_ask.Look`), never for the
+# line's own verdict: a text known in part is read with the rest as it is written (`bash -c "rm -f $F"`), a path
+# with such a part is one known only at run time (`_late`), and a command whose name is known only at run time is
+# judged under the names that gives for it.
+_SECOND_LOOK: contextvars.ContextVar = contextvars.ContextVar("bdx_second_look", default=None)
+
+
+def _late(text: Value) -> bool:
+    """In that second look: a text with a value in it left as it is written."""
+    return text is not None and _SECOND_LOOK.get() is not None and ("$" in text or "`" in text)
+
+
 # Set while a line is judged without some second readings, the background reading of `_Judge.run`,
 # the reading with values split of `_Judge._read`, that reading where a command is named by a value
 # that splits, the reading without comments in backticks of `_Judge.run`, and its reading with wider
@@ -2817,6 +2833,7 @@ class _Judge:
     # The argument words of the command being judged as written (bash only): `docker run -v
     # "$PWD":/app` still shows where in the container the mount is when its value is unknown.
     raw_args: Optional[list[str]] = None
+    command_node: Optional[Node] = None  # and that command
     # A shell script the line runs is read from disk: set for the line typed here only, not for
     # a script's own text, a remote line or an alias (they name files elsewhere, or loop).
     reads_scripts: bool = False
@@ -3468,7 +3485,8 @@ class _Judge:
         for i, w in enumerate(words):
             word = _value(w, env)
             if not word:
-                return False  # unknown; or empty (`X=; $X rm …` runs `rm …`)
+                # unknown; or empty (`X=; $X rm …` runs `rm …`)
+                return word is None and _SECOND_LOOK.get() is not None
             if w.type not in ("string", "raw_string") and re.search(r"[\s*?\[]", word):
                 # unquoted, the shell splits or globs it (`C="rm -rf"; $C ~` runs `rm -rf ~`):
                 # what runs is not this one word. Quoted (`"$C"` with a space in a path) it is.
@@ -3509,7 +3527,7 @@ class _Judge:
         body = next((c for c in r.named_children if c.type == "heredoc_body"), None)
         if body is None:
             return ""
-        if any(c.type != "heredoc_content" for c in body.named_children):
+        if any(c.type != "heredoc_content" for c in body.named_children) and _SECOND_LOOK.get() is None:
             return None
         return body.text.decode("utf-8", "replace")
 
@@ -3817,6 +3835,9 @@ class _Judge:
                 self.flag("ask", "secret.read", f"`{name}` code names the secret file `{text}`", self._where(text))
                 break
         patterns = self.rules.inline_code_risky.get(name)
+        if (look := _SECOND_LOOK.get()) is not None:
+            look.code(self, code, patterns)
+            return
         if patterns is None:
             self.flag("ask", "code.inline_unknown_language", f"`{name}` runs inline code this guard has no rules for")
             return
@@ -3848,6 +3869,9 @@ class _Judge:
             name, args = self._final(name0, args0)  # `command cd ..`, `builtin cd ..`
             if name == "popd":
                 self.moves.append((node.start_byte, _own_shell(node), "-"))
+            if name in ("eval", "trap") and _SECOND_LOOK.get() is not None and any(
+                    a is not None and re.search(r"\b(?:cd|pushd)\b", a) for a in args):
+                self.workdirs.append(None)  # where the shell is after that text is not followed
             if name in ("cd", "pushd"):
                 operands, i = [], 0
                 while i < len(args):
@@ -3997,7 +4021,7 @@ class _Judge:
         `removes_link`: the command removes a link it is given, not what the
         link points to, unless a slash or a glob goes through it. Measured on
         GNU rm, Git Bash rm and Windows PowerShell Remove-Item."""
-        if target is None:
+        if target is None or _late(target):
             return "unknown"
         if self._windows:
             target = target.replace("\\", "/")
@@ -4471,9 +4495,19 @@ class _Judge:
         name, args = self._name_args(node)
         if name == "":
             return  # a bare assignment
-        if name is None:
+        look = _SECOND_LOOK.get()
+        if look is not None and (name is None or _late(name)):
+            def named(n: str, a: list[Value]) -> None:
+                if node.id in self.piped:  # `_pipeline` had no name for it
+                    self._piped_into(*self._final(n, a), self.pipe_text.get(node.id))
+                self._command_named(node, n, a, depth)
+            look.unnamed(self, node, node.child_by_field_name("name").text.decode("utf-8", "replace"), args, named)
+        elif name is None:
             self.flag("ask", "name.runtime", "the command name is only known at run time")
-            return
+        else:
+            self._command_named(node, name, args, depth)
+
+    def _command_named(self, node: Node, name: str, args: list[Value], depth: int) -> None:
         self._sets_name_late(node, depth)
         # What bash gives the command as stdin, and what versions up to 0.4.26 read as it (the
         # first here-document on the command or its statement): each is judged, so a line is
@@ -4533,8 +4567,8 @@ class _Judge:
                 self._note_written(node, name, args, redirects, texts if fed_now or fed_before else [])
             except Exception:  # noqa: BLE001 - it only adds to what a script run later is judged on
                 pass
-        outer_raw = self.raw_args
-        self.raw_args = [a.text.decode("utf-8", "replace") for a in _arguments(node)]
+        outer_raw = self.raw_args, self.command_node
+        self.raw_args, self.command_node = [a.text.decode("utf-8", "replace") for a in _arguments(node)], node
         try:
             key, words = self._alias_head(node)
             if key is not None:
@@ -4546,7 +4580,7 @@ class _Judge:
                 self._judge_also(name, args, depth, more)
         finally:
             self.stdin_now = outer_stdin
-            self.raw_args = outer_raw
+            self.raw_args, self.command_node = outer_raw
         grep = posixpath.basename(name).lower()
         if depth == 0 and grep in secret_files.GREPS:
             recursive, paths, includes, _ = secret_files.grep_reads(args)
@@ -4783,6 +4817,13 @@ class _Judge:
         _on_time()
         if self.deadline and time.monotonic() > self.deadline:
             raise _OutOfTime
+        look = _SECOND_LOOK.get()
+        if look is not None and (name is None or _late(self._program(name))):
+            # Its word as written, where a program before it (`timeout 9 "$PY" x`) took only words of its own.
+            raw, at = self.raw_args or [], len(self.raw_args or []) - len(args) - 1
+            look.unnamed(self, self.command_node, raw[at] if at >= 0 else "", args,
+                         lambda n, a: self._judge(n, a, depth, stdin_fed=stdin_fed, stdin_text=stdin_text))
+            return
         if name is None:
             self.flag("ask", "name.runtime", "the command name is only known at run time")
             return
@@ -5652,7 +5693,6 @@ class _Judge:
         owner_end = owner
         while owner_end is not None and owner_end.type == "list" and owner_end.named_children:
             owner_end = owner_end.named_children[-1]
-        r = self.rules
         for i, stage in enumerate(fed):
             command = _stage_command(stage)
             if command is None:
@@ -5662,14 +5702,18 @@ class _Judge:
             text = self._output_text(before)
             if text is not None:
                 self.pipe_text[command.id] = text  # `echo 'DROP TABLE t' | ssh db psql`
-            if name in r.interpreters and not _code_or_file(name, args, r):
-                self.flag("ask", "pipe.into_interpreter", f"output of another command is run as `{name}` code")
-            elif name in r.db_clients and not any(a in r.db_code_flags or a in r.db_file_flags for a in args):
-                # `cat <<EOF | psql`, `echo 'DROP TABLE t' | psql`: the statements are on the line
-                if text is None:
-                    self.flag("ask", "db.runtime", f"`{name}` runs a statement known only at run time")
-                else:
-                    self._db_text(name, text)
+            self._piped_into(name, args, text)
+
+    def _piped_into(self, name: Value, args: list[Value], text: Value) -> None:
+        r = self.rules
+        if name in r.interpreters and not _code_or_file(name, args, r):
+            self.flag("ask", "pipe.into_interpreter", f"output of another command is run as `{name}` code")
+        elif name in r.db_clients and not any(a in r.db_code_flags or a in r.db_file_flags for a in args):
+            # `cat <<EOF | psql`, `echo 'DROP TABLE t' | psql`: the statements are on the line
+            if text is None:
+                self.flag("ask", "db.runtime", f"`{name}` runs a statement known only at run time")
+            else:
+                self._db_text(name, text)
 
     def _output_text(self, node: Optional[Node]) -> Value:
         """What a `cat` fed by a heredoc or herestring, or an `echo` of known words, writes."""
@@ -6410,6 +6454,8 @@ class _Judge:
         if i >= len(args):
             return
         sub, rest = args[i], args[i + 1:]
+        if (look := _SECOND_LOOK.get()) is not None and (sub is None or _late(sub)):
+            look.git_unnamed(rest)
         if sub is None:
             self.flag("ask", "git.runtime", "the git subcommand is known only at run time")
             return
@@ -6436,6 +6482,7 @@ class _Judge:
                 self.commits.append((self._native(folder), "commit" if sub == "commit" else "add",
                                      tuple(None if a is None else self._native(a) for a in rest), self.spot))
         flags = _short_flags(rest)
+        said = len(self.findings)
         if sub == "config":
             self._git_config(rest, depth)
         elif sub == "push":
@@ -6480,6 +6527,8 @@ class _Judge:
             every = "--all" in rest or "a" in flags
             self.flag("ask", "git.stash", "`git stash` takes uncommitted changes out of the folder",
                       None if every else files)
+        if look is not None and len(self.findings) > said:
+            look.git(self, moved)
 
     def _git_path_kind(self, base: str | None):
         """What a git path names on disk: "dir", "file", or None when it is not there."""
@@ -6620,6 +6669,8 @@ class _Judge:
         for i, a in enumerate(args):
             if a in r.db_code_flags and (i + 1 >= len(args) or args[i + 1] is None):
                 self.flag("ask", "db.runtime", f"`{name}` runs a statement known only at run time")
+            elif a in r.db_code_flags and _late(args[i + 1]):
+                _SECOND_LOOK.get().statement(args[i + 1])
             if a in r.db_file_flags:
                 self.flag("ask", "db.file", f"`{name}` runs statements from a file")
 
@@ -6627,6 +6678,8 @@ class _Judge:
         """Statements fed on stdin, checked as `-c` ones are."""
         if any(re.search(pattern, text, flags=re.I) for pattern in self.rules.db_destructive):
             self.flag("deny", "db.destructive", f"`{name}` runs a destructive statement")
+        elif _late(text):
+            _SECOND_LOOK.get().statement(text)
 
     def _remote(self, name: str, words: list[Value], shell: bool, depth: int,
                 inner: Optional["_Judge"] = None) -> None:

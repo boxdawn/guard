@@ -29,7 +29,7 @@ from typing import Callable, Optional
 from boxdawn_guard import secret_files
 from boxdawn_guard.command_guard import (
     CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _REREADS_MOST, _STDIN_FILES, _Judge, _OutOfTime,
-    _TooLong, _cmd_code, _code_or_file, _in_time, _judged_twice, _noted_in_time, _on_time, _powershell_option,
+    _SECOND_LOOK, _TooLong, _cmd_code, _code_or_file, _in_time, _judged_twice, _noted_in_time, _on_time, _powershell_option,
     _strength, _strength_most, _stronger_of, _time_left,
 )
 
@@ -804,7 +804,9 @@ class _PowerShell:
                 continue
             seen = [v for pos, v in env.get(name, []) if pos < at]
             if not seen or seen[-1] is None:
-                return None
+                if _SECOND_LOOK.get() is None or len(parts) == 1:
+                    return None
+                seen = ["$" + p["var"]]
             out.append(seen[-1])
         return "".join(out)
 
@@ -944,6 +946,10 @@ class _PowerShell:
         if raw is None:
             if c["op"] in ("Ampersand", "Dot") and c.get("head") == "ScriptBlockExpressionAst":
                 return  # `& { … }`: the commands inside are judged on their own
+            if (look := _SECOND_LOOK.get()) is not None:
+                look.unnamed_powershell(self, c["start"], self._native_args(c), lambda n: self._command(
+                    dict({k: v for k, v in c.items() if k != "head_v"}, name=n), depth))
+                return
             j.flag("ask", "name.runtime", "the command name is only known at run time")
             return
         name = _canonical(raw)
@@ -1384,6 +1390,9 @@ class _PowerShell:
         j = self.j
         program = _native_path(program)
         if program is None:
+            if (look := _SECOND_LOOK.get()) is not None:
+                look.unnamed_powershell(self, None, arguments, lambda n: self._start(n, arguments, depth))
+                return
             j.flag("ask", "name.runtime", "the command name is only known at run time")
             return
         args: list[Value] = []

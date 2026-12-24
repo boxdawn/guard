@@ -62,6 +62,8 @@ The plugin carries builds for Windows x64, macOS (Apple silicon and Intel) and L
 
 Start a new Claude Code session after installing: a session that was already open does not pick up the guard. After uninstalling or reinstalling, restart any session that was open; until then its Bash and PowerShell calls are blocked, because the guard blocks a command whenever it cannot run.
 
+**No questions at all:** `never_ask` in `/plugin`, off unless you turn it on. What the guard would ask about then goes on or is refused, and Claude is told to give you what was refused, for you to run if you want it. [What goes on and what does not](#never_ask).
+
 Nothing needs setting up. The install may say that the plugin's options are not set yet; each has a default the guard runs on, and the API key is only for a paid plan. A command the guard denies shows in Claude Code as `Not run · permission denied`, with a reason such as `PreToolUse:Bash hook error: Boxdawn guard: …`: Claude Code calls it a hook error, but it is the guard's decision, not a failure. When the guard asks, Claude Code's confirmation shows the guard's reason.
 
 In the Claude desktop app, Code's local sessions run the guard installed with the two commands above. In our test a command the guard denies was refused with its reason, the guard took its copies before each command, and `/boxdawn-guard:undo` listed them and, after asking with the guard's reason, put a file back. Tested once with 0.4.47 on Windows (the app's own Claude Code 2.1.335, default permission mode); not run in auto mode or with permissions bypassed, not on macOS, and not in cloud sessions.
@@ -278,6 +280,25 @@ Claude lists the copies, one before each command, and puts back the one you pick
 - **The guard's decisions stay the same**, but for one: while there are copies of the project, a line that names the guard's own `undo restore` asks first (in Droid, Gemini CLI, Codex CLI and Antigravity CLI, it is refused). A separate setting, off unless you turn it on (`undo_instead_of_git_asks` in `/plugin`), lets a `git reset --hard`, `git checkout -- .`, `git restore .` or `git stash` (not `git stash -u`, which cleans untracked folders away) that only rewrites the project's own files go on without asking, because the copy taken before it can bring the files back.
 
 The setting's description in `/plugin` lists every limit.
+
+## never_ask
+
+For Claude Code, off unless you turn it on in `/plugin`. The guard judges as before; only its question is gone.
+
+- **Goes on:** a write outside the project; a command or path known only when it runs; `source .env`, for the commands after it; `git branch -D`; `git push --force-with-lease`. `git reset --hard`, `git checkout -- .`, `git restore .` and `git stash`, alone or with other commands on the line, go on in the project once a snapshot holds every file they rewrite, and in a temporary folder without one.
+- **Refused:** everything else the guard asks about, such as a secret file read, a delete outside the project, a database reset, `docker prune`, cloud resources and the agent's own settings. Also refused:
+  - those git commands in another folder, in one known only when it runs, or in a repository or worktree inside the project; while a staged file differs from the one on disk (a snapshot has the one on disk only); and `git stash --all`;
+  - a write to your home folder itself, a system folder, the top of a disk, or a dot folder of your home (other than `.cache`, `.local` and the ones agents keep worktrees and plans in; a backup copy such as `x.bak` goes on);
+  - a command whose name is known only when it runs, where the guard would ask about it or deny it with the name written out (`"$TF" apply -auto-approve`);
+  - a database statement not all of which is known, unless what is missing is only a value in it (`DELETE FROM users $WHERE`);
+  - what the guard cannot read, when a word in it says something is taken away (`delete`, `drop`, `reset`) or it names a secret file;
+  - `source .env` on a line that shows the values (`echo $KEY`, `env`, `curl -v`) or takes something away;
+  - `sudo` before anything but a short list of everyday programs;
+  - what the guard asks about in a container or on another machine.
+- **What it costs.** Some of what goes on cannot be undone: a file written over outside the project has no copy, and what a command known only when it runs does is not known. The check on words is only that: code that takes something away without saying so goes on. Some of what is refused is harmless, and you run it yourself.
+- **Still asks:** a rule of your organization, `/boxdawn-guard:undo` putting files back, and Claude Code's own permission prompts, which are not the guard's.
+- With nobody there to approve (bypassPermissions), the setting changes nothing: what would be asked about is refused, as without it.
+- `/boxdawn-guard:log` lists what went on this way as `went_on`.
 
 ## What it does
 
