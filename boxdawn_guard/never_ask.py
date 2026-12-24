@@ -208,7 +208,8 @@ def settled(verdict: Verdict, command: str, judge: Callable[[str], Optional[Verd
                 _guarded(p, home) or _TOP_OF_A_DISK.fullmatch(p) for p in _written(t, u, folders, home))
             if "known only at run time" in reason:
                 written = _WRITTEN_TO.findall(part) if rule == "redirect.runtime" else [part]
-                checks[(_late_paths, *written)] = lambda *ts: any(_guarded(p, home) for t in ts for p in _late_paths(t, home))
+                checks[(_late_paths, *written)] = lambda *ts: any(
+                    _guarded(p, home) for t in ts for p in _late_paths(t, home, command))
             if rule == "dotnet.outside":
                 checks[_grave, reason] = _grave
         elif rule in _NOT_READ:
@@ -655,11 +656,17 @@ def _written(reason: str, unpacks: bool, folders: list[str], home: str) -> list[
     return [posixpath.dirname(p) for p in paths] if unpacks else paths
 
 
-def _late_paths(part: str, home: str) -> list[str]:
+_SET_ON_THE_LINE = re.compile(r"""(?:^|[\s;&|({])\$?([A-Za-z_]\w*) ?= ?(?:"([^"$`\n]*)"|'([^'\n]*)'|([^\s;&|$`"'()<>]+))""")
+
+
+def _late_paths(part: str, home: str, line: str = "") -> list[str]:
     """The words of a write with a value in them known only when it runs, whose beginning may say enough:
-    `> ~/.ssh/$NAME`. Not a list of folders (`PATH=/usr/bin:$PATH`)."""
-    words = (_plain(w, home) for w in re.split(r"""[\s"';&|<>(),=]+""", part) if re.search(r"[$%`]", w))
-    return [w for w in words if ":" not in w[2:]]
+    `> ~/.ssh/$NAME`, and `"$A/$NAME"` after `A=/etc` on the `line`. Not a list of folders (`PATH=/usr/bin:$PATH`)."""
+    words = [w for w in re.split(r"""[\s"';&|<>(),=]+""", part) if re.search(r"[$%`]", w)]
+    for name, *values in _SET_ON_THE_LINE.findall(line)[:_FOLDERS_MOST]:  # every value the line gives the name
+        named = re.compile(r"\$(?:%s(?!\w)|\{%s\})" % (name, name))
+        words += [named.sub(lambda _: "".join(values), w) for w in words[:_FOLDERS_MOST] if named.search(w)]
+    return [w for w in map(lambda w: _plain(w, home), words) if ":" not in w[2:]]
 
 
 def _guarded(p: str, home: str) -> bool:
