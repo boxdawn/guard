@@ -2777,6 +2777,15 @@ def _unescape_dq(text: str) -> str:
 
 
 Env = "dict[str, list[tuple[int, Value]]]"  # name -> [(byte where set, value)]
+# A value put together from others (`V1=$V0$V0`, again and again) longer than this is one known only at run
+# time: no command takes a word that long, and making it is time no check can stop.
+_VALUE_MOST = 1 << 17
+
+
+def _joined(parts: list[str]) -> Value:
+    """The parts as one text; None (known only at run time) where more than one of them makes it longer than
+    `_VALUE_MOST`. One long text as it is written (`S='…'; bash -c "$S"`) stays known."""
+    return "".join(parts) if sum(map(len, parts)) <= _VALUE_MOST or sum(map(bool, parts)) < 2 else None
 
 
 def _value(node: Node, env: dict | None = None) -> Value:
@@ -2795,12 +2804,12 @@ def _value(node: Node, env: dict | None = None) -> Value:
                     return None
                 part = piece.text[_opens_at(piece) - piece.start_byte:].decode("utf-8", "replace")
             parts.append(part)
-        return "".join(parts)
+        return _joined(parts)
     if kind == "concatenation":
         parts = [_value(c, env) for c in node.children]
         if None in parts and _SECOND_LOOK.get() is not None:
             parts = [c.text.decode("utf-8", "replace") if p is None else p for c, p in zip(node.children, parts)]
-        return None if any(p is None for p in parts) else "".join(parts)
+        return None if any(p is None for p in parts) else _joined(parts)
     if kind in ("simple_expansion", "expansion"):
         return _lookup(node, env)
     if kind == "ansi_c_string" and _FOLD.get():
