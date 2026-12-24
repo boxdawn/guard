@@ -24,6 +24,15 @@ def seen(command):
     "wsl time -p X=1 {}", "wsl coproc {}",
     "noglob {}", "nocorrect X=1 {}", "nocorrect {}", "noglob X=1 {}", "nocorrect noglob {}",
     "time PATH=$PATH {}; echo $PATH", "coproc X=$Y {}; echo $X",
+    # after a pipe, one assignment and a redirect
+    "true | X=1 >f {}", "true | X=1 2>&1 {}", "true | X=1 </dev/null {}", "true | X=1 >f 2>g {}", "true | X=1 3>&1 {}",
+    # words after a here-document's mark are the command's, or the command
+    "env <<EOF {}\na\nEOF", "env X=1 <<EOF {}\na\nEOF", "command <<EOF {}\na\nEOF", "exec <<EOF {}\na\nEOF",
+    "nohup <<'EOF' {}\na\nEOF", "exec <<EOF >f {}\na\nEOF", ">f <<EOF {}\na\nEOF", ">f <<EOF X=1 {}\na\nEOF",
+    "time >f <<EOF {}\na\nEOF", ">f <<EOF env {}\na\nEOF",
+    # `{fd}>f`: the name the descriptor goes in is no word of the command
+    "X=1 {{fd}}>f {}", "env {{fd}}>f {}", "! {{fd}}>f {}", "! {{fd}}>f X=1 {}", "time X=1 {{fd}}>f {}", "exec {{fd}}>f {}",
+    "bash -c 'X=1 {{fd}}>f {}'",
     # as before
     "X=1 {} <<EOF\na\nEOF", "wsl {}", "wsl time {}", "wsl bash -c 'time X=1 {}'", "time PATH=$PATH {}",
 ])
@@ -48,6 +57,23 @@ def test_a_harmless_line_is_not_asked_about(line):
     assert seen(line) == (None, [])
 
 
+def test_words_after_the_mark_are_the_commands():
+    assert seen("rm <<EOF -rf ~\na\nEOF") == ("deny", ["rm.outside"])
+    assert seen("rm {fd}>f -rf ~") == ("deny", ["rm.outside"])
+    assert seen("git <<EOF reset --hard\na\nEOF")[0] == "ask"
+
+
+@pytest.mark.parametrize("line", [
+    "cat <<EOF -n\na\nEOF", "true | X=1 >f ls sub", "env <<EOF ls sub\na\nEOF", "X=1 {fd}>f ls sub", "exec {fd}>f",
+    "true | X=1 >f", ">f <<EOF\na\nEOF", "cat <<EOF >f\na\nEOF", "ls sub {fd}>f",
+])
+def test_a_harmless_line_with_such_redirects_is_not_asked_about(line):
+    assert seen(line) == (None, [])
+
+
 def test_a_rule_is_said_once():
+    for line in ("! X=1 > out rm -rf ~", "true | X=1 >f rm -rf ~", "X=1 <<EOF rm -rf ~\na\nEOF"):
+        assert [f.rule for f in evaluate(line, **KW).findings] == ["rm.outside"], line
+
     v = evaluate("wsl time rm -rf ~", **KW)
     assert [f.rule for f in v.findings] == ["rm.outside"]

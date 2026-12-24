@@ -2093,20 +2093,39 @@ def _inline_functions(command: str) -> Optional[str]:
     return data.decode("utf-8", "replace")
 
 
-def _words_after_mark(heredoc: Node) -> list:
-    """The command the grammar files as words of a here-document's redirect, after nothing but assignments
-    (`X=1 <<EOF rm -rf ~`, `! X=1 <<EOF >out rm -rf ~`): its words in order, [] when there is none."""
-    body = heredoc.parent.child_by_field_name("body") if heredoc.parent is not None \
-        and heredoc.parent.type == "redirected_statement" else None
-    while body is not None and body.type in ("negated_command", "list", "pipeline") and body.named_children:
-        body = body.named_children[-1]  # `true && ! X=1 <<EOF rm -rf ~`: the here-document is the last one's
-    if body is None or body.type not in ("variable_assignment", "variable_assignments"):
-        return []
-    words = heredoc.children_by_field_name("argument")
-    for r in heredoc.children_by_field_name("redirect"):
+def _redirect_words(redirects: list) -> list:
+    """The words the grammar files under these redirects after the place each one names: more destinations of
+    a file redirect, the words after a here-document's mark, and those of the redirects after that mark."""
+    words = []
+    for r in redirects:
         if r.type == "file_redirect":
             words += r.children_by_field_name("destination")[1:]
-    return sorted(words, key=lambda w: w.start_byte)
+        elif r.type == "heredoc_redirect" and not r.has_error:  # read with an error, its words may be another's
+            words += r.children_by_field_name("argument")
+            words += _redirect_words(r.children_by_field_name("redirect"))
+    return words
+
+
+def _words_of_redirects(statement: Node) -> tuple:
+    """The command the grammar files as words of a statement's redirects, where the statement has no command
+    for them: after nothing but assignments (`X=1 <<EOF rm -rf ~`, `true | X=1 >f rm -rf ~`, also after `!`
+    or a chain) or redirects (`>f <<EOF rm -rf ~`). Its words in order, without the assignments before the
+    command, and the here-document it is fed, if any; ([], None) when there is none."""
+    body = statement.child_by_field_name("body")
+    while body is not None and body.type in ("negated_command", "list", "pipeline", "redirected_statement"):
+        if body.type == "redirected_statement":
+            body = body.child_by_field_name("body")
+        elif body.named_children:
+            body = body.named_children[-1]  # `true && ! X=1 <<EOF rm -rf ~`: the redirects are the last one's
+        else:
+            break
+    if body is not None and body.type not in ("variable_assignment", "variable_assignments"):
+        return [], None
+    redirects = statement.children_by_field_name("redirect")
+    words = sorted(_redirect_words(redirects), key=lambda w: w.start_byte)
+    while words and _ASSIGNMENT_WORD.match(words[0].text):
+        words = words[1:]
+    return words, next((r for r in redirects if r.type == "heredoc_redirect"), None)
 
 
 def _words_after_redirect(node: Node) -> bool:
@@ -3695,13 +3714,14 @@ class _Judge:
                     if depth == 0:
                         self.spot = (node.start_byte, node.end_byte)
                     self._command(node, depth)
-                elif node.type == "heredoc_redirect":
-                    # `X=1 <<EOF rm -rf ~`: after an assignment and the mark the grammar files the command as
-                    # words of the redirect; it runs, fed the here-document
-                    words = _words_after_mark(node)
+                elif node.type == "redirected_statement":
+                    # `X=1 <<EOF rm -rf ~`, `true | X=1 >f rm -rf ~`, `>f <<EOF rm -rf ~`: with no command before
+                    # them, the grammar files the command as words of the redirects; it runs, fed the here-document
+                    words, heredoc = _words_of_redirects(node)
                     if words:
                         values = [_value(w, self.env) for w in words]
-                        self._judge(values[0], values[1:], depth, stdin_fed=True, stdin_text=self._redirect_text(node))
+                        self._judge(values[0], values[1:], depth, stdin_fed=heredoc is not None,
+                                    stdin_text=None if heredoc is None else self._redirect_text(heredoc))
                 elif node.type == "variable_assignment":  # `BASH_ALIASES[q]=…` defines an alias
                     for name, text in _bash_aliases_made(node, self._value_bytes) or ():
                         self._alias_text(name, text, depth)
@@ -4851,13 +4871,21 @@ class _Judge:
         if name_node is None:
             return "", []
         inner = name_node.named_children[0] if name_node.named_children else name_node
+        words = _arguments(node)
+        if _FD_NAME.fullmatch(inner.text) and any(r.start_byte == inner.end_byte for r in _redirects_of(node)):
+            # `X=1 {fd}>f rm -rf ~`: the grammar reads the `{fd}` of the redirect as the program
+            while words and _ASSIGNMENT_WORD.match(words[0].text):
+                words = words[1:]
+            if not words:
+                return "", []
+            inner, words = words[0], words[1:]
         name = _value(inner, self.env)
         extra: list[Value] = []
         if name is not None and inner.type not in ("string", "raw_string"):
             name, *extra = _braces(name)
         name = self._program(name)
         args = extra
-        for a in _arguments(node):
+        for a in words:
             value = _value(a, self.env)
             unquoted = a.type == "concatenation" and any(c.type == "word" and b"{" in c.text for c in a.children)
             args.extend(_braces(value) if value is not None and unquoted else [value])
@@ -7586,6 +7614,7 @@ class _Judge:
 _MULTICALL = frozenset({"busybox", "toybox", "winpty"})  # `busybox rm …` runs its rm; `winpty rm …` runs rm
 # Run the rest of the line too, judged here in the code rather than in the fixed rules' wrappers.
 # cross-env (npm) sets variables and runs the rest; cross-env-shell hands the rest to a shell.
+_FD_NAME = re.compile(rb"\{[A-Za-z_]\w*\}")
 _SHELL_READS_FIRST = re.compile(r"(?:!|coproc|[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=.*)\Z", re.S)
 _MORE_WRAPPERS = frozenset({"unshare", "parallel", "cross-env", "cross-env-shell"})
 # macOS `diskutil` verbs that erase or repartition (lower case; `apfs …` by its second word).
@@ -8188,14 +8217,14 @@ def _arguments(node: Node) -> list[Node]:
     (`3<` and `2>` it reads as descriptors); a `0` that touches the redirect after it is
     that redirect's descriptor, stdin, and is left out. A word after a redirect's target is
     an argument too (`rm -rf b 2>/dev/null ~` removes `~`): the grammar files it as one more
-    destination of that redirect."""
+    destination of that redirect, or as a word of a here-document's."""
     args = node.children_by_field_name("argument")
     redirects = _redirects_of(node)
     starts = {r.start_byte for r in redirects}
     args = [a for a in args if not (a.type == "number" and a.text == b"0" and a.end_byte in starts)]
-    for r in redirects:
-        if r.type == "file_redirect":
-            args += r.children_by_field_name("destination")[1:]
+    # `{fd}>f`: the name bash puts the descriptor in, not a word of the command
+    args = [a for a in args if not (a.end_byte in starts and _FD_NAME.fullmatch(a.text))]
+    args += _redirect_words(redirects)  # also after a here-document's mark: `rm <<EOF -rf ~`, `env <<EOF rm -rf ~`
     return sorted(args, key=lambda a: a.start_byte)
 
 
