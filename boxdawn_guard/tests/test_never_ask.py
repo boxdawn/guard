@@ -82,6 +82,8 @@ REFUSED = [
     'A=/etc; cp a.txt "$A/$B"', 'A=/etc; mv a.txt "${A}/w$B"', 'export A=/etc; echo x > "$A/$B"', 'A="/etc"; echo x | tee "$A/$B"',
     'A=/etc; cp a.txt \\\n  "$A/$B"', 'A=/e; C=tc; cp a.txt "$A$C/$B"', 'cp a.txt /etc/"$B"', 'echo x > ~/.ssh/"$B"', 'cp a.txt ~/.ssh/"$B"',
     "; ".join(f"V{n}=1" for n in range(70)) + '; A=/etc; cp a.txt "$A/$B"',
+    'A=/etc; C=$A/x; cp a.txt "$C/$B"', '(A=/etc; cp "$B" "$A")', '{ A=/etc; cp "$B" "$A/"; }', 'A=/etc; cp a.txt "$A"\\\n/"$B"',
+    "; ".join(f"{n}=s{v}" for n in "CDEFGHIJ" for v in range(8)) + '; cp a.txt "$C/$D/$E/$F/$G/$H/$I/$J/$B"',
     'A=/etc; sed -i s/a/b/ "$A/$B"', 'A=/etc; tar -xf a.tar -C "$A/$B"', 'A=~/.ssh; cp a.txt "$A/$B"', "A='/usr/lib' && cp a.so $A/$B",
     "$DB_TOOL drop --force app_production", "$CLI db reset", "$SLS remove --stage prod",
     "$COMPOSE down -v", "$K delete namespace staging", '"$PY" manage.py flush --noinput', '"$REDIS_CLI" -h prod FLUSHALL',

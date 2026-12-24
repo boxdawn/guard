@@ -658,37 +658,47 @@ def _written(reason: str, unpacks: bool, folders: list[str], home: str) -> list[
 
 _RUN_HERE = re.compile(  # before a command's name: `; "$BIN/x"`, `then $PY`, `A="$A" "$PY"`
     r"""(?:^|[;&|\n({]|\b(?:then|do|else|exec|time|!)[ \t])[ \t]*(?:[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|]*)[ \t]+)*["']?$""")
-_SET_ON_THE_LINE = re.compile(r"""(?:^|[\s;&|({])\$?([A-Za-z_]\w*) ?= ?(?:"([^"$`\n]*)"|'([^'\n]*)'|([^\s;&|$`"'()<>]+))""")
+_SET_ON_THE_LINE = re.compile(r"""(?:^|[\s;&|({])\$?([A-Za-z_]\w*) ?= ?(?:"([^"`\n]*)"|'([^'\n]*)'|([^\s;&|`"'()<>]+))""")
+_WRITES_LAST = re.compile(  # programs whose last word is what they write to
+    r"(?i)(?:^|[\s/\\])(?:cp|mv|install|rsync|ln|scp|copy-item|move-item|cpi|mi|copy|move|robocopy|xcopy)(?:\.exe)?\s")
+_WRITES_NEXT = re.compile(r"""(?i)\s(?:-[tCdo]|-Destination|-OutFile|--target-directory|--directory|--output)[\s:=]+["']?$""")
 
 
 def _as_one(text: str) -> str:
     """The text with a continued line joined and a word in pieces as one: `/etc/"$B"` is `/etc/$B`."""
-    text = re.sub(r"[\\`]\r?\n[ \t]*", " ", text)
+    text = re.sub(r"`\r?\n[ \t]*", " ", re.sub(r"\\\r?\n", "", text))
     return re.sub(r"""(?<=[^\s;&|<>()=])["'](?=[^\s;&|<>()])""", "", text)
 
 
 def _late_paths(part: str, home: str, line: str = "", written: bool = False) -> list[str]:
     """The words of a write with a value in them known only when it runs, whose beginning may say enough:
     `> ~/.ssh/$NAME`, and `"$A/$NAME"` after `A=/etc` on the `line`. `part` is as `_as_one` gives it. Unless
-    every word is `written` to, not the program run (`"$BIN/tool" x`) nor a path all known by then, which may
-    be read (`cp "$CONF" "$OUT/$NAME"`). Not a list of folders (`PATH=/usr/bin:$PATH`)."""
+    every word is `written` to, not the program run (`"$BIN/tool" x`), nor a path all known by then that may
+    be one read (`cp "$CONF" "$OUT/$NAME"`, not `cp "$F" "$A"`). Not a list of folders (`PATH=/usr/bin:$PATH`)."""
     late = re.compile(r"[$%`]")
-    found = [(m.group(), _RUN_HERE.search(part, 0, m.start()) is not None)
-             for m in re.finditer(r"""[^\s"';&|<>(),=]+""", part) if late.search(m.group())]
-    words = [w for w, _ in found]
+    found = []  # the word, and whether it is run, and whether it is where a program writes
+    for m in re.finditer(r"""[^\s"';&|<>(),=]+""", part):
+        if late.search(m.group()):
+            start = max(part.rfind(c, 0, m.start()) for c in ";&|\n({") + 1
+            last = re.match(r"""["']?[ \t]*(?:$|[;&|\n)}])""", part[m.end():]) is not None
+            head = part[start:m.start()]
+            found.append((re.sub(r"^-[\w-]+:", "", m.group()), _RUN_HERE.search(part, 0, m.start()) is not None,
+                          last and _WRITES_LAST.search(head) is not None or _WRITES_NEXT.search(head) is not None))
+    words = [w for w, _, _ in found]
     sets = [(re.compile(r"\$(?:%s(?!\w)|\{%s\})" % (name, name)), "".join(values))
             for name, *values in _SET_ON_THE_LINE.findall(line)]
-    sets = [(named, value) for named, value in sets if any(named.search(w) for w in words)]
-    given = [w for w, run in found if not run and any(named.search(w) for named, _ in sets)]
+    used = [w for w, run, _ in found if not run] + [value for _, value in sets]
+    sets = [(named, value) for named, value in sets if any(named.search(w) for w in used)]
+    given = [(w, to) for w, run, to in found if not run and any(named.search(w) for named, _ in sets)]
     if len(sets) > _FOLDERS_MOST or len(given) > _FOLDERS_MOST:
         return ["~"]  # more than is followed: as the home itself
-    for w in given:
+    for w, to in given:
         forms = {w}
-        for named, value in sets:  # every value the line gives each name
+        for named, value in sets * 2:  # every value the line gives each name, and a value made of another
             forms |= {named.sub(lambda _: value, f) for f in forms if named.search(f)}
-        if len(forms) > _FOLDERS_MOST:
-            return ["~"]
-        words += [f for f in forms - {w} if written or late.search(f)]
+            if len(forms) > _FOLDERS_MOST:
+                return ["~"]
+        words += [f for f in forms - {w} if written or to or late.search(f)]
     return [w for w in map(lambda w: _plain(w, home), words) if ":" not in w[2:]]
 
 
