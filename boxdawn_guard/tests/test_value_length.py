@@ -7,14 +7,13 @@ import pytest
 
 pytest.importorskip("tree_sitter_bash")
 
-from boxdawn_guard import powershell_guard  # noqa: E402
 from boxdawn_guard.command_guard import _VALUE_MOST, evaluate  # noqa: E402
 from boxdawn_guard.command_rules_source import default_command_rules  # noqa: E402
 from boxdawn_guard.powershell_guard import evaluate_powershell  # noqa: E402
 
 RULES = default_command_rules()
-_helper = os.environ.get("BDX_PSPARSE") or powershell_guard._helper_path()
-needs_helper = pytest.mark.skipif(not (_helper and os.path.isfile(_helper)), reason="no PowerShell reader here")
+_helper = os.environ.get("BDX_PSPARSE")
+needs_helper = pytest.mark.skipif(not (_helper and os.path.isfile(_helper)), reason="BDX_PSPARSE (bdxpsparse.exe) not built")
 
 
 def judged(command):
