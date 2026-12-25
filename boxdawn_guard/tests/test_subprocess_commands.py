@@ -133,6 +133,19 @@ def test_a_command_that_asks_when_typed_asks_by_its_own_rule():
     'import subprocess, datetime\nsubprocess.run(["git", "status"])\ndatetime.sys.modules["os"].system("rm -rf ~")',
     'import subprocess, shlex\nsubprocess.run(["git", "status"])\nm = shlex\nm.os.system("rm -rf ~")',
     'import subprocess, shlex\nsubprocess.run(["git", "status"])\n[shlex][0].os.system("rm -rf ~")',
+    # an attribute taken with no attribute written, and other syntax that is not on the list
+    'import subprocess\nsubprocess.run(["git", "status"])\nmatch print:\n    case object(__self__=object(exec=e)):\n        e("import os")',
+    'import subprocess\nsubprocess.run(["git", "status"])\nmatch (x for x in [1]):\n    case object(gi_frame=object(f_builtins=b)):\n'
+    '        b["ex" + "ec"]("import os")',
+    'import subprocess\nsubprocess.run(["git", "status"])\nmatch print:\n    case object(__self__=object(open=o)):\n'
+    '        o("/home/me/.bashrc", "w")',
+    'import subprocess, shlex\nsubprocess.run(["git", "status"])\nmatch shlex.split:\n    case object(__globals__={"os": o}):\n'
+    '        match o:\n            case object(system=s):\n                s("rm -rf ~")',
+    'import subprocess\nsubprocess.run(["git", "status"])\nmatch 1:\n    case 1:\n        pass',
+    'import subprocess\nsubprocess.run(["git", "status"])\nclass X:\n    pass',
+    'import subprocess\nasync def f():\n    subprocess.run(["git", "status"])',
+    'import subprocess\ndef f():\n    global x\n    subprocess.run(["git", "status"])\nf()',
+    'import subprocess\ndef f():\n    yield subprocess.run(["git", "status"])\nlist(f())',
     # the frame a generator runs in
     'import subprocess\nsubprocess.run(["git", "status"])\ng = (x for x in [1])\ng.gi_frame.f_builtins["ex" + "ec"]("import os")',
     'import subprocess\nsubprocess.run(["git", "status"])\ng = (x for x in [1])\n'

@@ -3256,6 +3256,16 @@ _PYTHON_MODULES = frozenset({"subprocess", "sys", "json", "re", "shlex", "time",
 _PYTHON_REACHES = frozenset({"globals", "vars", "locals", "getattr", "setattr", "delattr", "exec", "eval", "compile",
                              "breakpoint", "input", "help", "memoryview"})
 _PYTHON_OPEN_OPTIONS = frozenset({"mode", "encoding", "errors", "newline"})
+# The kinds of statement and expression the code may be made of. A `match` takes attributes with no attribute
+# written (`case object(gi_frame=object(f_builtins=b))`); what is not here (it, `class`, `async`, `yield`,
+# `global`) keeps the ask.
+_PYTHON_SYNTAX = frozenset({
+    "Module", "Expr", "Assign", "AugAssign", "For", "While", "If", "With", "withitem", "Try", "ExceptHandler", "Raise",
+    "Pass", "Break", "Continue", "Return", "FunctionDef", "Lambda", "arguments", "arg", "Import", "alias", "Call",
+    "keyword", "Name", "Attribute", "Constant", "JoinedStr", "FormattedValue", "List", "Tuple", "Dict", "ListComp",
+    "SetComp", "DictComp", "GeneratorExp", "comprehension", "Subscript", "Slice", "BinOp", "UnaryOp", "BoolOp",
+    "Compare", "IfExp",
+})  # the kinds recorded code is made of
 # Attributes too are an allow list, of the names recorded code uses. A module holds the modules it imported
 # (`shlex.os`, `collections.abc.sys`) and a generator the frame it runs in (`g.gi_frame.f_builtins`): a name
 # that is not written here keeps the ask. Of a module that may be imported:
@@ -3315,7 +3325,10 @@ def _subprocess_commands(code: str, windows: bool) -> Optional[list[tuple[bool, 
         return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
     nodes = list(ast.walk(tree))
-    opened = {id(n.func) for n in nodes if isinstance(n, ast.Call)}  # a name there is called, not handed on
+    if any(type(n).__name__ not in _PYTHON_SYNTAX and not isinstance(
+            n, (ast.operator, ast.unaryop, ast.boolop, ast.cmpop, ast.expr_context)) for n in nodes):
+        return None
+    opened ={id(n.func) for n in nodes if isinstance(n, ast.Call)}  # a name there is called, not handed on
     owners = {id(n.value) for n in nodes if isinstance(n, ast.Attribute)}  # a name there has an attribute taken
     used = read = imported = 0
     found: list[tuple[int, int, bool, str]] = []
