@@ -519,6 +519,11 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
     elif tool in _FILE_TOOLS:
         verdict = _last_verdict = evaluate_file_tool(tool, paths, claude_dirs=_claude_dirs(), **where)
     else:
+        # A Bash line of Claude Code, where the session has moved into a folder of the one it was opened
+        # in: the rest of that folder is in the project too (`command_guard.evaluate`'s `project`).
+        opened = payload.get(_OPENED_IN) if tool == "Bash" else None
+        if isinstance(opened, str) and opened:
+            where["project"] = opened
         verdict = _last_verdict = (evaluate if tool == "Bash" else evaluate_powershell)(
             tool_input["command"], known_env=known_env, started=hook_time.started(), **where)
         verdict = _last_verdict = _secret_kept_out(verdict, tool_input["command"])
@@ -771,6 +776,11 @@ def _said(reasons, places) -> str:
 _UNDO_COVERS = frozenset({"git.reset_hard", "git.discard_changes", "git.stash"})
 _SNAPSHOT_TAKEN = "_boxdawn_snapshot_taken"
 _NEVER_ASK = "_boxdawn_never_ask"  # set by `main` alone: Claude Code, with `never_ask` on
+# Set by `main` alone, for Claude Code: `CLAUDE_PROJECT_DIR`, the folder the session was opened in, which stays
+# that when the session moves (`cd`) while the input's `cwd` follows it. Other hosts give that name another
+# meaning or none (Gemini CLI sets it for its hooks only; one that was started from a Claude Code shell has
+# that session's), so theirs is not read.
+_OPENED_IN = "_boxdawn_opened_in"
 # Variables that move git to another folder's files (not GIT_ASKPASS, GIT_EDITOR, ...: Claude Code sets those).
 _GIT_PLACES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_CONFIG",
                "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
@@ -963,6 +973,8 @@ def main() -> int:
         if isinstance(payload, dict):
             # Not Droid nor Grok Build, which run this hook too: what a call with no decision meets there is theirs.
             payload[_NEVER_ASK] = never_ask.on() and not _from_droid(payload) and payload.get(_GROK_CUT) is None
+            payload[_OPENED_IN] = None if _from_droid(payload) or payload.get(_GROK_CUT) is not None \
+                or os.environ.get("BDX_GUARD_HOST") else os.environ.get("CLAUDE_PROJECT_DIR")
         out = decide(payload)
         answer.decided(out)
         answer.stop()  # a snapshot has its own time (`undo.HOOK_BUDGET`), and Claude Code waits for it

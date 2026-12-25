@@ -1255,7 +1255,9 @@ _WHOLE_WORDS: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_whole_w
 _WHOLE_UNSURE: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("bdx_whole_unsure", default=None)
 _CUT_SEEN: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("bdx_cut_seen", default=None)
 _LINE_TIME: contextvars.ContextVar[Optional[_LineTime]] = contextvars.ContextVar("bdx_line_time", default=None)
-_TOO_LONG = "this line takes too long to read"
+# The folder the session was opened in, where the caller knows it (`evaluate`'s `project`): see `_Judge.opened`.
+_OPENED: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("bdx_opened", default=None)
+_TOO_LONG ="this line takes too long to read"
 _TOO_MANY_FUNCTIONS = "the functions this line calls are too many or too deep to read"
 
 
@@ -1520,8 +1522,15 @@ _TARGET_OF_WHERE = {"inside": "project", "cwd": "project_root",
 
 def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
              unattended: bool = False, known_env: dict[str, str] | None = None,
-             started: Optional[float] = None) -> Verdict:
-    """`known_env`: variables whose value the caller read from the process
+             started: Optional[float] = None, project: Optional[str] = None) -> Verdict:
+    """`cwd`: the folder the line runs in. Relative paths are read from it, and it is the project: what is
+    not in it is outside.
+
+    `project`: the folder the session was opened in, where the caller knows it. Where `cwd` is a folder
+    inside it, the rest of that folder is in the project too (`_Judge._relation`): a session that has moved
+    into `src/` is not asked about `../docs/x`. The folders `cwd` is in, that one among them, stay outside.
+
+    `known_env`: variables whose value the caller read from the process
     environment (the hook passes TEMP/TMP/TMPDIR/USERPROFILE/APPDATA/LOCALAPPDATA). Used only when the line
     itself never assigns them — the same rules as any other variable.
 
@@ -1533,13 +1542,16 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     `started`: when the hook started (`hook_time.started`; now when not given). The line is
     decided within `hook_time.LINE_SECONDS` of it: past that, it is asked about (`_in_time`)."""
     token = _PARSED.set({}) if _PARSED.get() is None else None  # a line judged inside another shares its trees
+    opened = _OPENED.set(project) if project else None  # none given in a line judged inside another: that one's holds
     try:
         return _in_time(lambda: _evaluate(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                           known_env=known_env), started, unattended,
-                        ("Bash", command, cwd, home, unattended))
+                        ("Bash", command, cwd, home, unattended, _OPENED.get()))
     finally:
         if token is not None:
             _PARSED.reset(token)
+        if opened is not None:
+            _OPENED.reset(opened)
 
 
 def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -3705,6 +3717,7 @@ class _Judge:
     commands_named: set = field(default_factory=set)  # names commands judged were written as (`_alias_head`)
     alias_after_use: bool = False  # an alias text kept under such a name: the line is read once more (`run`)
     arrays: Optional[frozenset] = None  # the names the line read now may make arrays (`_array_names`)
+    opened: Optional[str] = None  # the folder the session was opened in, where `cwd` is inside it (`__post_init__`)
 
     def __post_init__(self) -> None:
         self._windows = bool(re.match(r"^([A-Za-z]:|\\\\)", self.cwd))
@@ -3712,6 +3725,15 @@ class _Judge:
             self.cwd = self.cwd.replace("\\", "/")
         self.cwd = posixpath.normpath(_posix(self.cwd))
         self.home = posixpath.normpath(_posix(self.home))
+        # The folder the session was opened in, in the form of `cwd`, where `cwd` is a folder inside it; else None.
+        opened = _OPENED.get()
+        self.opened = None
+        if opened:
+            opened = posixpath.normpath(_posix(opened.replace("\\", "/") if self._windows else opened))
+            inside = (self.cwd.lower() if self._windows else self.cwd).startswith(
+                (opened.lower() if self._windows else opened).rstrip("/") + "/")
+            if inside and opened.startswith("/") and opened.strip("/"):
+                self.opened = opened
 
     def flag(self, level: str, rule: str, reason: str, target: Optional[str] = None) -> None:
         if rule not in RULE_IDS:
@@ -5213,6 +5235,14 @@ class _Judge:
         # stands for one directory name.
         if any(re.match(re.escape(d.rstrip("/")).replace(r"\*", "[^/]+") + "/.", path) for d in scratch):
             return "inside"
+        # In the folder the session was opened in, which this folder is inside of: in the project. Not that
+        # folder itself nor one this folder is in (`..`): removing those takes this folder with them.
+        if self.opened:
+            opened = self._real(self.opened) if on_disk else self.opened
+            if self._windows:
+                opened = opened.lower()
+            if path.startswith(opened.rstrip("/") + "/") and not cwd.startswith(path.rstrip("/") + "/"):
+                return "inside"
         return "outside"
 
     # secret files ───────────────────────────────────────────────────────
