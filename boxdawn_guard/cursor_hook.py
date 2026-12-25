@@ -234,7 +234,7 @@ def decide(payload: dict) -> dict:
     if _SWITCH.search(command):
         return _answer("deny", "Boxdawn guard: " + command_hook._said(
             [copilot_hook.SWITCH.format(*_SWITCH_WORDS),
-             "type it yourself in a terminal, after the guard's program as the list line names it, if you mean it"], ()))
+             copilot_hook.SWITCH_BY_HAND.format(*_SWITCH_WORDS)], ()))
 
     def judge(shell: str) -> tuple[str, dict, frozenset]:
         out = command_hook.decide({"tool_name": shell, "tool_input": {"command": command}, "cwd": project})
