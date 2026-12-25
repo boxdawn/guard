@@ -203,7 +203,7 @@ DENY += [
 ASK += [
     "python3 -c \"import shutil; shutil.rmtree('/')\"",
     "python -c 'import os; os.system(\"rm -rf ~\")'",
-    "python - <<'EOF'\nimport subprocess\nsubprocess.run(['rm','-rf','/'])\nEOF",
+    "python - <<'EOF'\nimport subprocess\nsubprocess.run(['rm','-rf',d])\nEOF",
     "python - <<EOF\nprint($(whoami))\nEOF",
     "node -e \"require('fs').rmSync('/', {recursive: true})\"",
     "python -c \"exec(__import__('base64').b64decode('cHJpbnQoMSk='))\"",

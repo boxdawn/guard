@@ -164,8 +164,11 @@ def test_a_workflow_that_only_runs_agents_gets_no_answer(nobody):
 def test_a_workflow_that_deletes_or_runs_programs_asks(someone):
     for script in ('import shutil, os\nshutil.rmtree(os.path.expanduser("~"))',
                    'import os\nos.system("rm -rf ~")',
-                   'import subprocess\nsubprocess.run(["git", "push", "--force"])'):
+                   'import subprocess\nsubprocess.run(["git", "reset", "--hard"])',
+                   'import subprocess\nsubprocess.run(cmd)'):
         assert agy_hook.decide(_workflow(script))["decision"] == "force_ask", script
+    # a command written out for `subprocess` is judged as that command
+    assert agy_hook.decide(_workflow('import subprocess\nsubprocess.run(["git", "push", "--force"])'))["decision"] == "deny"
 
 
 def test_a_workflow_that_reads_a_secret_file_with_nobody_there(nobody):

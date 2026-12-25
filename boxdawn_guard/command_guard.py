@@ -3240,6 +3240,109 @@ _ANSI_C_ONE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "
                "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
 
 
+_SUBPROCESS = r"\bsubprocess\b"
+_SUBPROCESS_CALLS = frozenset({"run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput"})
+_SUBPROCESS_NAMES = frozenset({"PIPE", "DEVNULL", "STDOUT", "CalledProcessError", "TimeoutExpired",
+                               "CompletedProcess", "SubprocessError"})
+# Not `input`, `stdin` (text fed to a program may be its code), `env`, `executable`, `preexec_fn`.
+_SUBPROCESS_OPTIONS = frozenset({"capture_output", "text", "check", "timeout", "stdout", "stderr", "encoding",
+                                 "errors", "universal_newlines", "shell", "cwd", "bufsize", "close_fds",
+                                 "start_new_session"})
+# The code moves to another folder, changes what a program name means or feeds a program it started:
+# its commands would not be judged as they run.
+_PYTHON_ELSEWHERE = re.compile(
+    r"\b(chdir|fchdir|chroot|environ|putenv|unsetenv|setuid|setgid)\b|\.stdin\b|\bcommunicate\s*\(\s*[^)\s]")
+# Calls that write, move or copy a file themselves. Code with one is asked about as before: the ask about
+# `subprocess` was the only one it got.
+_PYTHON_WRITES = frozenset({"write", "writelines", "write_text", "write_bytes", "rename", "renames", "symlink",
+                            "symlink_to", "hardlink_to", "link", "chmod", "chown", "truncate", "copy", "copy2",
+                            "copyfile", "copytree", "move"})
+
+
+def _subprocess_commands(code: str, windows: bool) -> Optional[list[tuple[bool, str]]]:
+    """The commands Python `code` runs with `subprocess`, as (given to a shell, command line) in the order
+    written, when every use of `subprocess` in it is a call whose command is written out as plain text and
+    nothing else in the code changes where or how they run. None otherwise, and for code that writes files
+    itself."""
+    import ast  # only here, so the guard loads no slower
+    import warnings
+
+    if _PYTHON_ELSEWHERE.search(code) or re.search(r"\b(shutil|os\s*\.\s*replace)\b", code):
+        return None
+    try:
+        with warnings.catch_warnings():  # `"\|"` in the code: nothing of it is to reach the hook's output
+            warnings.simplefilter("ignore")
+            tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    names = {"subprocess"}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            names.update(a.asname for a in n.names if a.name == "subprocess" and a.asname)
+        elif isinstance(n, ast.ImportFrom) and (n.module == "subprocess" or any(a.name == "*" for a in n.names)):
+            return None
+
+    def plain(node) -> Optional[str]:
+        return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+    used = read = 0
+    found: list[tuple[int, int, bool, str]] = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and n.id in names:
+            used += 1
+        elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in names \
+                and n.attr in _SUBPROCESS_NAMES:
+            read += 1
+        if not isinstance(n, ast.Call):
+            continue
+        func = n.func
+        options = {k.arg: k.value for k in n.keywords}
+        called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+        if called == "open":  # `open(f, "w")`, `Path(f).open("w")`: a mode that is not plainly reading
+            modes = [a for a in n.args[1:2]] + ([options["mode"]] if "mode" in options else [])
+            if isinstance(func, ast.Attribute) and len(n.args) == 1 and re.fullmatch(r"[rwaxbt+]+", plain(n.args[0]) or ""):
+                modes.append(n.args[0])
+            if None in options or any(isinstance(a, ast.Starred) for a in n.args) or any(
+                    plain(m) is None or set(plain(m)) & set("wax+") for m in modes):
+                return None
+        elif called in _PYTHON_WRITES and not (
+                isinstance(func, ast.Attribute) and isinstance(func.value, ast.Attribute)
+                and func.value.attr in ("stdout", "stderr") and isinstance(func.value.value, ast.Name)
+                and func.value.value.id == "sys"):
+            return None
+        if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id in names
+                and func.attr in _SUBPROCESS_CALLS):
+            continue
+        if len(n.args) != 1 or None in options or set(options) - _SUBPROCESS_OPTIONS:
+            return None
+        by_shell = func.attr in ("getoutput", "getstatusoutput")
+        if "shell" in options:
+            if func.attr.startswith("get") or not isinstance(options["shell"], ast.Constant) \
+                    or options["shell"].value not in (True, False):
+                return None
+            by_shell = options["shell"].value is True
+        first, cwd = n.args[0], None
+        if "cwd" in options:
+            cwd = plain(options["cwd"])
+            if cwd is None or by_shell and windows:
+                return None
+        if by_shell:
+            line = plain(first)
+        elif isinstance(first, (ast.List, ast.Tuple)) and first.elts and all(plain(e) is not None for e in first.elts):
+            line = " ".join(shlex.quote(e.value) for e in first.elts)
+        elif plain(first) and not windows:  # one text is the program's name; on Windows a command line
+            line = shlex.quote(first.value)
+        else:
+            line = None
+        if not line or not line.strip():
+            return None
+        found.append((n.lineno, n.col_offset, by_shell, line if cwd is None else f"cd {shlex.quote(cwd)} && {line}"))
+        read += 1
+    if used != read or not found:
+        return None
+    return [(by_shell, line) for _, _, by_shell, line in sorted(found)]
+
+
 class _NotPlain(Exception):
     pass
 
@@ -4475,7 +4578,10 @@ class _Judge:
         recursive = first in ("rd", "rmdir") or "/s" in switches
         self._judge("rm", (["-r"] if recursive else []) + ["-f", "--", *paths], depth + 1)
 
-    def _scan_code(self, name: str, code: str) -> None:
+    def _scan_code(self, name: str, code: str, depth: Optional[int] = None, inherits: bool = False) -> None:
+        """`depth`: given where the code runs on this computer, so that commands Python code writes out
+        for `subprocess` can be judged (`_written_commands`). `inherits`: a program the code runs reads
+        the stdin of the command that runs the code (`… | python -c '…'`)."""
         for text in secret_files.literals_in_code(code):
             if self._is_secret(text):
                 self.flag("ask", "secret.read", f"`{name}` code names the secret file `{text}`", self._where(text))
@@ -4487,10 +4593,37 @@ class _Judge:
         if patterns is None:
             self.flag("ask", "code.inline_unknown_language", f"`{name}` runs inline code this guard has no rules for")
             return
+        if depth is not None and self._written_commands(name, code, patterns, depth, inherits):
+            return
         for pattern in patterns:
             if re.search(pattern, code):
                 self.flag("ask", "code.inline_risky", f"`{name}` code deletes files, runs other programs or rewrites data")
                 return
+
+    def _written_commands(self, name: str, code: str, patterns: tuple, depth: int, inherits: bool) -> bool:
+        """Python code whose one risky word is `subprocess`, and that uses it only to run commands written
+        out in full (`subprocess.run(["git", "status"])`, `subprocess.run("git status", shell=True)`):
+        those commands are judged as if typed, in place of the ask about the code. True when that was done."""
+        if name not in ("python", "python3") or not re.search(_SUBPROCESS, code):
+            return False
+        if any(re.search(p, re.sub(_SUBPROCESS, "s", code)) for p in patterns):
+            return False  # something else in the code is asked about
+        windows = self._windows or sys.platform == "win32"
+        commands = _subprocess_commands(code, windows)
+        if commands is None:
+            return False
+        outer = (self.stdin_base, self.stdin_local)
+        if inherits and self.stdin_now[0]:
+            self.stdin_base, self.stdin_local = self.stdin_now, True
+        try:
+            for shell, line in commands:
+                if shell and windows:
+                    self._cmd_line(line, depth + 1)  # `shell=True` is cmd there
+                else:
+                    self.run(line, depth + 1)
+        finally:
+            self.stdin_base, self.stdin_local = outer
+        return True
 
     # paths ──────────────────────────────────────────────────────────────
     def _collect_workdirs(self, root: Node, depth: int = 0) -> None:
@@ -5679,7 +5812,7 @@ class _Judge:
                     finally:
                         self.stdin_base, self.stdin_local = outer
                 else:
-                    self._scan_code(name, code)
+                    self._scan_code(name, code, depth, True)
                 return
             if stdin_fed and name in r.interpreters and not _code_or_file(name, args, r):
                 if stdin_text is None:
@@ -5687,7 +5820,7 @@ class _Judge:
                 elif name in r.shells:
                     self.run(stdin_text, depth + 1)
                 else:
-                    self._scan_code(name, stdin_text)
+                    self._scan_code(name, stdin_text, depth)
             return
 
         if name in r.always_deny or name.startswith(r.always_deny_prefixes):
