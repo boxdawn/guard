@@ -364,8 +364,69 @@ def test_the_list_line_and_prose_are_not_the_switch(monkeypatch, capsys, tmp_pat
     assert _hook(_shell(folder, line), monkeypatch, capsys) == {"permission": "allow"}
 
 
+def _program_file():
+    with open(os.path.join(_data(), cursor_hook.PROGRAM_FILE), encoding="utf-8") as f:
+        return f.read()
+
+
+@_needs_git
+@pytest.mark.parametrize("line", cursor_hook.FIXED_LINES)
+def test_the_skills_fixed_line_goes_on_from_the_program_just_written(project, monkeypatch, capsys, line):
+    _as_the_app(monkeypatch, project)
+    os.makedirs(_data())
+    with open(os.path.join(_data(), cursor_hook.PROGRAM_FILE), "w", encoding="utf-8") as f:
+        f.write("/somewhere/else/program\n")  # changed since: the app's file tools pass no hook
+    assert _hook(_shell(project, "  " + line + "\n"), monkeypatch, capsys) == {"permission": "allow"}
+    assert _program_file() == cursor_hook._program() + "\n"
+    assert _snapshots(project) == []
+
+
+@_needs_git
+@pytest.mark.parametrize("line", cursor_hook.FIXED_LINES)
+@pytest.mark.parametrize("more", ["; rm -rf ~/x", " && rm -rf ~/x", " off", " restore 1"])
+def test_the_fixed_line_with_anything_more_is_judged_as_any_line(project, monkeypatch, capsys, line, more):
+    _as_the_app(monkeypatch, project)
+    out = _hook(_shell(project, line + more), monkeypatch, capsys)
+    assert out["permission"] != "allow"
+    assert not os.path.exists(os.path.join(_data(), cursor_hook.PROGRAM_FILE))
+
+
+@_needs_git
+def test_the_fixed_line_is_judged_when_the_file_cannot_be_written(project, monkeypatch, capsys):
+    _as_the_app(monkeypatch, project)
+    monkeypatch.setattr(cursor_hook, "_write_program", lambda: False)
+    asked = []
+    monkeypatch.setattr(command_hook, "decide", lambda payload: asked.append(payload) or None)
+    _hook(_shell(project, cursor_hook.FIXED_LINES[0]), monkeypatch, capsys)
+    assert asked
+
+
+@_needs_git
+def test_session_start_writes_the_program_file(project, monkeypatch, capsys):
+    _as_the_app(monkeypatch, project)
+    _started(monkeypatch)
+    _hook(_start(), monkeypatch, capsys)
+    assert _program_file() == cursor_hook._program() + "\n"
+
+
+@_needs_git
+def test_the_fixed_line_reads_the_list_of_the_folder_the_shell_is_in(project, monkeypatch, capsys):
+    _as_the_app(monkeypatch, project)
+    _hook(_shell(project, "echo one"), monkeypatch, capsys)
+    assert "echo one" in _note(project, monkeypatch, capsys)  # `cursor-undo` alone, as the fixed line ends
+
+
+def test_the_skill_gives_the_fixed_lines_letter_for_letter():
+    with open(os.path.join(_PLUGIN, "skills-cursor", "undo", "SKILL.md"), encoding="utf-8") as f:
+        skill = f.read()
+    for line in cursor_hook.FIXED_LINES:
+        assert f"`{line}`" in skill
+    assert ".cursor" in cursor_hook.data_dir() and cursor_hook._DATA in cursor_hook.FIXED_LINES[0]
+
+
 @pytest.mark.parametrize("line", ["rm -rf ~/.cursor/boxdawn-guard", "touch ~/.cursor/boxdawn-guard/undo-off",
                                   "echo x > ~/.cursor/boxdawn-guard/undo-off",
+                                  "echo /p/other > ~/.cursor/boxdawn-guard/program.txt",
                                   "mv ~/.cursor/boxdawn-guard/undo /tmp/gone"])
 def test_a_line_changing_the_data_folder_is_refused(monkeypatch, capsys, tmp_path, line):
     home = str(tmp_path / "home")

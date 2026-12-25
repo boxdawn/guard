@@ -135,6 +135,27 @@ def _list_line(project: str | None = None) -> str:
         f" {_quoted(project)}" if project else "")
 
 
+# The app does not hand the agent what `sessionStart` answers (measured on Cursor 3.28.7, 12-25, next to another
+# plugin's hooks there), so the skill's text gives a line of its own: it runs the program named in a file in
+# the data folder (`data_dir`). A skill's text cannot name the plugin's folder, and a script there would not run
+# under PowerShell's default policy. Letter for letter only; anything more is judged as any other line.
+PROGRAM_FILE = "program.txt"
+FIXED_LINES = (f'& (Get-Content -Encoding UTF8 "$HOME\\.cursor\\{_DATA}\\{PROGRAM_FILE}") cursor-undo',
+               f'"$(cat "$HOME/.cursor/{_DATA}/{PROGRAM_FILE}")" cursor-undo')
+
+
+def _write_program() -> bool:
+    """This program's path into `PROGRAM_FILE`. Written at `sessionStart` and again each time the fixed line
+    comes, just before it runs: the app's own file tools pass no hook, so the agent may have changed it."""
+    try:
+        os.makedirs(data_dir(), exist_ok=True)
+        with open(os.path.join(data_dir(), PROGRAM_FILE), "w", encoding="utf-8", newline="\n") as f:
+            f.write(_program() + "\n")
+    except OSError:
+        return False
+    return True
+
+
 def _snapshot(payload: dict, out: dict, room: float) -> None:
     """Undo on: a snapshot before a shell command not denied, in the `room` seconds left."""
     command = payload.get("command")
@@ -155,7 +176,7 @@ def _snapshot(payload: dict, out: dict, room: float) -> None:
                             {"before": command[:200], "session": payload.get("conversation_id")})
         return
     from boxdawn_guard.copilot_hook import _quoted
-    if command.strip() == _list_line(project) or re.fullmatch(
+    if command.strip() in FIXED_LINES or command.strip() == _list_line(project) or re.fullmatch(
             re.escape(_list_line()) + r" restore [0-9]+ " + re.escape(_quoted(project)), command.strip()):
         return  # this hook's own lines, letter for letter: the list changes nothing, going back takes its own
     os.environ["CLAUDE_PROJECT_DIR"] = project  # `undo.project_of` reads it first
@@ -171,6 +192,7 @@ def _start(payload: dict) -> dict:
     from boxdawn_guard import undo
     from boxdawn_guard.copilot_hook import undo_on
     project = _named_project(payload)
+    _write_program()
     if os.path.isdir(os.path.join(data, "undo")):
         undo.in_background("undo-clean")
     if not undo_on(data):
@@ -246,6 +268,8 @@ def decide(payload: dict) -> dict:
         return _answer("deny", "Boxdawn guard: " + command_hook._said(
             [copilot_hook.SWITCH.format(*_SWITCH_WORDS),
              copilot_hook.SWITCH_BY_HAND.format(*_SWITCH_WORDS)], ()))
+    if command.strip() in FIXED_LINES and _write_program():
+        return _answer("allow")  # the skill's own line: it prints the list, from the program just written
 
     def judge(shell: str) -> tuple[str, dict, frozenset]:
         out = command_hook.decide({"tool_name": shell, "tool_input": {"command": command}, "cwd": project})
