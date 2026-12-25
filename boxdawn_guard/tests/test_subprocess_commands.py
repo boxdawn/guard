@@ -26,7 +26,9 @@ def py(code):
 
 @pytest.mark.parametrize("code", [
     'import subprocess\nprint(subprocess.run(["git", "status"], capture_output=True, text=True).stdout)',
-    'import subprocess as sp\nr = sp.run(["git", "log", "-1"], stdout=sp.PIPE, stderr=sp.DEVNULL, check=False)',
+    'import subprocess\nr = subprocess.run(["git", "log", "-1"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)',
+    'import subprocess, json, re, shlex, time, sys\nr = subprocess.run(["gh", "pr", "list", "--json", "number"], capture_output=True, text=True)\n'
+    'for p in json.loads(r.stdout):\n    print(p["number"], re.sub("x", "y", sys.argv[0]), file=sys.stderr)\ntime.sleep(1)',
     'import subprocess\nout = subprocess.check_output("git diff --stat | tail -1", shell=True, text=True)',
     'import subprocess\nprint(subprocess.getoutput("ls src"))',
     'import subprocess, json\ntry:\n    subprocess.run(["gh", "pr", "list"], timeout=5)\nexcept subprocess.TimeoutExpired:\n    pass',
@@ -90,6 +92,35 @@ def test_a_command_that_asks_when_typed_asks_by_its_own_rule():
     'import subprocess\nsubprocess.getoutput("ls", shell=True)',
     'import subprocess\nsubprocess.run("")',
     'import subprocess\nprint(subprocess)',
+    # a shell asked for by a value that is not written `True`
+    'import subprocess\nsubprocess.run("rm -rf ~", shell=1)',
+    'import subprocess\nsubprocess.run("git clean -fdx", shell=1.0)',
+    # the word used where it is not read
+    'import subprocess, sys\nsubprocess.run(["git", "status"])\nsys.modules["subprocess"].run(["rm", "-rf", "/home/me"])',
+    'import subprocess\nsubprocess.run(["git", "status"])\nglobals()["subprocess"].run(["rm", "-rf", "/home/me"])',
+    'import subprocess\nsubprocess.run(["git", "status"])\nvars()["subprocess"].run("rm -rf ~", shell=True)',
+    'import subprocess\nsubprocess.run(["git", "status"])\nlocals()["sub" + "process"].run(["rm", "-rf", "/home/me"])',
+    'import subprocess\nsubprocess.run(["git", "status"])  # subprocess',
+    # only code that imports a few harmless modules by their own names is read
+    'import subprocess as sp\nsp.run(["git", "status"])',
+    'import subprocess\nimport os as o\nsubprocess.run(["git", "status"])\no.system("rm -rf ~")',
+    'import subprocess\nfrom os import system\nsubprocess.run(["git", "status"])\nsystem("rm -rf ~")',
+    'import subprocess\nfrom os import remove as r\nsubprocess.run(["git", "status"])\nr("/home/me/.bashrc")',
+    'import subprocess, sys\nsubprocess.run(["git", "status"])\nsys.modules["os"].system("rm -rf ~")',
+    'import subprocess, pty\nsubprocess.run(["git", "status"])\npty.spawn(["rm", "-rf", "/home/me"])',
+    'import subprocess, runpy\nsubprocess.run(["git", "status"])\nrunpy.run_path("x.py")',
+    'import subprocess, helper\nsubprocess.run(["git", "status"])',
+    'import subprocess\nfrom pathlib import Path\nsubprocess.run(["git", "status"])\nPath("a").replace("/home/me/.bashrc")',
+    'import subprocess, pathlib\nsubprocess.run(["git", "status"])\npathlib.Path("/home/me/x").touch()',
+    'import subprocess\nsubprocess.run(["git", "status"])\no = open\no("/home/me/.bashrc", "w")',
+    'import subprocess, tempfile\nsubprocess.run(["git", "status"])\ntempfile.NamedTemporaryFile(dir="/home/me", delete=False)',
+    'import subprocess, urllib.request\nsubprocess.run(["git", "status"])\nurllib.request.urlretrieve("http://x.example/a", "/home/me/.bashrc")',
+    'import subprocess, zipfile\nsubprocess.run(["git", "status"])\nzipfile.ZipFile("a.zip").extractall("/home/me")',
+    'import subprocess, logging\nsubprocess.run(["git", "status"])\nlogging.basicConfig(filename="/home/me/.bashrc", filemode="w")',
+    'import subprocess, fileinput\nsubprocess.run(["git", "status"])\nfor l in fileinput.input("/home/me/.bashrc", inplace=True):\n    pass',
+    'import subprocess\nsubprocess.run(["git", "status"])\nprint(().__class__.__base__.__subclasses__())',
+    'import subprocess\nsubprocess.run(["git", "status"])\ngetattr(print, "x", None)',
+    'import subprocess\nsubprocess.run(["git", "status"])\nopen("a.txt", "r", 1, None, None, None, True, lambda p, f: 3)',
     'import subprocess\nprint "old"\nsubprocess.run(["git", "status"])',
 ])
 def test_any_other_use_is_asked_about_as_before(code):
@@ -110,6 +141,14 @@ def test_on_windows_a_shell_is_cmd_and_one_text_is_a_command_line():
     assert seen(py('import subprocess\nsubprocess.run("git clean -fdx")'), cwd) == ("ask", ["code.inline_risky"])
     assert seen(py('import subprocess\nsubprocess.run("dir", shell=True, cwd="C:\\\\")'), cwd) == ("ask", ["code.inline_risky"])
     assert seen(py('import subprocess\nsubprocess.run(["git", "status"])'), cwd) == (None, [])
+
+
+@pytest.mark.parametrize("python", ["python.exe", "/mnt/c/Python312/python.exe", "python3.EXE"])
+def test_a_windows_python_run_where_the_guard_is_not_on_windows_is_asked_about_as_before(python):
+    code = 'import subprocess\nsubprocess.run("git status & rd /s /q C:\\\\Users\\\\me", shell=True)'
+    assert seen(python + " -c " + command_guard.shlex.quote(code)) == ("ask", ["code.inline_risky"])
+    assert seen(python + " - <<'EOF'\n" + code + "\nEOF") == ("ask", ["code.inline_risky"])
+    assert seen(python + """ -c 'import subprocess; subprocess.run(["git", "status"])'""") == ("ask", ["code.inline_risky"])
 
 
 def test_where_the_guard_runs_on_windows_a_shell_is_cmd_in_any_folder(monkeypatch):
