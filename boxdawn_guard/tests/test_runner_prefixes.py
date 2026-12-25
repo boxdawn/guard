@@ -118,6 +118,23 @@ def test_it_is_the_last_of_the_judgements_put_off(command, monkeypatch):
     assert {now for now, _ in read_in} == {False, True} and all(now == (done == 2) for now, done in read_in)
 
 
+def test_a_name_only_read_elsewhere_is_read_after_it(monkeypatch):
+    """The reading added last (`_PUT_OFF[1]`) comes after what `uv run x` runs: that does not wait for it."""
+    order = []
+    real = command_guard._judged_without
+
+    def judged_without(judged, off):
+        if not frozenset(off) >= command_guard._LATER_READINGS:  # a judgement put off
+            order.append((isinstance(judged, command_guard._Last), frozenset(off)))
+        return real(judged, off)
+
+    monkeypatch.setattr(command_guard, "_judged_without", judged_without)
+    assert seen('[ -d "$HOME/x" ]; cat "$HOME/.ssh/id_rsa"; uv run dropdb app') == ("ask", ["db.reset", "secret.read"])
+    first, last = command_guard._PUT_OFF
+    assert order[0] == (True, first) and (False, last) in order[1:], order
+    assert all(off == last for _, off in order[1:]), order  # its own such reading, too, after it
+
+
 def test_should_this_reading_fail_the_others_stand(monkeypatch):
     alone, both = seen("git reset --hard"), seen("git reset --hard; uv run dropdb app")
     assert alone[0] is not None and both != alone
