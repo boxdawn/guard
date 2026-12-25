@@ -3526,6 +3526,7 @@ class _Judge:
     spot: tuple[int, int] = (0, 0)
     starts_in: Optional[str] = None
     elsewhere: bool = False  # this judges a command run on another machine or in a container (`_remote`)
+    powershell_code: bool = False  # this has judged PowerShell code (`powershell_guard._PowerShell`)
     moves: list = field(default_factory=list)
     fetched: list = field(default_factory=list)  # [(keys of a file this line downloaded, the name shown)]
     fetch_said: set = field(default_factory=set)
@@ -4617,8 +4618,8 @@ class _Judge:
         """Python code whose one risky word is `subprocess`, and that uses it only to run commands written
         out in full (`subprocess.run(["git", "status"])`, `subprocess.run("git status", shell=True)`):
         those commands are judged as if typed, in place of the ask about the code. True when that was done."""
-        if name not in ("python", "python3") or self.elsewhere or not re.search(_SUBPROCESS, code):
-            return False  # code run on another machine or in a container is asked about as before
+        if name not in ("python", "python3") or self.elsewhere or self.powershell_code or not re.search(_SUBPROCESS, code):
+            return False  # code run on another machine, in a container or from PowerShell is asked about as before
         if any(re.search(p, re.sub(_SUBPROCESS, "s", code)) for p in patterns):
             return False  # something else in the code is asked about
         windows = self._windows or sys.platform == "win32"

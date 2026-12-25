@@ -169,6 +169,18 @@ def test_code_run_on_another_machine_or_in_a_container_is_asked_about_as_before(
     assert decision == "ask" and "remote.run" in rules
 
 
+@pytest.mark.parametrize("command", [
+    """python -c 'import subprocess; subprocess.run(["git","status"])'""",
+    "@'\nimport subprocess\nsubprocess.run(['git','status'])\n'@ | python -",
+    """python -c 'import subprocess; subprocess.run("dir", shell=True)'""",
+])
+def test_on_a_powershell_line_the_code_is_asked_about_as_before(command):
+    from boxdawn_guard.powershell_guard import evaluate_powershell
+
+    verdict = evaluate_powershell(command, cwd=r"C:\work\proj", home=r"C:\Users\me", rules=RULES)
+    assert (verdict.decision, sorted({f.rule for f in verdict.findings})) == ("ask", ["code.inline_risky"])
+
+
 def test_the_commands_are_given_in_the_order_written():
     code = 'import subprocess\nif subprocess.run(["a", "1"]).returncode:\n    subprocess.run("b 2", shell=True)\nsubprocess.run(["c"], cwd="d")'
     assert command_guard._subprocess_commands(code, False) == [(False, "a 1"), (True, "b 2"), (False, "cd d && c")]
