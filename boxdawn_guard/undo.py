@@ -1391,11 +1391,6 @@ def _cli(argv: list[str]) -> int:
         elif os.path.isfile(os.path.join(root, ".antigravity-plugin", "plugin.json")):
             from boxdawn_guard.agy_hook import data_dir as agy_data
             data_dir = agy_data()
-        elif os.path.isfile(os.path.join(root, ".cursor-plugin", "plugin.json")):
-            # Grok Build desktop runs the Claude Code plugin's own `dist/<build>/bdxguard`; Claude Code
-            # runs the copy in its data folder (the last case).
-            from boxdawn_guard.cursor_hook import data_dir as cursor_data
-            data_dir = cursor_data()
         else:  # <data>/current/bdxguard.exe
             data_dir = os.path.dirname(os.path.dirname(program))
     if not data_dir:

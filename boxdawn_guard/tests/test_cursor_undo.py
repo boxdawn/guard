@@ -310,7 +310,7 @@ def test_the_note_has_the_list_and_the_restore_line(project, monkeypatch, capsys
     note = _note(project, monkeypatch, capsys)
     assert "Snapshots: on" in note and "echo one" in note
     assert f"Project folder: {os.path.realpath(project)}" in note or f"Project folder: {project}" in note
-    assert "bdxguard.exe' undo restore <n> " in note
+    assert "bdxguard.exe' cursor-undo restore <n> " in note and " undo restore " not in note
 
 
 @_needs_git
@@ -355,6 +355,7 @@ def test_the_agent_cannot_turn_snapshots_off_or_on(monkeypatch, capsys, tmp_path
 
 
 @pytest.mark.parametrize("line", ["/p/bdxguard cursor-undo", "/p/bdxguard cursor-undo '/work/office'",
+                                  "/p/bdxguard cursor-undo 'on-site'", "/p/bdxguard cursor-undo on/call",
                                   "echo cursor-undo is on by default"])
 def test_the_list_line_and_prose_are_not_the_switch(monkeypatch, capsys, tmp_path, line):
     folder = str(tmp_path / "proj")
@@ -417,37 +418,59 @@ def test_only_off_or_on_alone_turns_anything(project, monkeypatch, capsys, words
 def test_the_list_line_goes_on_and_the_restore_line_is_asked_about(project, monkeypatch, capsys):
     _as_the_app(monkeypatch, project)
     _hook(_shell(project, "echo one"), monkeypatch, capsys)
-    program = "/opt/plugin/dist/linux-x64/bdxguard"
-    assert _hook(_shell(project, f"'{program}' cursor-undo"), monkeypatch, capsys) == {"permission": "allow"}
+    # The lines as this system's shell writes them (`&` in front on Windows), read by that shell's rules.
+    monkeypatch.setattr(cursor_hook, "_SHELLS", ("PowerShell",) if os.name == "nt" else ("Bash",))
+    assert _hook(_shell(project, cursor_hook._list_line(project)), monkeypatch, capsys) == {"permission": "allow"}
     before = len(_snapshots(project))
-    out = _hook(_shell(project, f"'{program}' undo restore 1 '{project}'"), monkeypatch, capsys)
+    restore = f"{cursor_hook._list_line()} restore 1 {copilot_hook._quoted(project)}"
+    out = _hook(_shell(project, restore), monkeypatch, capsys)
     assert out["permission"] == "ask" and "snapshot" in out["user_message"]
     assert len(_snapshots(project)) == before  # the restore takes its own first
+    out = _hook(_shell(project, restore + "; echo x"), monkeypatch, capsys)  # not the line alone
+    assert out["permission"] == "ask" and len(_snapshots(project)) == before + 1
 
 
+@pytest.mark.parametrize("line", [
+    "'/opt/p/dist/linux-x64/bdxguard' cursor-undo restore 1 '{project}'",
+    "/opt/p/bdxguard \"cursor-undo\" 'RESTORE' 2",
+    "'/opt/p/dist/linux-x64/bdxguard' undo restore 1 '{project}'",   # the other hosts' line, as before
+    "echo hi; /opt/p/bdxguard cursor-undo restore 1",
+])
 @_needs_git
-def test_the_restore_line_is_asked_about_with_snapshots_off_while_some_are_kept(project, monkeypatch, capsys):
+def test_the_restore_line_is_asked_about_with_snapshots_off_while_some_are_kept(project, monkeypatch, capsys, line):
     _as_the_app(monkeypatch, project)
     _hook(_shell(project, "echo one"), monkeypatch, capsys)
     _note(project, monkeypatch, capsys, "off")
-    out = _hook(_shell(project, f"'/opt/p/dist/linux-x64/bdxguard' undo restore 1 '{project}'"), monkeypatch, capsys)
+    out = _hook(_shell(project, line.format(project=project)), monkeypatch, capsys)
     assert out["permission"] == "ask"
 
 
 @_needs_git
-def test_the_program_in_the_plugin_finds_the_data_folder(project, monkeypatch, capsys, tmp_path):
-    """The restore line names the plugin's own program and sets no variable: `undo._cli` knows the plugin by
-    its `.cursor-plugin/plugin.json`."""
+def test_going_back_reads_this_apps_data_folder_whatever_else_the_plugin_folder_holds(
+        project, monkeypatch, capsys, tmp_path):
+    """The plugin's folder holds every host's manifest (as the repository's `plugin/` does), the program runs
+    from its `dist/<build>/`, and a data folder is handed down from what started the app: `cursor-undo restore`
+    reads Grok Build desktop's all the same."""
     _as_the_app(monkeypatch, project)
-    _hook(_shell(project, "echo one"), monkeypatch, capsys)
+    with open(os.path.join(project, "keep.txt"), "w", encoding="utf-8") as f:
+        f.write("kept\n")
+    _hook(_shell(project, "rm keep.txt"), monkeypatch, capsys)
+    os.remove(os.path.join(project, "keep.txt"))
     root = tmp_path / "plugin"
-    (root / ".cursor-plugin").mkdir(parents=True)
-    (root / ".cursor-plugin" / "plugin.json").write_text("{}", encoding="utf-8")
-    monkeypatch.delenv("CLAUDE_PLUGIN_DATA", raising=False)
+    for manifest in (".cursor-plugin", ".antigravity-plugin", ".claude-plugin"):
+        (root / manifest).mkdir(parents=True)
+        (root / manifest / "plugin.json").write_text("{}", encoding="utf-8")
+    assert all(os.path.isfile(os.path.join(_PLUGIN, m, "plugin.json")) for m in (".cursor-plugin", ".antigravity-plugin"))
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path / "handed-down"))
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(root / "dist" / "windows-x64" / "bdxguard.exe"))
-    assert undo._cli(["undo", "list", project]) == 0
-    assert "echo one" in capsys.readouterr().out
+    monkeypatch.chdir(tmp_path)
+    capsys.readouterr()
+    assert cursor_hook.undo_main(["restore", "1", project]) == 0
+    with open(os.path.join(project, "keep.txt"), encoding="utf-8") as f:
+        assert f.read() == "kept\n"
+    assert not os.path.exists(tmp_path / "handed-down")
+    assert cursor_hook.undo_main(["restore", "x", project]) == 0  # not a number: the note, nothing put back
 
 
 def test_the_hooks_file_runs_the_same_program_at_session_start():

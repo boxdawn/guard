@@ -3,7 +3,7 @@ name: undo
 description: Show the guard's snapshots of this project and put one back, to bring back files an earlier command deleted or changed. Part of the Boxdawn guard plugin, which takes the snapshots.
 ---
 
-Boxdawn guard keeps a snapshot of the project's files before each shell command Grok Build runs. Help the person bring files back from one.
+Boxdawn guard takes a snapshot of the project's files before a shell command Grok Build runs, when it can (in a window with several folders, of the first one only). Help the person bring files back from one.
 
 When this conversation began, the guard put a note into it that starts with "Boxdawn guard undo" and ends with one shell line. Run that line exactly as written: it prints the snapshot list, the project folder and the restore line. Do not look for the guard's program anywhere else and do not build the line yourself. If the note is not in this conversation, tell the person so and that a new conversation brings it, and stop; the note and the snapshots come with the Boxdawn guard plugin, so if it may not be installed, say that this skill needs it, installed as https://github.com/boxdawn/guard describes.
 

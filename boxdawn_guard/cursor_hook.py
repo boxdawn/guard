@@ -89,8 +89,10 @@ def _as_guard() -> str:
 # a yes the snapshots go off.
 _HELD_RULES = frozenset({"cursor.settings"})
 # `cursor-undo off` and `on`, as usually written (not a wall): the person's alone, as in every other host.
-_SWITCH = re.compile(r"(?i)cursor-undo[\"']?\s+[\"']?(?:off|on)\b")
+_SWITCH = re.compile(r"(?i)cursor-undo[\"']?[\s,]+[\"']?(?:off|on)(?![\w.\\/-])")  # not a folder named `on-site`
 _SWITCH_WORDS = ("cursor-undo off", "cursor-undo on")
+# `cursor-undo restore <n>`, the line the note gives: asked about, as `undo restore` is in every other host.
+_RESTORE = re.compile(r"(?i)cursor-undo[\"']?[\s,]+[\"']?restore\b")  # `,`: a list of words handed to a starter
 
 
 def _same(path: str) -> str:
@@ -147,13 +149,15 @@ def _snapshot(payload: dict, out: dict, room: float) -> None:
     project = _named_project(payload)
     if project is None:
         if _project(payload):
-            store = undo.Store(_project(payload), data)
+            store = undo.Store(os.path.realpath(_project(payload)), data)  # the key the list reads
             store.record_by = time.monotonic() + max(0.0, room - 1)
             store.note_once(f"no snapshots: {_MANY_NAMES}",
                             {"before": command[:200], "session": payload.get("conversation_id")})
         return
-    if command.strip() == _list_line(project):
-        return  # this hook's own list line, letter for letter: it changes nothing
+    from boxdawn_guard.copilot_hook import _quoted
+    if command.strip() == _list_line(project) or re.fullmatch(
+            re.escape(_list_line()) + r" restore [0-9]+ " + re.escape(_quoted(project)), command.strip()):
+        return  # this hook's own lines, letter for letter: the list changes nothing, going back takes its own
     os.environ["CLAUDE_PROJECT_DIR"] = project  # `undo.project_of` reads it first
     said ={"permissionDecision": "ask"} if out.get("permission") == "ask" else None
     snapshot_in_time({"tool_name": "PowerShell" if os.name == "nt" else "Bash", "tool_input": {"command": command},
@@ -175,7 +179,7 @@ def _start(payload: dict) -> dict:
         state = f"No snapshots are taken here: {_MANY_NAMES}." if _project(payload) else \
             "No snapshots are taken here: Grok Build did not say which project this is."
     else:
-        refused = undo._refused(project, data)
+        refused = undo._refused(os.path.realpath(project), data)
         if refused:
             state = f"No snapshots are taken in this folder: it is {refused}."
         else:
@@ -188,7 +192,8 @@ def _start(payload: dict) -> dict:
 
 def undo_main(argv: list[str]) -> int:
     """`cursor-undo [<project>]`: the note with the snapshot list and the restore line, for the plugin's `undo`
-    skill and for the person in a terminal; `cursor-undo off` and `on`, for the person alone (`_SWITCH`). The
+    skill and for the person in a terminal; `cursor-undo restore <n> [<project>]`, the line that note gives;
+    `cursor-undo off` and `on`, for the person alone (`_SWITCH`). The
     project is the folder given, else the current one: never one handed down in `CLAUDE_PROJECT_DIR`."""
     word = argv[0] if len(argv) == 1 and argv[0] in ("off", "on") else ""
     project = argv[0] if len(argv) == 1 and not word and argv[0].strip() else os.getcwd()
@@ -196,10 +201,16 @@ def undo_main(argv: list[str]) -> int:
         sys.stdout.reconfigure(errors="backslashreplace")
     _as_guard()
     os.environ.pop("CLAUDE_PROJECT_DIR", None)
+    if argv[:1] == ["restore"] and len(argv) in (2, 3) and argv[1].isdigit():
+        # Through here, not `undo restore`: the plugin's folder holds every host's manifest, so the program
+        # cannot tell from where it is whose data folder to read (`undo._cli`), and the line sets no variable.
+        from boxdawn_guard import undo
+        return undo._cli(["undo", "restore", argv[1], argv[2] if len(argv) == 3 else os.getcwd()])
     from boxdawn_guard.copilot_hook import _quoted, _undo_note
     command = f"{'& ' if os.name == 'nt' else ''}{_quoted(_program())} cursor-undo"
-    sys.stdout.write(_undo_note({"cwd": project}, word, "Grok Build", command, program=_program(),
-                                by="the guard's `cursor-undo` line") + "\n")
+    sys.stdout.write(_undo_note(
+        {"cwd": project}, word, "Grok Build", command, program=_program(), by="the guard's `cursor-undo` line",
+        restore=lambda folder: [f"Restore line: {command} restore <n> {_quoted(folder)}"]) + "\n")
     return 0
 
 
@@ -248,6 +259,9 @@ def decide(payload: dict) -> dict:
     asks = counted_asks(by_shell)
     if asks:
         return _answer("ask", asks[0][2].get("permissionDecisionReason"))
+    if _RESTORE.search(command):
+        from boxdawn_guard.codex_hook import _RESTORE as puts_back
+        return _answer("ask", "Boxdawn guard: " + command_hook._said([puts_back], ()))
     return _answer("allow")
 
 
