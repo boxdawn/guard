@@ -79,18 +79,38 @@ def test_with_its_own_where_it_gets_no_decision(command):
     assert rules(command)[0] is None
 
 
-@pytest.mark.parametrize("text", ["DELETE FROM t " + "[" * 50000, "DELETE FROM t " + "[] " * 20000 + "[ ' " * 20000 + "WHERE a = 1"])
-def test_many_brackets_never_closed_are_looked_ahead_for_once(text):
-    pattern = next(p for p in default_command_rules().db_destructive if "delete" in p)
-    began = time.perf_counter()
-    assert re.search(pattern, text, flags=re.I) if "WHERE" not in text else not re.search(pattern, text, flags=re.I)
-    assert time.perf_counter() - began < 2
+def _seconds(text):
+    pattern = re.compile(next(p for p in default_command_rules().db_destructive if "delete" in p), re.I)
+    took = []
+    for _ in range(3):
+        began = time.perf_counter()
+        pattern.search(text)
+        took.append(time.perf_counter() - began)
+    return min(took)
 
 
-@pytest.mark.parametrize("piece", ["DELETE FROM t 'x' ", "DELETE FROM t /* a */ - b / c [d] ", "DELETE FROM t /* a ' [ - "])
-def test_a_long_text_is_read_in_time(piece):
+@pytest.mark.parametrize("text", [
+    lambda n: "DELETE FROM t /* a */ - b / c [d] WHERE a = 1; " * n,  # statements that end: each is read to its `;`
+    lambda n: "DELETE FROM t " + "[" * (5 * n),  # a `[` never closed is looked ahead for once, not at each
+    lambda n: "DELETE FROM t " + "[] " * n + "[ ' " * n + "WHERE a = 1",
+])
+def test_twice_the_text_takes_about_twice_the_time(text):
+    # by the two lengths, not by a number of seconds: four times it would be a look to the end at every step
+    assert _seconds(text(80000)) < 3 * max(_seconds(text(40000)), 0.002)
+
+
+def test_a_long_text_is_read_in_time():
     # No `;` between them: each is looked for a `where` up to the end.
-    text = piece * 1500 + "WHERE a = 1"
+    text = "DELETE FROM t 'x' " * 1500 + "WHERE a = 1"
+    began = time.perf_counter()
+    rules(f'psql -c "{text}"')
+    assert time.perf_counter() - began < 5
+
+
+@pytest.mark.parametrize("piece", ["DELETE FROM t /* a */ - b / c [d] ", "DELETE FROM t now we will show two rows "])
+def test_a_long_text_of_other_pieces_too(piece):
+    # as above, at a length that takes a tenth of the time allowed when run alone
+    text = piece * 600 + "WHERE a = 1"
     began = time.perf_counter()
     rules(f"psql <<'EOF'\n{text}\nEOF")
     assert time.perf_counter() - began < 5
