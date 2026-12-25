@@ -8098,8 +8098,9 @@ _NOT_STRAIGHT = (False, None)
 # IFS set by a redirect (`{IFS}>f`, `{IFS}<<<x`) or an option (`wait -p IFS`), not an assignment
 _SETS_IFS = re.compile(rb"\{IFS\}|-\w*p\s*IFS\b")
 # A name the shell gives a value of its own, with no assignment: a number by a redirect (`{T}>f`), an array by
-# `coproc T { …; }` (`wait -p T` is read with the commands, in `_collect_env`)
-_SET_BY_SHELL = re.compile(rb"\{([A-Za-z_]\w*)\}[<>]|\bcoproc\s+([A-Za-z_]\w*)")
+# `coproc T { …; }` (`wait -p T` is read with the commands, in `_collect_env`). Not the name of an assignment
+# before the command `coproc` runs (`coproc D=x true`): that one is the command's alone
+_SET_BY_SHELL = re.compile(rb"\{([A-Za-z_]\w*)\}[<>]|\bcoproc\s+([A-Za-z_]\w*)(?![\w=+\[])")
 _SETS_OLDPWD = re.compile(rb"PWD|\b(?:read|mapfile|readarray|printf|declare|typeset|local|export|readonly|eval|"
                           rb"source|let|unset)\b|(?:^|[;&|(]\s*)\.\s")
 

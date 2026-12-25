@@ -48,6 +48,10 @@ def test_a_name_the_shell_sets_is_not_read_as_a_path():
     "T=ls; mkdir -p T; $T x",
     "T=ls; echo coproc; $T x",
     "T=ls; echo '{T}'; $T x",
+    "T=ls; coproc T=x true; $T x",
+    "T=ls; coproc T+=x true; $T x",
+    "T=ls; coproc TT=x true; $T x",
+    "T=ls; coproc T[0]=x true; $T x",
 ])
 def test_a_name_the_shell_does_not_set_is_read(command):
     assert judged(command).decision is None
