@@ -3513,6 +3513,7 @@ class _Judge:
     here: int = 0
     spot: tuple[int, int] = (0, 0)
     starts_in: Optional[str] = None
+    elsewhere: bool = False  # this judges a command run on another machine or in a container (`_remote`)
     moves: list = field(default_factory=list)
     fetched: list = field(default_factory=list)  # [(keys of a file this line downloaded, the name shown)]
     fetch_said: set = field(default_factory=set)
@@ -4604,8 +4605,8 @@ class _Judge:
         """Python code whose one risky word is `subprocess`, and that uses it only to run commands written
         out in full (`subprocess.run(["git", "status"])`, `subprocess.run("git status", shell=True)`):
         those commands are judged as if typed, in place of the ask about the code. True when that was done."""
-        if name not in ("python", "python3") or not re.search(_SUBPROCESS, code):
-            return False
+        if name not in ("python", "python3") or self.elsewhere or not re.search(_SUBPROCESS, code):
+            return False  # code run on another machine or in a container is asked about as before
         if any(re.search(p, re.sub(_SUBPROCESS, "s", code)) for p in patterns):
             return False  # something else in the code is asked about
         windows = self._windows or sys.platform == "win32"
@@ -7533,6 +7534,7 @@ class _Judge:
         if inner is None:
             inner = _Judge(cwd=_REMOTE_CWD, home=_REMOTE_HOME, rules=self.rules)
             inner.workdirs = [inner.cwd]
+        inner.elsewhere = True
         # A command there with no stdin of its own reads this one (`ssh jump ssh host`).
         inner.stdin_base = (how, text)
         readers: list[tuple[str, list[Value]]] = []  # what reads stdin as code there

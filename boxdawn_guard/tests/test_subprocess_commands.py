@@ -118,8 +118,16 @@ def test_where_the_guard_runs_on_windows_a_shell_is_cmd_in_any_folder(monkeypatc
     assert seen(py('import subprocess\nsubprocess.run("git clean -fdx")')) == ("ask", ["code.inline_risky"])
 
 
-def test_code_sent_to_another_machine_is_asked_about_as_before():
-    assert seen("ssh host python3 <<'EOF'\nimport subprocess\nsubprocess.run(['git', 'status'])\nEOF")[0] == "ask"
+@pytest.mark.parametrize("command", [
+    "ssh host python3 <<'EOF'\nimport subprocess\nsubprocess.run(['git', 'status'])\nEOF",
+    """ssh host "python3 << 'PYEOF'\nimport subprocess\nsubprocess.run(['git', 'status'])\nPYEOF\"""",
+    """ssh host 'python3 -c "import subprocess; subprocess.run([\\"git\\", \\"status\\"])"'""",
+    """docker exec app python3 -c 'import subprocess; subprocess.run(["git", "status"])'""",
+    """ssh host 'bash -c "python3 -c \\"import subprocess; subprocess.run([1 and \\\\\\"ls\\\\\\"])\\""'""",
+])
+def test_code_run_on_another_machine_or_in_a_container_is_asked_about_as_before(command):
+    decision, rules = seen(command)
+    assert decision == "ask" and "remote.run" in rules
 
 
 def test_the_commands_are_given_in_the_order_written():
