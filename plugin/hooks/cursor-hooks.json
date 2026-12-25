@@ -1,6 +1,12 @@
 {
   "version": 1,
   "hooks": {
+    "sessionStart": [
+      {
+        "command": ". \"${CLAUDE_PLUGIN_ROOT}/scripts/cursor.ps1\"",
+        "timeout": 15
+      }
+    ],
     "beforeShellExecution": [
       {
         "command": ". \"${CLAUDE_PLUGIN_ROOT}/scripts/cursor.ps1\"",

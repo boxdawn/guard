@@ -18,8 +18,17 @@ _PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
 
 
 @pytest.fixture(autouse=True)
-def _no_project_env(monkeypatch):
+def _no_project_env(monkeypatch, tmp_path):
     monkeypatch.delenv("CURSOR_PROJECT_DIR", raising=False)
+    # The guard's folder for the app in the test's folder, snapshots off there: undo has its own tests
+    # (test_cursor_undo.py). Set here, then unset: the hook sets them itself, and each is put back after.
+    monkeypatch.setattr(cursor_hook, "data_dir", lambda: str(tmp_path / "cursor-data"))
+    os.makedirs(str(tmp_path / "cursor-data"))
+    open(os.path.join(str(tmp_path / "cursor-data"), "undo-off"), "w").close()
+    for name in ("CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_OPTION_UNDO", "CLAUDE_PLUGIN_OPTION_UNDO_INSTEAD_OF_GIT_ASKS",
+                 "CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG", "CLAUDE_PROJECT_DIR"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
 
 
 def _common(event, roots):
@@ -173,12 +182,13 @@ def test_no_project_is_refused():
     assert cursor_hook.decide(_shell("echo hi", []))["permission"] == "deny"
 
 
-def test_no_snapshot_and_no_record(monkeypatch):
-    # Nothing in the app lists or puts back snapshots, nor shows the record.
+def test_no_record_and_no_snapshot_in_place_of_an_ask(monkeypatch):
+    # Nothing in the app shows the record; the answers stay as they were with undo on (test_cursor_undo.py).
     monkeypatch.setattr(command_hook, "decide", lambda p: None)
     cursor_hook.decide(_shell("echo hi"))
-    assert os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] == "false"
     assert os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] == "false"
+    assert os.environ["CLAUDE_PLUGIN_OPTION_UNDO_INSTEAD_OF_GIT_ASKS"] == "false"
+    assert os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] == "false"  # turned off in this file's folder
 
 
 def test_a_bom_is_read(monkeypatch, capsys):
@@ -216,10 +226,11 @@ def test_the_app_reads_its_own_manifest_and_hooks():
     with open(os.path.join(_PLUGIN, ".cursor-plugin", "plugin.json"), encoding="utf-8") as f:
         manifest = json.load(f)
     assert manifest["name"] == "boxdawn-guard"
-    assert manifest["skills"] == []  # the skills call Claude Code's data folder, which the app does not give
+    # Not Claude Code's skills, which call its data folder: the app gives none (test_cursor_undo.py).
+    assert manifest["skills"] == "./skills-cursor"
     with open(os.path.join(_PLUGIN, manifest["hooks"]), encoding="utf-8") as f:
         hooks = json.load(f)["hooks"]
-    assert set(hooks) == {"beforeShellExecution", "beforeReadFile"}
+    assert set(hooks) == {"sessionStart", "beforeShellExecution", "beforeReadFile"}
     for event, entries in hooks.items():
         (entry,) = entries
         # The desktop app fills in ${CLAUDE_PLUGIN_ROOT} as it does ${CURSOR_PLUGIN_ROOT} (read in its

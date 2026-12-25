@@ -1504,7 +1504,7 @@ RULE_IDS = frozenset({
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused", "script.too_slow",
     "claude.plugin_off", "claude.settings", "droid.settings", "opencode.settings", "code.encoded", "disk.erase",
     "backup.delete", "cron.change", "gemini.settings", "ln.hard_outside", "copilot.settings", "codex.settings",
-    "agy.settings",
+    "agy.settings", "cursor.settings",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -5109,6 +5109,8 @@ class _Judge:
             self.flag("ask", "codex.settings", reason, target)
         elif host == "agy":
             self.flag("ask", "agy.settings", reason, target)
+        elif host == "cursor":
+            self.flag("ask", "cursor.settings", reason, target)
 
     def _program_change(self, named: str, glob: bool, looked: Optional[tuple] = None) -> bool:
         """As `_data_change`, for this guard's program in OpenAI Codex (`settings_paths.changes_guard_program`)."""
