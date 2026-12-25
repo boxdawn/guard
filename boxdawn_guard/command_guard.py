@@ -1600,14 +1600,117 @@ def _read_whole(judged: Callable[[], Optional[Verdict]]) -> Callable[[], Optiona
     return again
 
 
+_DOCUMENT_MARK = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([\w.+-]+))")
+_REST_PASSES_MOST = 8
+
+
+def _rest_after_document(text: str) -> Optional[str]:
+    """`text` with what stands after a `;` or a lone `&` on the line of a here-document's mark put after the
+    document's end, which is the order the shell runs them in: `tool <<'EOF' 2>&1; echo $?`⏎`…`⏎`EOF` as
+    `tool <<'EOF' 2>&1`⏎`…`⏎`EOF`⏎`echo $?`. The grammar reads the first with an error. A lone `&` there is
+    left out (the command is judged the same in the background). Only where the grammar reads `text` with an
+    error and the result without one; None otherwise. A mark inside quotes is no mark, and is left."""
+    if "<<" not in text or not _parse(text).root_node.has_error:
+        return None
+    moved = text
+    for _ in range(_REST_PASSES_MOST):
+        once = _rest_after_one_document(moved)
+        if once is None:
+            break
+        moved = once
+    if moved == text or _parse(moved).root_node.has_error:
+        return None
+    return moved
+
+
+def _rest_after_one_document(text: str) -> Optional[str]:
+    """`_rest_after_document` for the first line that has a mark and then a `;` or lone `&`."""
+    i, n, quote = 0, len(text), ""
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c == "\\":
+            i += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            i = text.find("\n", i) if "\n" in text[i:] else n  # a comment: to the end of its line
+            continue
+        elif text.startswith("<<", i) and not text.startswith("<<<", i):
+            marks, at, cut = [], i, None
+            end = text.find("\n", i) if "\n" in text[i:] else n
+            inner = ""
+            while at < end:  # the rest of this line: more marks, and the first `;` or lone `&`
+                ch = text[at]
+                if inner:
+                    if ch == "\\" and inner == '"':
+                        at += 1
+                    elif ch == inner:
+                        inner = ""
+                elif ch == "\\":
+                    at += 1
+                elif ch in "'\"":
+                    inner = ch
+                elif text.startswith("<<", at) and not text.startswith("<<<", at):
+                    m = _DOCUMENT_MARK.match(text, at)
+                    if not m or m.end() < end and text[m.end()] not in " \t;&|<>":
+                        return None  # `<<'E'OF`, `<<$X`: a word this does not read
+                    marks.append((bool(m.group(1)), next(g for g in m.groups()[1:] if g is not None),
+                                  m.group(4) is not None and not m.group().endswith("\\" + m.group(4))))
+                    at = m.end()
+                    continue
+                elif text.startswith("<<<", at):
+                    at += 3
+                    continue
+                elif ch == ";" and not text.startswith(";;", at):
+                    cut = (at, at + 1)
+                    break
+                elif ch == "&" and not text.startswith("&&", at) and text[at - 1] not in "<>&|" \
+                        and not text.startswith("&>", at):
+                    cut = (at, at + 1)
+                    break
+                elif ch in "()`" or text.startswith("$(", at):
+                    return None  # the line goes on inside something else: not read here
+                at += 1
+            if inner or at > end:
+                return None
+            # past the documents of this line, in order
+            line = end + 1
+            for tabs, word, plain in marks:
+                while True:
+                    if line > n:
+                        return None  # no end for this document
+                    stop = text.find("\n", line) if "\n" in text[line:] else n
+                    body = text[line:stop]
+                    line = stop + 1
+                    if (body.lstrip("\t") if tabs else body) == word:
+                        break
+                    if plain and body.endswith("\\"):
+                        return None  # the shell joins this line to the next: the end may not be where it looks
+            if cut is None:
+                i = line  # nothing to move on this line: on after its documents
+                continue
+            rest = text[cut[1]:end].strip()
+            head = text[:cut[0]].rstrip(" \t") + text[end:line - 1 if line - 1 <= n else n]
+            return head + ("\n" + rest if rest else "") + text[line - 1:] if line - 1 <= n else head + ("\n" + rest if rest else "")
+        i += 1
+    return None
+
+
 def _whole_words(text: str) -> Optional[str]:
     """`text` with each word the grammar cuts in two written so that it reads it as the shell does, as one:
     `$S/w$i.txt` (read as `$S/w$` and `i.txt`) as `$S/w${i}.txt`; a character after a `\\` that follows a value
     or a quoted text (`$S\\ b`, `'a b'\\ c`: read as two words) in quotes; and a line continued inside a word
     (`a\\`⏎`b`) put together, as the shell does before it reads words. None when it has none.
+    Before that, what stands after a here-document's mark on its line is put after the document
+    (`_rest_after_document`), as the shell runs it.
     Where any but the first of these is done, where the grammar reads the text with an error, and where a
     word may be left cut, that is noted (`_WHOLE_UNSURE`)."""
-    data = text.encode("utf-8")
+    data = (_rest_after_document(text) or text).encode("utf-8")
     unsure = False
     for _ in range(_CUT_PASSES_MOST):  # a word may be cut again further on
         if not _MAY_BE_CUT.search(data):
