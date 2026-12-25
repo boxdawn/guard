@@ -34,6 +34,7 @@ import sys
 import time
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from glob import escape as glob_escape, iglob
 from itertools import islice
 from typing import Any, Callable, NamedTuple, Optional
@@ -3627,6 +3628,12 @@ def _short_flags(args: list[Value]) -> set[str]:
 
 
 # ── the judge ───────────────────────────────────────────────────────────────
+
+@lru_cache(maxsize=256)
+def _destroys(patterns: tuple[str, ...], text: str) -> bool:
+    """Kept: each reading of a line asks this of the same statements."""
+    return any(re.search(pattern, text, flags=re.I) for pattern in patterns)
+
 
 @dataclass
 class _Judge:
@@ -7689,11 +7696,14 @@ class _Judge:
 
     def _db(self, name: str, args: list[Value]) -> None:
         r = self.rules
-        text = " ".join(a for a in args if a is not None)
-        for pattern in r.db_destructive:
-            if re.search(pattern, text, flags=re.I):
-                self.flag("deny", "db.destructive", f"`{name}` runs a destructive statement")
-                return
+        words = [a for a in args if a is not None]
+        # Each word on its own too (`-c "DELETE FROM a" -c "SELECT … WHERE b"`: the second's `where` is not the
+        # first's), and the statement of a flag it is written against (`-e"DROP TABLE t"`, `-Atc"…"`).
+        stuck = [a[i + 1:] for a in words for i in range(1, len(re.match(r"-?[A-Za-z]{0,8}", a)[0]))
+                 if a[0] == "-" and "-" + a[i] in r.db_code_flags]
+        if any(_destroys(r.db_destructive, text) for text in dict.fromkeys([" ".join(words), *words, *stuck])):
+            self.flag("deny", "db.destructive", f"`{name}` runs a destructive statement")
+            return
         for i, a in enumerate(args):
             if a in r.db_code_flags and (i + 1 >= len(args) or args[i + 1] is None):
                 self.flag("ask", "db.runtime", f"`{name}` runs a statement known only at run time")
@@ -7704,7 +7714,7 @@ class _Judge:
 
     def _db_text(self, name: str, text: str) -> None:
         """Statements fed on stdin, checked as `-c` ones are."""
-        if any(re.search(pattern, text, flags=re.I) for pattern in self.rules.db_destructive):
+        if _destroys(self.rules.db_destructive, text):
             self.flag("deny", "db.destructive", f"`{name}` runs a destructive statement")
         elif _late(text):
             _SECOND_LOOK.get().statement(text)

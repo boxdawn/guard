@@ -82,7 +82,10 @@ def default_command_rules() -> CommandRules:
         db_destructive=(
             r"\bdrop\s+(table|database|schema|index|view|collection|user|role)\b",
             r"\btruncate\b",
-            r"\bdelete\s+from\b(?![\s\S]*\bwhere\b)",
+            # Its own `where`: up to the `;` that ends it. A quoted text or name ('…', "…", `…`, […]) and a
+            # comment (/* … */, -- …) are stepped over whole: a `;` or a `where` in one is neither.
+            r"""\bdelete\s+from\b(?!(?:[^;'"`\[/-]|'[^']*'|"[^"]*"|`[^`]*`|\[[^\]]*\]|\[(?![^\]]*\])"""
+            r"""|/\*(?:[^*]|\*(?!/))*\*/|/(?!\*)|--[^\n]*(?:\n|$)|-(?!-))*?\bwhere\b)""",
             r"\bflushall\b", r"\bflushdb\b",
             r"\bdropDatabase\s*\(", r"\.drop\s*\(",
             r"\bdelete(Many)?\s*\(\s*\{\s*\}\s*\)",
