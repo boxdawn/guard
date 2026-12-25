@@ -1304,7 +1304,7 @@ def wider_last(read: Callable[[], list]) -> list:
 
 def _judged_later(verdict: Verdict, line: _LineTime) -> Verdict:
     """`verdict`, what every other reading of the line found, with what the judgements put off add to it."""
-    for judged, fold, rewritten in line.later:
+    for judged, fold, rewritten in sorted(line.later, key=lambda put_off: isinstance(put_off[0], _Last)):
         if _strength(verdict) == _strength_most:
             break
         line.found = [verdict]  # should the time run out in this one
@@ -1583,7 +1583,8 @@ def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     finally:
         _WHOLE_WORDS.reset(token)
         _WHOLE_UNSURE.reset(noted)
-    line.later[before:] = [(_read_whole(judged), fold, rewritten) for judged, fold, rewritten in line.later[before:]]
+    line.later[before:] = [(_Last(_read_whole(judged)) if isinstance(judged, _Last) else _read_whole(judged),
+                            fold, rewritten) for judged, fold, rewritten in line.later[before:]]
     if alone:
         del line.later[start:before]  # what the first reading put off is of the line as cut
     return verdict
@@ -2972,6 +2973,13 @@ def _judged_twice(judged: Callable[[], Optional[Verdict]]) -> Optional[Verdict]:
             verdict, _ = _judged_again(verdict, judged, set())
         else:
             line.later.append((judged, _FOLD.get(), False))
+    # What `uv run x` and the like run: a judgement of its own, after every other one put off (`_Last`).
+    if _ENV_RUNS_READING in seen and verdict is not None and _strength(verdict) != _strength_most:
+        line = _LINE_TIME.get()
+        if line is None:
+            verdict, _ = _judged_again(verdict, _Last(judged), set())
+        else:
+            line.later.append((_Last(judged), _FOLD.get(), False))
     return verdict
 
 
@@ -3170,7 +3178,18 @@ def _late(text: Value) -> bool:
 _BACKGROUND_READING, _SPLIT_READING = "background", "split"
 _NAME_SPLIT_READING, _COMMENT_READING, _WIDE_READING = "name split", "comment", "wider values"
 _EXPANSION_READING = "expansions"
+# What `uv run x` and the like run, judged as the command it is (`_Judge._env_run`): done in no judgement of the
+# line but one put off after all others (`_Last`), which sets `_ENV_RUNS_NOW`; the others note that it would be.
+_ENV_RUNS_READING = "env runs"
+_ENV_RUNS_NOW: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_env_runs_now", default=False)
 _LATER_READINGS = frozenset({_NAME_SPLIT_READING, _COMMENT_READING, _EXPANSION_READING, _WIDE_READING})
+# In the last judgement of a line (`_reads_env_runs`), what `uv run`, `poetry run` … run is judged as the command it
+# is. These rules, on code typed on the line, secret files and what is known only at run time, are for the other
+# readings: in that one they would mostly meet a project's ordinary work.
+_ENV_RUNS_LEAVE = frozenset({
+    "code.inline_unknown_language", "code.inline_risky", "code.runtime", "code.stdin_runtime", "code.encoded",
+    "secret.read", "name.runtime", "pipe.into_interpreter", "eval.runtime", "source.script",
+})
 # Set during `_Judge.run`'s reading with wider values: `_collect_env` also takes a value given where it may not
 # hold for all that follows (`_wide_scopes`), and `_lookup` reads `${X:-w}` and `${X-w}` (`_default_value`).
 _WIDE_VALUES: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_wide_values", default=False)
@@ -3186,6 +3205,33 @@ def _noted(reading: str) -> bool:
         return False
     off[1].add(reading)
     return True
+
+
+def _reads_env_runs() -> bool:
+    """Whether this is the judgement of the line that reads what `uv run` and the like run: the last put off."""
+    return _ENV_RUNS_NOW.get()
+
+
+def _env_run_noted() -> None:
+    """A judgement that does not read what `uv run` runs notes that the line has one (`_judged_twice`)."""
+    off = _SECOND_READINGS.get()
+    if off is not None:
+        off[1].add(_ENV_RUNS_READING)
+
+
+class _Last:
+    """A judgement put off (`_LineTime.later`) that is done after every other one put off: the one that reads
+    what `uv run` and the like run. What the others find does not wait for it."""
+
+    def __init__(self, judged: Callable[[], Optional[Verdict]]) -> None:
+        self.judged = judged
+
+    def __call__(self) -> Optional[Verdict]:
+        token = _ENV_RUNS_NOW.set(True)
+        try:
+            return self.judged()
+        finally:
+            _ENV_RUNS_NOW.reset(token)
 _FOLDABLE = re.compile(r"\$'|\$\(|`")
 _ECHO_NESTED_MOST = 4  # `$(echo $(echo …))` deeper than this is left unread
 _ANSI_C = re.compile(r"\\(?:([abeEfnrtv\\'\"?])|([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})"
@@ -3459,6 +3505,8 @@ class _Judge:
             target = _TARGET_OF_WHERE.get(target, target)
             if target not in TARGETS:
                 raise ValueError(f"unregistered target class {target!r}")
+        if rule in _ENV_RUNS_LEAVE and _reads_env_runs():
+            return
         if _LEVEL[level] > _LEVEL[self.decision]:
             self.decision = level
         self.reasons.append(reason)
@@ -4969,7 +5017,7 @@ class _Judge:
         """The command behind `sudo`, `env`, `timeout` and the like."""
         r = self.rules
         while name is not None and (name in r.wrappers or name in r.privilege or name in _MULTICALL
-                                    or name in _MORE_WRAPPERS):
+                                    or name in _MORE_WRAPPERS or name in _ENV_RUNNERS and _reads_env_runs()):
             rest = _multicall_rest(name, args) if name in _MULTICALL else _unwrap(name, args)
             if not rest:
                 break
@@ -5570,6 +5618,9 @@ class _Judge:
                 self._judge(rest[0], rest[1:], depth, stdin_fed=stdin_fed, stdin_text=stdin_text)
             return
 
+        if name in _ENV_RUNNERS and self._env_run(name, args, depth, stdin_fed, stdin_text):
+            return
+
         if name == "eval":
             if any(a is None for a in args):
                 self.flag("ask", "eval.runtime", "`eval` runs text known only at run time")
@@ -5673,6 +5724,25 @@ class _Judge:
                 self._judge(rest[0], rest[1:], depth, stdin_fed=fed, stdin_text=text)
         finally:
             self.workdirs = outer
+
+    def _env_run(self, name: str, args: list[Value], depth: int, fed: bool, text: Value) -> bool:
+        """`uv run x`, `conda run -n e x`: x judged as the command it is, in the folder its options name
+        (`uv --directory d run x`). Done in the last judgement of the line only (`_Last`); in the
+        others it is noted that the line has one, and False given back."""
+        options, rest = _env_run_words(name, args)
+        if not rest:
+            return False
+        if not _reads_env_runs():
+            _env_run_noted()
+            return False
+        outer = self.workdirs
+        for d in _option_values(options, _ENV_RUNNERS[name][2]):
+            self.workdirs = [None if d is None else self._absolute(d, base or self.cwd) for base in self.workdirs]
+        try:
+            self._judge(rest[0], rest[1:], depth, stdin_fed=fed, stdin_text=text)
+        finally:
+            self.workdirs = outer
+        return True
 
     def _custom(self, name: str, args: list[Value]) -> None:
         """The org's rules on this one command. Judged here, so a rule meets
@@ -5796,7 +5866,7 @@ class _Judge:
         rest = args
         r = self.rules
         while name is not None and (name in r.wrappers or name in r.privilege or name in _MULTICALL
-                                    or name in _MORE_WRAPPERS):
+                                    or name in _MORE_WRAPPERS or name in _ENV_RUNNERS and _reads_env_runs()):
             if name == "su":  # as `_judge` goes through them
                 return  # `su -c` text is judged as its own line
             if name in _MULTICALL:
@@ -7793,6 +7863,29 @@ _MULTICALL = frozenset({"busybox", "toybox", "winpty"})  # `busybox rm …` runs
 _FD_NAME = re.compile(rb"\{[A-Za-z_]\w*\}")
 _SHELL_READS_FIRST = re.compile(r"(?:!|coproc|[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=.*)\Z", re.S)
 _MORE_WRAPPERS = frozenset({"unshare", "parallel", "cross-env", "cross-env-shell"})
+# `uv run x`, `conda run -n e x`: what runs x in an environment it sets up. For each, the words that say so, its
+# options that take the next word, and those that name the folder x runs in (`_env_run_words`, `_Judge._env_run`).
+_ENV_RUNNERS = {
+    "uv": ({"run"}, set("""--extra --no-extra --group --no-group --only-group --no-editable-package --env-file -w
+        --with --with-editable --with-requirements --package --python-platform --index --default-index -i --index-url
+        --extra-index-url -f --find-links --index-strategy --keyring-provider -P --upgrade-package --upgrade-group
+        --resolution --prerelease --prerelease-package --fork-strategy --exclude-newer --exclude-newer-package
+        --no-sources-package --reinstall-package --link-mode -C --config-setting --config-settings
+        --config-settings-package --no-build-isolation-package --no-build-package --no-binary-package --cache-dir
+        --refresh-package -p --python --python-preference --python-fetch --color --allow-insecure-host --trusted-host
+        --tls-ca-store --preview-features --directory --project --config-file""".split()), ("--directory",)),
+    "poetry": ({"run"}, {"-C", "--directory", "-P", "--project"}, ("-C", "--directory")),
+    "pipenv": ({"run"}, {"--python", "--pypi-mirror"}, ()),
+    "pdm": ({"run"}, {"-c", "--config", "-p", "--project", "-k", "--skip", "--venv", "--env", "--env-file",
+                      "--working-dir"}, ()),
+    "hatch": ({"run"}, {"-e", "--env", "-p", "--project", "--data-dir", "--cache-dir", "--config"}, ()),
+    "pixi": ({"run", "r"}, {"-e", "--environment", "-m", "--manifest-path", "-w", "--workspace", "-p", "--platform",
+                            "--color", "--config-file", "--auth-file", "--concurrent-downloads", "--concurrent-solves",
+                            "--pinning-strategy", "--pypi-keyring-provider", "--tls-root-certs"}, ()),
+    "conda": ({"run"}, {"-n", "--name", "-p", "--prefix", "--cwd"}, ("--cwd",)),
+    "bundle": ({"exec", "exe", "ex", "e"}, {"--gemfile", "-r", "--retry"}, ()),
+}
+_ENV_RUNNERS["bundler"] = _ENV_RUNNERS["bundle"]
 # macOS `diskutil` verbs that erase or repartition (lower case; `apfs …` by its second word).
 _DISKUTIL_ERASE = frozenset({
     "erasedisk", "erasevolume", "reformat", "zerodisk", "randomdisk", "secureerase", "eraseoptical",
@@ -10359,8 +10452,29 @@ def _looks_up(args: list[Value]) -> bool:
     return False
 
 
+def _env_run_words(name: str, args: list[Value]) -> tuple[list[Value], list[Value]]:
+    """For `uv run --with p x a`: the words before the command it runs, and the command, `x a` (nothing for
+    `uv pip install`, `uv run --help`). A Python file is run by Python: `uv run x.py`."""
+    words, valued, _ = _ENV_RUNNERS[name]
+    rest = _strip_options(args, valued)
+    if not rest or rest[0] not in words:
+        return args, []
+    rest = _strip_options(rest[1:], valued)
+    while name == "hatch" and rest and (rest[0] or "").startswith(("+", "-")):
+        rest = rest[1:]  # `hatch run +py=3.12 x`: the versions to run x with
+    options = args[:len(args) - len(rest)]
+    if rest and rest[0] is not None:
+        if name == "hatch":  # `hatch run test:x`: x, in the environment `test`
+            rest = [rest[0].rpartition(":")[2], *rest[1:]]
+        if re.search(r"\.pyw?$", rest[0], re.I):
+            rest = ["python", *rest]
+    return options, rest
+
+
 def _unwrap(name: str, args: list[Value]) -> list[Value]:
     """The command a wrapper runs, with the wrapper's own options removed."""
+    if name in _ENV_RUNNERS:
+        return _env_run_words(name, args)[1]
     if name == "env":
         i = 0
         while i < len(args) and args[i] is not None and (args[i].startswith("-") or "=" in args[i]):
