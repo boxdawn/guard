@@ -2194,7 +2194,8 @@ def _reserved_words_out(text: str) -> Optional[str]:
                 # `! X=1 > out rm -rf ~`: the grammar ends the `!` at the assignment, and reads the command as
                 # places the redirect writes to
                 lone = inner is not None and inner.type == "variable_assignment" and _words_after_redirect(n)
-                if (lone or name is not None and name.text in _AFTER_NOT
+                # `! { { …; }; }`: the grammar reads both braces as the one name `{ {`
+                if (lone or name is not None and (name.text.split() or [b""])[0] in _AFTER_NOT
                         and inner.children[0].start_byte == name.start_byte) \
                         and data[n.start_byte:n.start_byte + 1] == b"!":
                     data[n.start_byte:n.start_byte + 1] = b" "
