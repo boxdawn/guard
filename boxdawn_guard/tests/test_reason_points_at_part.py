@@ -71,3 +71,19 @@ def test_unattended_reason_has_no_part():
     v = evaluate("cd /work/proj && git reset --hard", cwd="/work/proj", home="/home/me", rules=RULES,
                  unattended=True)
     assert v.reasons[-1] == "nobody is present to approve it" and v.places[-1] is None
+
+
+@pytest.mark.parametrize("language", ["English", "한국어"])
+@pytest.mark.parametrize("command, times", [
+    ("for i in 0 1 2; do echo $i >> $OUT; done", 1),        # judged once for each value
+    ("for f in a b; do cat .env; done; cat .env", 1),
+    ("echo a > $OUT; echo a > $OUT", 1),                    # the same command twice
+    ("echo a > $OUT; echo b > $OUT", 2),                    # the same reason, two commands
+    ("echo a > $OUT\necho a > $OUT", 2),                    # and two lines
+    ("for i in 0 1; do echo a > /etc/w$i.txt; done", 2),    # two files
+])
+def test_the_same_words_are_said_once(command, times, language, monkeypatch):
+    v, text = said(command, monkeypatch, language)
+    each = text.split("; ")
+    assert len(each) == len(set(each)) == times
+    assert len(v.findings) == len(v.reasons) >= times  # only what is shown changes

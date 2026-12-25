@@ -67,12 +67,31 @@ def test_how_a_cut_word_is_written(text, whole):
 
 
 @pytest.mark.parametrize("command", [
-    "S=sub; i=1; echo a > $S/w$i.txt", "S=sub; i=1; rm $S/w$i.txt", "$S/w$i.sh a", "S=sub; i=1; cp a $S/w$i.txt"])
-def test_reading_words_whole_never_takes_away(monkeypatch, command):
+    "S=sub; i=1; echo a > $S/w$i.txt", "S=sub; i=1; rm $S/w$i.txt", "S=sub; i=1; mv a $S/w$i.txt",
+    "S=sub; i=1; echo a > $S/w$i.txt & wait", "S=/etc; i=1; echo a > $S/w$i.txt", "$S/w$i.sh a",
+    "S=sub; i=1; cp a $S/w$i.txt", "S=sub; i=1; bash -c 'echo a > $S/w$i.txt'", "echo a > $S/w$i.txt\\ b"])
+def test_a_line_whose_cut_words_are_names_is_judged_as_the_line_with_them_in_braces(command):
+    now, braced = judged(command), judged(command.replace("$i", "${i}"))
+    assert (now.decision, {f.rule for f in now.findings}) == (braced.decision, {f.rule for f in braced.findings})
+
+
+def test_a_cut_word_inside_the_project_is_not_asked_about():
+    assert judged("S=sub; i=1; echo a > $S/w$i.txt").decision is None
+    assert judged("for i in 1 2; do echo a > out/w$i.txt; mv out/w$i.txt out/v$i.txt; done").decision is None
+
+
+@pytest.mark.parametrize("command", [
+    "S=sub; i=1; echo a > $S/w$i.txt $S\\ b",  # a `\` after a value
+    "S=sub; i=1; echo a > $S$/w$i.txt",  # a `$` by itself
+    "S=sub; i=1; echo a > $S/w$i.txt; if x",  # a text the grammar reads with an error
+    "S=sub; i=1; rm -rf $S/w$i.txt",  # the reading as cut denies
+])
+def test_where_it_is_not_sure_reading_words_whole_only_adds(monkeypatch, command):
     now = judged(command)
     monkeypatch.setattr(command_guard, "_whole_words", lambda text: None)
     before = judged(command)
     level = {None: 0, "ask": 1, "deny": 2}
+    assert before.decision is not None
     assert level[now.decision] >= level[before.decision]
     assert {f.rule for f in before.findings} <= {f.rule for f in now.findings}
 
@@ -107,3 +126,21 @@ def test_a_grep_is_still_placed_in_the_line_typed(monkeypatch):
     now = judged(command)
     monkeypatch.setattr(command_guard, "_whole_words", lambda text: None)
     assert now.grep_ends == judged(command).grep_ends != ()
+
+
+@pytest.mark.parametrize("hidden", [
+    "cat <<EOF\n`git reset --hard`\nEOF", "cat <<EOF\n  $(git reset --hard)\nEOF", "echo `:` `git reset --hard`",
+    "echo ${x:-`git reset --hard`}", "echo `# x`; git reset --hard"])
+@pytest.mark.parametrize("code", ["bash <<'X'\n{}\nX", "sh -s <<'X'\n{}\nX", "{}"])
+def test_code_with_a_cut_word_is_still_read_once_more_where_the_grammar_does_not_read_it(code, hidden):
+    line = code.format("S=sub; i=1; ls $S/w$i.txt; " + hidden)
+    assert "git.reset_hard" in {f.rule for f in judged(line).findings}
+    assert "git.reset_hard" in {f.rule for f in judged(line.replace("$i", "${i}")).findings}
+
+
+@pytest.mark.parametrize("code", ["bash <<'X'\n{}\nX", "sh -s <<'X'\n{}\nX", "bash -c '{}'", "eval '{}'", "{}"])
+@pytest.mark.parametrize("command", [
+    "! X=$S/w$i.txt > out git reset --hard", "time X=$S/w$i.txt git reset --hard", "S=sub; i=1; ls $S/w$i.txt; ! X=1 > out git reset --hard"])
+def test_a_reserved_word_is_read_out_of_code_with_a_cut_word(code, command):
+    line = code.format(command)
+    assert "git.reset_hard" in {f.rule for f in judged(line).findings}

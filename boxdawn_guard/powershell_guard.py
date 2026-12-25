@@ -29,8 +29,8 @@ from typing import Callable, Optional
 from boxdawn_guard import secret_files
 from boxdawn_guard.command_guard import (
     CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _REREADS_MOST, _STDIN_FILES, _Judge, _OutOfTime,
-    _SECOND_LOOK, _TooLong, _cmd_code, _code_or_file, _in_time, _judged_twice, _noted_in_time, _on_time, _powershell_option,
-    _strength, _strength_most, _stronger_of, _time_left,
+    _SECOND_LOOK, _TooLong, _cmd_code, _code_or_file, _in_time, _joined, _judged_twice, _noted_in_time, _on_time,
+    _powershell_option, _strength, _strength_most, _stronger_of, _time_left,
 )
 
 Parse = Callable[[str], dict]
@@ -808,7 +808,7 @@ class _PowerShell:
                     return None
                 seen = ["$" + p["var"]]
             out.append(seen[-1])
-        return "".join(out)
+        return _joined(out)
 
     def _value(self, parts, at: int) -> Value:
         return self._value_in(parts, at, self.env)

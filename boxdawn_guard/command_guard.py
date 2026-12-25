@@ -390,6 +390,161 @@ def _pieces(string: Node) -> list:
     return out + [_unescape_dq(text[at:end].decode("utf-8", "replace"))]
 
 
+def _expansions_unread(root) -> list:
+    """What to write otherwise for the grammar to read each expansion the shell does, as (start, end, bytes) in
+    the text of `root`; [] when it reads them all. It takes for text, or for a part of another command:
+    - in a here-document whose mark is not quoted, backticks, and an expansion on a line that starts with
+      blanks, with all that follows it: `$(…)` is written for the backticks, and the blanks are left out.
+    - the first line of a here-document, quoted or not, when it starts with a backslash (`bash <<'EOF'` ⏎
+      `\\rm x`), as words after the mark, and what follows a backslash right after a `"…"` or a `$x`
+      (`"r"\\m x`), as a word of its own: the character is written in quotes (`_backslash_out`).
+    - backticks after others with only blanks or line breaks between (`` `a` `b` ``), read as one: `$(…)` for each.
+    - in the word of a `${x:-…}`, backticks, and inside "…" or a here-document what is in '…', which quotes
+      nothing there: `$(…)` is written for the backticks, and the quotes are left out.
+    - a `$(…)` after a `$` and blanks or line breaks in a "…" or a here-document, lines continued among them
+      (`\\` ⏎: with nothing else between, the shell has `$$`), as it takes both `$` for one `$$`: the first `$`,
+      which is a plain `$`, is written `\\$`.
+    - backticks after a `$` and a line continued in a here-document (`$\\` ⏎ `` `…` ``), as it takes the `$\\` ⏎ for
+      an expansion: the `$` is written `\\$`, then `$(…)` for the backticks.
+    - in the word of a `${x:-…}`, after a blank, a `$(…)` after `\\$` (`${x:-a \\$$(…)}`): `\\\\` is written for
+      the `\\$`."""
+    data, base, edits = root.text, root.start_byte, []
+    stack = [(root, False, "")]  # a node, whether it is inside "…" or a here-document, and what it is a child of
+    while stack:
+        node, quoted, parent = stack.pop()
+        _on_time()
+        kind, start, end = node.type, node.start_byte - base, node.end_byte - base
+        if kind == "command_substitution":
+            quoted = False
+            first = _BACKTICKED.search(data, start, end) if _is_backticks(node) else None
+            if first is not None and first.end() < end:
+                edits += _unread_in(data, _opens_at(node) - base, end, {}, parent == "string")
+                continue
+        elif kind == "string" or kind == "heredoc_body":
+            quoted = True
+        elif kind == "heredoc_redirect":
+            mark = next((c for c in node.children if c.type == "heredoc_start"), None)
+            body = next((c for c in node.children if c.type == "heredoc_body"), None)
+            top = _BODY_AS_WORDS.match(data, mark.end_byte - base) if mark is not None else None
+            if top is not None and (body is None or body.start_byte - base > top.end()):
+                edits.append(_backslash_out(data, top.end()))
+            elif mark is not None and body is not None and not re.search(rb"['\"\\]", mark.text):
+                # the blanks and blank lines it starts with are not in its node
+                at = data.find(b"\n", len(data[:body.start_byte - base].rstrip())) + 1
+                read = {c.start_byte - base: c.end_byte - base for c in body.children if c.type in _EXPANDS}
+                edits += _unread_in(data, at, body.end_byte - base, read)
+        elif kind == "word" and b"`" in node.text:
+            edits += _unread_in(data, start, end, {})
+        elif kind == "word" and b"\\$$" in node.text:
+            edits += [(start + m.start(1), start + m.end(1), b"\\\\") for m in _PLAIN_DOLLAR_THEN.finditer(node.text)]
+        elif kind in ("word", "concatenation") and parent != "concatenation" and node.text[:1] == b"\\":
+            before = node.prev_sibling
+            if before is not None and before.is_named and before.end_byte == node.start_byte:
+                # `${a:-$x\$$(…)}` in a "…" or a here-document: quotes are text there, and left out the `$` would be
+                # the first of a `$$`
+                plain = quoted and data[start:start + 3] == b"\\$$"
+                edits.append((start, start + 2, b"\\\\") if plain else _backslash_out(data, start, word=True))
+        elif kind == "simple_expansion" and (
+                re.fullmatch(rb"(?:\s|\\\n)*\$\s+(?:\$|\\\n)", node.text)
+                or re.fullmatch(rb"\s*\$\s+\$", re.sub(rb"\\\r?\n", b"", node.text))):
+            edits.append((_opens_at(node) - base, _opens_at(node) - base, b"\\"))
+        elif kind == "expansion" and quoted and any(c.type in _DEFAULTS for c in node.children):
+            for c in node.named_children:
+                for q in c.children if c.type == "concatenation" else (c,):
+                    if q.type in ("raw_string", "ansi_c_string") and re.search(rb"[$`]", q.text.lstrip(b"$")):
+                        opens, closes = q.start_byte - base, q.end_byte - base
+                        dollar = q.type == "ansi_c_string"
+                        edits += [(opens, opens + 1 + dollar, b"\\$" * dollar), (closes - 1, closes, b"")]
+        stack.extend((c, quoted, kind) for c in node.children)
+    return edits
+
+
+_DEFAULTS = frozenset({":-", "-", ":=", "=", ":+", "+"})
+_BODY_AS_WORDS = re.compile(rb"(?:[^\n\\]|\\.)*\n+(?=\\)", re.S)
+_BACKTICKED = re.compile(rb"`(?:[^`\\]|\\.)*`", re.S)
+_PLAIN_DOLLAR_THEN = re.compile(rb"(?<!\\)(?:\\\\)*(\\\$)(?=\$[({])")
+_DOLLAR_CONTINUED_TICK = re.compile(rb"\$(?:\\\r?\n)+[ \t]*`")
+
+
+def _backslash_out(data: bytes, at: int, word: bool = False) -> tuple:
+    """The backslash at `at` and the character it quotes, written without it: `\\r` as `'r'`, nothing for one
+    before a line break. In a here-document (not `word`) one before a quote, a `$`, a backtick or a backslash
+    stays, after a `""`: the shell may take it off before the text is read."""
+    end = at + 2 + (data[at + 1:at + 3] == b"\r\n")
+    if data[end - 1:end] == b"\n":
+        return at, end, b""
+    char = data[at + 1:end]
+    if char in b"'\"$`\\" and not word:
+        return at, at, b'""'
+    if char >= b"\x80":  # a part of a letter: it needs no quotes
+        return at, at + 1, b""
+    return at, end, b'"\'"' if char == b"'" else b"'" + char + b"'"
+
+
+def _unread_in(data: bytes, at: int, stop: int, read: dict, string: bool = False) -> list:
+    """`_expansions_unread` for the text from `at` to `stop`; `read`: where each expansion the grammar read in
+    it starts, and where it ends; `string`: right inside "…", where `\\"` in backticks is a `"`."""
+    edits, first, inside = [], at, False
+
+    def line_start() -> None:
+        """The blanks the line of `at` starts with, and those on blank lines before it, are left out."""
+        line = data.rfind(b"\n", 0, at) + 1
+        word = at - len(data[line:at].lstrip())
+        blank = max(first, len(data[:word].rstrip()))
+        if re.search(rb"[^\n]", data[blank:word]) and (not edits or edits[-1][1] <= blank):
+            edits.append((blank, word, re.sub(rb"[^\n]", b"", data[blank:word])))
+
+    while at < stop:
+        _on_time()
+        two = data[at:at + 2]
+        if two == b"$\\" and _DOLLAR_CONTINUED_TICK.match(data, at, stop):
+            # `$\` ⏎ `` `…` ``: a plain `$`, the line continued, then backticks the shell runs. Written `\$`, or the
+            # `$(…)` written for the backticks would make it `$$` (the grammar reads `$\` ⏎ as an expansion)
+            edits.append((at, at, b"\\"))
+            at += 1
+        elif read.get(at, at) > at:
+            at = read[at]
+        elif two[:1] == b"\\" or two == b"$$":
+            at += 2
+        elif two[:1] == b"`" and not inside:
+            ticks = _BACKTICKED.match(data, at, stop)
+            if ticks is None:
+                break  # not closed: the shell runs nothing
+            line_start()
+            code = re.sub(rb'\\([\\$`"])' if string else rb"\\([\\$`])", rb"\1", ticks.group()[1:-1])
+            # a comment in it ends with it; `$((` would start a number
+            code = b" " * code.startswith(b"(") + (code if code.strip() else b":") + b"\n" * (b"#" in code)
+            edits.append((at, ticks.end(), b"$(" + code + b")"))
+            at = ticks.end()
+        elif two == b"$`":  # a plain `$`, not one of `$$`
+            edits.append((at, at, b"\\"))
+            at += 1
+        else:
+            if re.match(rb"\$[({A-Za-z_]", two):
+                line_start()
+                inside = inside or two[1:] in b"({"  # where it ends is known once it is read: then the backticks
+            at += 1
+    return edits
+
+
+def _expansions_written(text: str) -> Optional[str]:
+    """`text` with each expansion the grammar does not read (`_expansions_unread`) written so that it does; None
+    when they nest deeper than this guard reads."""
+    for _ in range(_EXPANSION_FIXES_MOST):
+        root = _parse(text).root_node
+        edits = _expansions_unread(root)
+        if not edits:
+            return text
+        data, base = text.encode("utf-8"), root.start_byte
+        for start, end, new in sorted(edits, reverse=True):
+            data = data[:base + start] + new + data[base + end:]
+        text = data.decode("utf-8", "replace")
+    return None
+
+
+_EXPANSION_FIXES_MOST = 8
+
+
 def _spelled(node, parent=None) -> str:
     """A word as the shell hands it on, quotes and escapes taken off, with what it expands (`$x`,
     `$(…)`, read on their own) as `0`: a `$(` or backtick left in it was quoted or escaped.
@@ -1070,8 +1225,10 @@ class _LineTime:
 
 
 # Whether each word the grammar cuts in two is read whole (`_whole_words`), and, in a reading that does not,
-# where one is noted.
+# where one is noted; and, in one that does, where it is noted that the line so read may not be the line the
+# shell reads (`_evaluate`).
 _WHOLE_WORDS: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_whole_words", default=False)
+_WHOLE_UNSURE: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("bdx_whole_unsure", default=None)
 _CUT_SEEN: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("bdx_cut_seen", default=None)
 _LINE_TIME: contextvars.ContextVar[Optional[_LineTime]] = contextvars.ContextVar("bdx_line_time", default=None)
 _TOO_LONG = "this line takes too long to read"
@@ -1359,11 +1516,19 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
 def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
               unattended: bool, known_env: dict[str, str] | None) -> Verdict:
     """`_evaluate_as_cut`, and where the grammar cut a word of the line in two (`_whole_words`), the line read
-    once more with it whole, code in the line too (`bash -c '…'`). That reading only adds."""
+    once more with it whole, code in the line too (`bash -c '…'`).
+    The line with its words whole is the one the shell runs; the first reading is of a line it never sees.
+    So where every word made whole is one this guard is sure of, the second reading alone is the verdict:
+    only a `$name` written `${name}`, which the shell reads the same wherever it reads `$name` at all, in
+    texts the grammar reads without an error, with no word left cut. Anywhere else (a `\\` after a value,
+    a line continued in a word, a lone `$`, a reading that crashed or ran out of time), and where the first
+    reading denies, the second only adds."""
     kw = dict(cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
     if _WHOLE_WORDS.get():
         return _evaluate_as_cut(command, **kw)
     cut: list = []
+    line = _LINE_TIME.get()
+    start = len(line.later)
     token = _CUT_SEEN.set(cut)
     try:
         verdict = _evaluate_as_cut(command, **kw)
@@ -1371,15 +1536,27 @@ def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
         _CUT_SEEN.reset(token)
     if not cut or _strength(verdict) == _strength_most:
         return verdict
-    line = _LINE_TIME.get()
     before = len(line.later)
-    token = _WHOLE_WORDS.set(True)
+    unsure: list = []
+    alone: list = []
+
+    def joined(first: Verdict, whole: Verdict) -> Verdict:
+        # What is told in places of the line typed stays the first reading's.
+        if not unsure:
+            alone.append(True)
+            return replace(whole, grep_ends=first.grep_ends, commits=first.commits)
+        # Its reasons come first, where it decides as much (`never_ask` goes by them).
+        return replace(_stronger_of(whole, first), grep_ends=first.grep_ends, commits=first.commits)
+    token, noted = _WHOLE_WORDS.set(True), _WHOLE_UNSURE.set(unsure)
     try:
         verdict = _another_reading(verdict, command, lambda c: _whole_words(c) or c, _TOO_LONG,
-                                   judged_by=_evaluate_as_cut, **kw)
+                                   judged_by=_evaluate_as_cut, joined=joined, **kw)
     finally:
         _WHOLE_WORDS.reset(token)
+        _WHOLE_UNSURE.reset(noted)
     line.later[before:] = [(_read_whole(judged), fold, rewritten) for judged, fold, rewritten in line.later[before:]]
+    if alone:
+        del line.later[start:before]  # what the first reading put off is of the line as cut
     return verdict
 
 
@@ -1398,13 +1575,18 @@ def _whole_words(text: str) -> Optional[str]:
     """`text` with each word the grammar cuts in two written so that it reads it as the shell does, as one:
     `$S/w$i.txt` (read as `$S/w$` and `i.txt`) as `$S/w${i}.txt`; a character after a `\\` that follows a value
     or a quoted text (`$S\\ b`, `'a b'\\ c`: read as two words) in quotes; and a line continued inside a word
-    (`a\\`⏎`b`) put together, as the shell does before it reads words. None when it has none."""
+    (`a\\`⏎`b`) put together, as the shell does before it reads words. None when it has none.
+    Where any but the first of these is done, where the grammar reads the text with an error, and where a
+    word may be left cut, that is noted (`_WHOLE_UNSURE`)."""
     data = text.encode("utf-8")
+    unsure = False
     for _ in range(_CUT_PASSES_MOST):  # a word may be cut again further on
         if not _MAY_BE_CUT.search(data):
             break
         edits: dict[int, tuple[int, bytes]] = {}  # where -> (up to where, what is there instead)
-        for n in _walk(_parse(data.decode("utf-8", "replace")).root_node):
+        root = _parse(data.decode("utf-8", "replace")).root_node
+        unsure = unsure or root.has_error
+        for n in _walk(root):
             _on_time()
             end = n.end_byte
             after = data[end:end + 1]
@@ -1412,6 +1594,7 @@ def _whole_words(text: str) -> Optional[str]:
                 if n.next_sibling is None and n.parent.type == "concatenation" and after and after not in _ENDS_WORD:
                     name = _NAME_AFTER.match(data, end)
                     edits[end if name else end - 1] = (name.end(), b"{" + name.group() + b"}") if name else (end, b"'$'")
+                    unsure = unsure or not name
             elif after == b"\\" and end not in edits and (n.type in _WORDS or n.type in _EXPANDS) \
                     and n.parent.type not in _NOT_CUT_IN:
                 up = n
@@ -1424,8 +1607,10 @@ def _whole_words(text: str) -> Optional[str]:
                                   for c in _ESCAPED.findall(run.group())) if run else b""
                 if quoted:
                     edits[end] = (run.end(), quoted)
+                    unsure = True
                 elif _CONTINUED.match(data, end):
                     edits[end] = (_CONTINUED.match(data, end).end(), b"")
+                    unsure = True
         if not edits:
             break
         out, at = [], 0
@@ -1434,7 +1619,11 @@ def _whole_words(text: str) -> Optional[str]:
                 out += [data[at:start], new]
                 at = stop
         data = b"".join(out + [data[at:]])
+    else:
+        unsure = True
     whole = data.decode("utf-8", "replace")
+    if unsure and whole != text and _WHOLE_UNSURE.get() is not None:
+        _WHOLE_UNSURE.get().append(True)
     return None if whole == text else whole
 
 
@@ -1585,7 +1774,8 @@ def _aliases_inlined(command: str) -> Optional[str]:
 
 def _another_reading(verdict: Verdict, command: str, rewrite, reason: str, *, cwd: str, home: str,
                      rules: CommandRules, unattended: bool, known_env: dict[str, str] | None,
-                     judged_by: Optional[Callable[..., Verdict]] = None) -> Verdict:
+                     judged_by: Optional[Callable[..., Verdict]] = None,
+                     joined: Optional[Callable[[Verdict, Verdict], Verdict]] = None) -> Verdict:
     """`verdict`, with what the line is found to do when read as `rewrite` gives it (None: as
     it is). The reading gets `_INLINE_SECONDS` of the line's time: past them, the line is asked
     about (`reason`) without it."""
@@ -1617,11 +1807,9 @@ def _another_reading(verdict: Verdict, command: str, rewrite, reason: str, *, cw
         _LINE_TIME.reset(token)
         line.later += [(judged, fold, True) for judged, fold, _ in share.later]
     # Its lines may not be the line typed: a part it points at is named without a line number.
-    if judged_by is None or any(f.rule == "guard.crashed" for f in other.findings):
+    if joined is None or any(f.rule == "guard.crashed" for f in other.findings):
         return _stronger_of(verdict, _unplaced(other))
-    # The words read whole say where the line writes: its reasons come first, where it decides as much
-    # (`never_ask` goes by them). What is told in places of the line typed stays the first reading's.
-    return replace(_stronger_of(_unplaced(other), verdict), grep_ends=verdict.grep_ends, commits=verdict.commits)
+    return joined(verdict, _unplaced(other))
 
 
 def _evaluate_folded(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -1905,6 +2093,43 @@ def _inline_functions(command: str) -> Optional[str]:
     return data.decode("utf-8", "replace")
 
 
+def _redirect_words(redirects: list) -> list:
+    """The words the grammar files under these redirects after the place each one names: more destinations of
+    a file redirect, the words after a here-document's mark, and those of the redirects after that mark."""
+    words = []
+    starts = {r.start_byte for r in redirects}  # `>f {fd}>g`: the `{fd}` is the next redirect's
+    for r in redirects:
+        if r.type == "file_redirect":
+            words += [w for w in r.children_by_field_name("destination")[1:]
+                      if not (w.end_byte in starts and _FD_NAME.fullmatch(w.text))]
+        elif r.type == "heredoc_redirect" and not r.has_error:  # read with an error, its words may be another's
+            words += r.children_by_field_name("argument")
+            words += _redirect_words(r.children_by_field_name("redirect"))
+    return words
+
+
+def _words_of_redirects(statement: Node) -> tuple:
+    """The command the grammar files as words of a statement's redirects, where the statement has no command
+    for them: after nothing but assignments (`X=1 <<EOF rm -rf ~`, `true | X=1 >f rm -rf ~`, also after `!`
+    or a chain) or redirects (`>f <<EOF rm -rf ~`). Its words in order, without the assignments before the
+    command, and the here-document it is fed, if any; ([], None) when there is none."""
+    body = statement.child_by_field_name("body")
+    while body is not None and body.type in ("negated_command", "list", "pipeline", "redirected_statement"):
+        if body.type == "redirected_statement":
+            body = body.child_by_field_name("body")
+        elif body.named_children:
+            body = body.named_children[-1]  # `true && ! X=1 <<EOF rm -rf ~`: the redirects are the last one's
+        else:
+            break
+    if body is not None and body.type not in ("variable_assignment", "variable_assignments"):
+        return [], None
+    redirects = statement.children_by_field_name("redirect")
+    words = sorted(_redirect_words(redirects), key=lambda w: w.start_byte)
+    while words and _ASSIGNMENT_WORD.match(words[0].text):
+        words = words[1:]
+    return words, next((r for r in redirects if r.type == "heredoc_redirect"), None)
+
+
 def _words_after_redirect(node: Node) -> bool:
     """Whether a redirect of the statement `node` ends has a word after the place it writes to or reads
     (`> out rm -rf ~`): the grammar files it as one more such place."""
@@ -1966,6 +2191,8 @@ def _reserved_words_out(text: str) -> Optional[str]:
             names = [m.group().rstrip(b"+=").split(b"[")[0] for m in (_ASSIGNMENT_WORD.match(a.text) for a in args) if m]
             given = bool(head.text != b"!" and names and _ASSIGNMENT_WORD.match(args[0].text) and not aliases
                          and len(names) < len(args)
+                         # a value known only at run time is not known to `env` either: read as the shell's
+                         and not any(re.search(rb"[$`]", a.text) for a in args if _ASSIGNMENT_WORD.match(a.text))
                          and re.search(rb"\$\{?[!#]?(?:" + b"|".join(names) + rb")\b", data[n.end_byte:]))
             data[head.start_byte:end] = (b"env" if given else b"").ljust(end - head.start_byte)
             changed = True
@@ -2744,6 +2971,15 @@ def _unescape_dq(text: str) -> str:
 
 
 Env = "dict[str, list[tuple[int, Value]]]"  # name -> [(byte where set, value)]
+# A value put together from others (`V1=$V0$V0`, again and again) longer than this is one known only at run
+# time: no command takes a word that long, and making it is time no check can stop.
+_VALUE_MOST = 1 << 17
+
+
+def _joined(parts: list[str]) -> Value:
+    """The parts as one text; None (known only at run time) where more than one of them makes it longer than
+    `_VALUE_MOST`. One long text as it is written (`S='…'; bash -c "$S"`) stays known."""
+    return "".join(parts) if sum(map(len, parts)) <= _VALUE_MOST or sum(map(bool, parts)) < 2 else None
 
 
 def _value(node: Node, env: dict | None = None) -> Value:
@@ -2762,12 +2998,12 @@ def _value(node: Node, env: dict | None = None) -> Value:
                     return None
                 part = piece.text[_opens_at(piece) - piece.start_byte:].decode("utf-8", "replace")
             parts.append(part)
-        return "".join(parts)
+        return _joined(parts)
     if kind == "concatenation":
         parts = [_value(c, env) for c in node.children]
         if None in parts and _SECOND_LOOK.get() is not None:
             parts = [c.text.decode("utf-8", "replace") if p is None else p for c, p in zip(node.children, parts)]
-        return None if any(p is None for p in parts) else "".join(parts)
+        return None if any(p is None for p in parts) else _joined(parts)
     if kind in ("simple_expansion", "expansion"):
         return _lookup(node, env)
     if kind == "ansi_c_string" and _FOLD.get():
@@ -2794,12 +3030,14 @@ def _late(text: Value) -> bool:
 
 # Set while a line is judged without some second readings, the background reading of `_Judge.run`,
 # the reading with values split of `_Judge._read`, that reading where a command is named by a value
-# that splits, the reading without comments in backticks of `_Judge.run`, and its reading with wider
+# that splits, the readings of `_Judge.run` without comments in backticks and with expansions the grammar
+# does not read written so that it does (`_expansions_written`), and its reading with wider
 # values (`_WIDE_VALUES`) (`_judged_twice`): which are not done, and a set where each that would have
 # been done is noted instead (`_noted`).
 _BACKGROUND_READING, _SPLIT_READING = "background", "split"
 _NAME_SPLIT_READING, _COMMENT_READING, _WIDE_READING = "name split", "comment", "wider values"
-_LATER_READINGS = frozenset({_NAME_SPLIT_READING, _COMMENT_READING, _WIDE_READING})
+_EXPANSION_READING = "expansions"
+_LATER_READINGS = frozenset({_NAME_SPLIT_READING, _COMMENT_READING, _EXPANSION_READING, _WIDE_READING})
 # Set during `_Judge.run`'s reading with wider values: `_collect_env` also takes a value given where it may not
 # hold for all that follows (`_wide_scopes`), and `_lookup` reads `${X:-w}` and `${X-w}` (`_default_value`).
 _WIDE_VALUES: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_wide_values", default=False)
@@ -3061,6 +3299,7 @@ class _Judge:
     env_given: dict = field(default_factory=dict)  # values with those of the names it leaves unknown (`_collect_env`)
     env_loose: list = field(default_factory=list)  # with them, the assignments it takes no value from
     parse_errors: set = field(default_factory=set)  # code `_read_code` read that the grammar could not read
+    unread: set = field(default_factory=set)  # code it read with expansions the grammar takes for text
     commands_named: set = field(default_factory=set)  # names commands judged were written as (`_alias_head`)
     alias_after_use: bool = False  # an alias text kept under such a name: the line is read once more (`run`)
     arrays: Optional[frozenset] = None  # the names the line read now may make arrays (`_array_names`)
@@ -3103,8 +3342,9 @@ class _Judge:
         every depth (`bash -c`, `eval`, a here-document), but not inside another second reading,
         once the line is denied, or in a script read from disk but for its own text (`_rereads_here`).
         Code the grammar cannot read with a comment inside backticks is read once more as bash reads
-        it, the comment taken out (`_backtick_comments_out`, `_read_first_way`). Code that gives a value
-        `_collect_env` leaves unknown, as it may not hold for all that follows (`declare`, `( … )`, an if
+        it, the comment taken out (`_backtick_comments_out`, `_read_first_way`), and code with an expansion
+        the grammar does not read once more with it written so that it does (`_expansions_written`). Code that
+        gives a value `_collect_env` leaves unknown, as it may not hold for all that follows (`declare`, `( … )`, an if
         body, `${X:-w}`: `_wider_values`), is read once more with those values too (`_WIDE_VALUES`), as one
         more way it may run; the reading only adds."""
         start = len(self.reasons)
@@ -3115,7 +3355,9 @@ class _Judge:
             puts, wide = self.puts_shell_set, self.wide_values
         finally:
             self.puts_shell_set, self.wide_values = outer
-        plain = None if self.rereading or self.splitting else _reserved_words_out(text)
+        # where the words are read whole, with them whole: `! X=$S/w$i.txt > out rm -rf ~` is told by its shape
+        plain = None if self.rereading or self.splitting else _reserved_words_out(
+            _whole_words(text) or text if _WHOLE_WORDS.get() else text)
         if plain is not None:
             # `time X=1 rm -rf ~`: read once more as the command bash runs, with second readings of its own.
             # Only adds. Done for code at every depth, denied or not, and in a script read from disk; not
@@ -3132,6 +3374,12 @@ class _Judge:
                 # a comment inside backticks ends there for bash (`` echo `# x`; rm … ``), where the grammar reads
                 # it to the end of the line and loses what follows: the line read once more with it taken out
                 self._read_again(start, lambda: self._read_first_way(cut, depth), by_line=True)
+        if text in self.unread and self._rereads_here(depth) and not _noted(_EXPANSION_READING):
+            written = _expansions_written(text)
+            if written is None:
+                self.flag("ask", "parse.too_deep", "commands nested too deep to read")
+            else:
+                self._read_again(start, lambda: self._read_first_way(written, depth), by_line=True)
         if wide and self._rereads_here(depth) and not _WIDE_VALUES.get() and not _noted(_WIDE_READING):
             token = _WIDE_VALUES.set(True)
             try:
@@ -3154,7 +3402,8 @@ class _Judge:
     def _read_first_way(self, text: str, depth: int) -> None:
         """`run` for `text` inside a second reading (`_read_again`), with the second readings of a first one (the
         reading with values split among them): `text` is the line written as bash reads it, which the grammar
-        could not read (`_backtick_comments_out`), where each comment it takes out makes one fewer to take out;
+        could not read (`_backtick_comments_out`), where each comment it takes out makes one fewer to take out,
+        or with every expansion written so that the grammar reads it (`_expansions_written`), where none is left;
         or the line read with wider values, where none is read so once more (`_WIDE_VALUES`)."""
         self.rereading = False
         try:
@@ -3328,6 +3577,7 @@ class _Judge:
         self.code_read.add(text.strip())
         if _RUNS_LOOKED_UP.search(re.sub(r"[\"'\\]", "", text)):
             self.runs_looked_up = True
+        given = text  # what `run` knows this code by, where the words are read whole too
         whole = _whole_words(text) if _WHOLE_WORDS.get() or _CUT_SEEN.get() == [] else None
         if whole is not None and _WHOLE_WORDS.get():
             text = whole
@@ -3335,8 +3585,12 @@ class _Judge:
             _CUT_SEEN.get().append(True)
         tree = _parse(text)
         root = tree.root_node
+        if root.has_error and _WHOLE_UNSURE.get() is not None:
+            _WHOLE_UNSURE.get().append(True)
         if root.has_error:
-            self.parse_errors.add(text)  # `run`: read once more without comments in backticks
+            self.parse_errors.add(given)  # `run`: read once more without comments in backticks
+        if ("$" in text or "`" in text or "\\" in text) and _expansions_unread(root):
+            self.unread.add(given)  # `run`: read once more with them written so that the grammar reads them
         if root.has_error or (_HEREDOC.search(text) and _LONE_EQ.search(text)) or _folds(root) \
                 or _grammar_misreads(root):
             # a lone `==` on a line with a here-document is read as written, and may have
@@ -3462,6 +3716,14 @@ class _Judge:
                     if depth == 0:
                         self.spot = (node.start_byte, node.end_byte)
                     self._command(node, depth)
+                elif node.type == "redirected_statement":
+                    # `X=1 <<EOF rm -rf ~`, `true | X=1 >f rm -rf ~`, `>f <<EOF rm -rf ~`: with no command before
+                    # them, the grammar files the command as words of the redirects; it runs, fed the here-document
+                    words, heredoc = _words_of_redirects(node)
+                    if words:
+                        values = [_value(w, self.env) for w in words]
+                        self._judge(values[0], values[1:], depth, stdin_fed=heredoc is not None,
+                                    stdin_text=None if heredoc is None else self._redirect_text(heredoc))
                 elif node.type == "variable_assignment":  # `BASH_ALIASES[q]=…` defines an alias
                     for name, text in _bash_aliases_made(node, self._value_bytes) or ():
                         self._alias_text(name, text, depth)
@@ -4606,18 +4868,28 @@ class _Judge:
             name = name.lower()
         return name
 
-    def _name_args(self, node: Node) -> tuple[Value, list[Value]]:
+    def _name_args(self, node: Node, more: bool = False) -> tuple[Value, list[Value]]:
+        """The program and its arguments; with `more`, as `_arguments` reads them with it."""
         name_node = node.child_by_field_name("name")
         if name_node is None:
             return "", []
         inner = name_node.named_children[0] if name_node.named_children else name_node
+        words = _arguments(node, more)
+        if more and _FD_NAME.fullmatch(inner.text) \
+                and any(r.start_byte == inner.end_byte for r in _redirects_of(node)):
+            # `X=1 {fd}>f rm -rf ~`: the grammar reads the `{fd}` of the redirect as the program
+            while words and _ASSIGNMENT_WORD.match(words[0].text):
+                words = words[1:]
+            if not words:
+                return "", []
+            inner, words = words[0], words[1:]
         name = _value(inner, self.env)
         extra: list[Value] = []
         if name is not None and inner.type not in ("string", "raw_string"):
             name, *extra = _braces(name)
         name = self._program(name)
         args = extra
-        for a in _arguments(node):
+        for a in words:
             value = _value(a, self.env)
             unquoted = a.type == "concatenation" and any(c.type == "word" and b"{" in c.text for c in a.children)
             args.extend(_braces(value) if value is not None and unquoted else [value])
@@ -4685,7 +4957,20 @@ class _Judge:
                 self.run(": " + m.group(1).decode("utf-8", "replace"), depth + 1)
 
     def _command(self, node: Node, depth: int) -> None:
-        name, args = self._name_args(node)
+        first = self._name_args(node)
+        self._command_read(node, *first, depth)
+        # Once more with the words bash gives it where the grammar reads otherwise (`rm <<EOF -rf ~`,
+        # `X=1 {fd}>f rm -rf ~`). Only adds: the reading above is as it was.
+        again = self._name_args(node, more=True)
+        if again != first:
+            said = len(self.reasons)
+            self._command_read(node, *again, depth)
+            before = set(zip(self.reasons[:said], self.findings[:said]))  # what both readings say is said once
+            keep = [i for i in range(len(self.reasons)) if i < said or (self.reasons[i], self.findings[i]) not in before]
+            self.reasons, self.findings, self.places = ([kept[i] for i in keep] for kept in
+                                                        (self.reasons, self.findings, self.places))
+
+    def _command_read(self, node: Node, name: Value, args: list[Value], depth: int) -> None:
         if name == "":
             return  # a bare assignment
         look = _SECOND_LOOK.get()
@@ -5023,6 +5308,10 @@ class _Judge:
         name = self._program(name)  # `env /bin/rm`, `sudo /usr/bin/rm`, `nohup RM`
         if r.custom:
             self._custom(name, args)
+
+        if name in ("noglob", "nocorrect"):  # zsh: the command after it runs, with the assignments before it
+            self._judge("env", args, depth, stdin_fed=stdin_fed, stdin_text=stdin_text)
+            return
 
         if name in _MULTICALL:  # `busybox rm -rf /`: its first word is the program it runs
             rest = _multicall_rest(name, args)
@@ -7285,7 +7574,23 @@ class _Judge:
 
     def _wsl(self, name: str, args: list[Value], depth: int) -> None:
         """`wsl` runs a Linux command: after `-e`/`--exec` as given, after `--`
-        or on its own through the distro's shell."""
+        or on its own through the distro's shell. `--cd d` starts it in `d`: one more place it may be in."""
+        outer = self.workdirs
+        for j, a in enumerate(args[:-1]):
+            if a == "--cd":
+                d = args[j + 1]
+                self.workdirs = outer + [None if d is None or base is None else self._absolute(d, base)
+                                         for base in outer or [self.cwd]]
+                break
+            if a in ("-e", "--exec", "--") or a is None or not a.startswith("-") and (not j or args[j - 1] not in (
+                    "-d", "--distribution", "-u", "--user", "--shell-type")):
+                break
+        try:
+            self._wsl_command(args, depth)
+        finally:
+            self.workdirs = outer
+
+    def _wsl_command(self, args: list[Value], depth: int) -> None:
         i = 0
         while i < len(args) and args[i] is not None and args[i].startswith("-"):
             a = args[i]
@@ -7306,7 +7611,10 @@ class _Judge:
             # The words reach the distro's shell as one line, with the quoting
             # they had on this side: read them both as a command and as that line.
             self._judge(rest[0], rest[1:], depth)
-            if any(w is None or re.search(r"[;&|<>`$()]", w) for w in rest):
+            # so does a line the distro's shell reads otherwise than word by word: `wsl X=1 rm -rf ~`,
+            # `wsl time X=1 rm -rf ~`, `wsl ! rm -rf ~`
+            if any(w is None or re.search(r"[;&|<>`$()]", w) for w in rest) or _SHELL_READS_FIRST.match(rest[0]) \
+                    or rest[0] == "time" and any(_SHELL_READS_FIRST.match(w) for w in rest[1:4]):
                 self._judge("sh", ["-c", None if any(w is None for w in rest) else " ".join(rest)], depth)
 
     def _device(self, name: str, args: list[Value], depth: int) -> None:
@@ -7339,6 +7647,8 @@ class _Judge:
 _MULTICALL = frozenset({"busybox", "toybox", "winpty"})  # `busybox rm …` runs its rm; `winpty rm …` runs rm
 # Run the rest of the line too, judged here in the code rather than in the fixed rules' wrappers.
 # cross-env (npm) sets variables and runs the rest; cross-env-shell hands the rest to a shell.
+_FD_NAME = re.compile(rb"\{[A-Za-z_]\w*\}")
+_SHELL_READS_FIRST = re.compile(r"(?:!|coproc|[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=.*)\Z", re.S)
 _MORE_WRAPPERS = frozenset({"unshare", "parallel", "cross-env", "cross-env-shell"})
 # macOS `diskutil` verbs that erase or repartition (lower case; `apfs …` by its second word).
 _DISKUTIL_ERASE = frozenset({
@@ -7935,19 +8245,26 @@ def _names_fd(path: str, fd: str) -> bool:
     return m is not None and int(m.group(1)) == int(fd)
 
 
-def _arguments(node: Node) -> list[Node]:
+def _arguments(node: Node, more: bool = False) -> list[Node]:
     """A command's arguments. The grammar reads the `0` of `0<`, `0<<<`, `0<&` as an argument
     (`3<` and `2>` it reads as descriptors); a `0` that touches the redirect after it is
     that redirect's descriptor, stdin, and is left out. A word after a redirect's target is
     an argument too (`rm -rf b 2>/dev/null ~` removes `~`): the grammar files it as one more
-    destination of that redirect."""
+    destination of that redirect.
+    With `more`, as bash has them where the grammar reads otherwise still: the words after a here-document's
+    mark too (`rm <<EOF -rf ~`, `env <<EOF rm -rf ~`), and not the `{fd}` of a `{fd}>f`. That reading is one
+    more (`_Judge._command`), never the only one: what the first one says stays said."""
     args = node.children_by_field_name("argument")
     redirects = _redirects_of(node)
     starts = {r.start_byte for r in redirects}
     args = [a for a in args if not (a.type == "number" and a.text == b"0" and a.end_byte in starts)]
-    for r in redirects:
-        if r.type == "file_redirect":
-            args += r.children_by_field_name("destination")[1:]
+    if more:
+        args = [a for a in args if not (a.end_byte in starts and _FD_NAME.fullmatch(a.text))]
+        args += _redirect_words(redirects)
+    else:
+        for r in redirects:
+            if r.type == "file_redirect":
+                args += r.children_by_field_name("destination")[1:]
     return sorted(args, key=lambda a: a.start_byte)
 
 
