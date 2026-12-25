@@ -3906,7 +3906,7 @@ class _Judge:
         self.env_given, self.env_loose = {}, []
         if _SETS_IFS.search(root.text):
             return {}  # `{IFS}>f` and `wait -p IFS` put a number in IFS: words split differently
-        poisoned: set[str] = set()
+        poisoned: set[str] = {n.decode() for found in _SET_BY_SHELL.findall(root.text) for n in found if n}
         read: set[str] = set()  # names left unknown though the line only reads them there (`${X:?}`, `${X%/}`)
         unseen = False  # a declaration set a name known only at run time
         named_by_variable: list[Node] = []  # `$S/python.exe`: read once the values are known (below)
@@ -4003,6 +4003,15 @@ class _Judge:
                             i += 1 if a[2:] else 2  # step over the name: it is not the format
                             continue
                         i += 1
+                elif word == "wait":  # `wait -p NAME` puts a process id in NAME
+                    args = [_value(a) for a in _arguments(node)]
+                    for i, a in enumerate(args):
+                        option = re.fullmatch(r"-[A-Za-z]*p(.*)", a) if a is not None else None
+                        if option:
+                            target = option.group(1) or (args[i + 1] if i + 1 < len(args) else None)
+                            if target is None:
+                                return {}  # the name is known only at run time
+                            poisoned.add(target)
                 elif word in _REASSIGNS:
                     return {}  # eval, read, source …: any name may change unseen
 
@@ -8088,6 +8097,9 @@ def _split_values(text: str, root: Node, env: dict) -> Optional[str]:
 _NOT_STRAIGHT = (False, None)
 # IFS set by a redirect (`{IFS}>f`, `{IFS}<<<x`) or an option (`wait -p IFS`), not an assignment
 _SETS_IFS = re.compile(rb"\{IFS\}|-\w*p\s*IFS\b")
+# A name the shell gives a value of its own, with no assignment: a number by a redirect (`{T}>f`), an array by
+# `coproc T { …; }` (`wait -p T` is read with the commands, in `_collect_env`)
+_SET_BY_SHELL = re.compile(rb"\{([A-Za-z_]\w*)\}[<>]|\bcoproc\s+([A-Za-z_]\w*)")
 _SETS_OLDPWD = re.compile(rb"PWD|\b(?:read|mapfile|readarray|printf|declare|typeset|local|export|readonly|eval|"
                           rb"source|let|unset)\b|(?:^|[;&|(]\s*)\.\s")
 
