@@ -8109,27 +8109,46 @@ def _straight_line(assignment: Node) -> tuple[bool, Optional[Node]]:
     because those run only if the assignment did; after the chain ends the
     assignment may not have run (scope = the chain). A subshell, pipeline
     stage, `||`, if/for/while/case body or function body fails.
+    Two shapes more hold inside the chain, and only there:
+    `X=v && $X a 2>&1 | b`, which tree-sitter reads as a pipeline of the
+    chain with its redirect and `b` (bash pipes `$X a` alone, after the
+    assignment ran: the scope is that pipeline; not for the last of the
+    chain, which is the one bash pipes); and `X=v && $X a || b`,
+    a chain that a `||` follows (the scope stays the chain before it: `b`
+    and what comes after may run without the assignment).
     """
-    parent = assignment.parent
+    came, parent = assignment, assignment.parent
     while parent is not None and parent.type == "variable_assignments":
-        parent = parent.parent
+        came, parent = parent, parent.parent
     if parent is not None and parent.type == "declaration_command":
         if not parent.children or parent.children[0].type != "export":
             return _NOT_STRAIGHT
-        parent = parent.parent
+        came, parent = parent, parent.parent
+    whole = came  # the assignment as the chain has it
     scope = None
+    ended = False  # past a `||`: the scope is the chain before it
     # tree-sitter hangs the redirect of `a && b > f` on the whole chain
     # (redirected_statement over the list); bash gives it to `b`, which runs
     # only after the assignment did, so the wrapper stays inside the scope.
-    while parent is not None and parent.type in ("list", "redirected_statement"):
+    while parent is not None and parent.type in ("list", "redirected_statement", "pipeline"):
+        first = parent.named_children[0].id == came.id
         if parent.type == "list":
             operators = {c.type for c in parent.children if not c.is_named}
-            if operators != {"&&"}:
+            if ended or operators != {"&&"}:
+                if scope is None or not first:
+                    return _NOT_STRAIGHT  # `X=v || a`, `a || X=v && b`
+                ended = True
+        elif parent.type == "pipeline":
+            if came.type != "redirected_statement" or not first or whole.end_byte >= came.named_children[0].end_byte:
+                # a stage of a pipeline is a shell of its own, and so is the last of that chain
+                # (`X=a && X=b 2>&1 | $X`: bash pipes `X=b`, and `$X` is still a)
                 return _NOT_STRAIGHT
-        elif parent.child_by_field_name("body") is None or parent.child_by_field_name("body").type != "list":
+        elif parent.child_by_field_name("body") is None or \
+                parent.child_by_field_name("body").type not in ("list", "pipeline"):
             return _NOT_STRAIGHT
-        scope = parent
-        parent = parent.parent
+        if not ended:
+            scope = parent
+        came, parent = parent, parent.parent
     if parent is None or parent.type != "program":
         return _NOT_STRAIGHT
     return True, scope
