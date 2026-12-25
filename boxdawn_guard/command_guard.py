@@ -3732,7 +3732,11 @@ class _Judge:
             opened = posixpath.normpath(_posix(opened.replace("\\", "/") if self._windows else opened))
             inside = (self.cwd.lower() if self._windows else self.cwd).startswith(
                 (opened.lower() if self._windows else opened).rstrip("/") + "/")
-            if inside and opened.startswith("/") and opened.strip("/"):
+            # Not the home folder nor one it is in: a session opened there that has moved into a project
+            # keeps that project as its own (`../.bashrc` is asked about).
+            home = (self.home.lower() if self._windows else self.home).rstrip("/") + "/"
+            holds_home = home.startswith((opened.lower() if self._windows else opened).rstrip("/") + "/")
+            if inside and not holds_home and opened.startswith("/") and opened.strip("/"):
                 self.opened = opened
 
     def flag(self, level: str, rule: str, reason: str, target: Optional[str] = None) -> None:

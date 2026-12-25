@@ -41,7 +41,8 @@ def test_the_rest_of_the_opened_folder_is_in_the_project(command):
 
 
 @pytest.mark.parametrize("command", INSIDE)
-@pytest.mark.parametrize("opened", [BELOW, BELOW + SEP + "deeper", HOME + SEP + "other", "proj", "", SEP])
+@pytest.mark.parametrize("opened", [BELOW, BELOW + SEP + "deeper", HOME + SEP + "other", "proj", "", SEP,
+                                    HOME, os.path.dirname(HOME)])  # the home folder, and one it is in
 def test_an_opened_folder_the_line_is_not_inside_of_changes_nothing(command, opened):
     assert judged(command, opened=opened) == judged(command, opened=None)
 
@@ -73,6 +74,11 @@ def test_what_is_not_in_it_and_the_folders_the_line_is_in_stay_as_they_were(comm
 ])
 def test_a_line_below_is_judged_as_the_same_line_in_the_opened_folder(below, at_the_top):
     assert judged(below) == judged(at_the_top, opened=None, cwd=ROOT)
+
+
+def test_a_session_opened_in_the_home_folder_keeps_the_project_it_moved_into():
+    assert judged("echo x > ../../../.bashrc", opened=HOME) == "ask"
+    assert judged("cp k ../../../.ssh/authorized_keys", opened=HOME) == "ask"
 
 
 def _answer(monkeypatch, command, **more):
