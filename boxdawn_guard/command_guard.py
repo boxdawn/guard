@@ -2097,9 +2097,11 @@ def _redirect_words(redirects: list) -> list:
     """The words the grammar files under these redirects after the place each one names: more destinations of
     a file redirect, the words after a here-document's mark, and those of the redirects after that mark."""
     words = []
+    starts = {r.start_byte for r in redirects}  # `>f {fd}>g`: the `{fd}` is the next redirect's
     for r in redirects:
         if r.type == "file_redirect":
-            words += r.children_by_field_name("destination")[1:]
+            words += [w for w in r.children_by_field_name("destination")[1:]
+                      if not (w.end_byte in starts and _FD_NAME.fullmatch(w.text))]
         elif r.type == "heredoc_redirect" and not r.has_error:  # read with an error, its words may be another's
             words += r.children_by_field_name("argument")
             words += _redirect_words(r.children_by_field_name("redirect"))
@@ -4866,13 +4868,15 @@ class _Judge:
             name = name.lower()
         return name
 
-    def _name_args(self, node: Node) -> tuple[Value, list[Value]]:
+    def _name_args(self, node: Node, more: bool = False) -> tuple[Value, list[Value]]:
+        """The program and its arguments; with `more`, as `_arguments` reads them with it."""
         name_node = node.child_by_field_name("name")
         if name_node is None:
             return "", []
         inner = name_node.named_children[0] if name_node.named_children else name_node
-        words = _arguments(node)
-        if _FD_NAME.fullmatch(inner.text) and any(r.start_byte == inner.end_byte for r in _redirects_of(node)):
+        words = _arguments(node, more)
+        if more and _FD_NAME.fullmatch(inner.text) \
+                and any(r.start_byte == inner.end_byte for r in _redirects_of(node)):
             # `X=1 {fd}>f rm -rf ~`: the grammar reads the `{fd}` of the redirect as the program
             while words and _ASSIGNMENT_WORD.match(words[0].text):
                 words = words[1:]
@@ -4953,7 +4957,20 @@ class _Judge:
                 self.run(": " + m.group(1).decode("utf-8", "replace"), depth + 1)
 
     def _command(self, node: Node, depth: int) -> None:
-        name, args = self._name_args(node)
+        first = self._name_args(node)
+        self._command_read(node, *first, depth)
+        # Once more with the words bash gives it where the grammar reads otherwise (`rm <<EOF -rf ~`,
+        # `X=1 {fd}>f rm -rf ~`). Only adds: the reading above is as it was.
+        again = self._name_args(node, more=True)
+        if again != first:
+            said = len(self.reasons)
+            self._command_read(node, *again, depth)
+            before = set(zip(self.reasons[:said], self.findings[:said]))  # what both readings say is said once
+            keep = [i for i in range(len(self.reasons)) if i < said or (self.reasons[i], self.findings[i]) not in before]
+            self.reasons, self.findings, self.places = ([kept[i] for i in keep] for kept in
+                                                        (self.reasons, self.findings, self.places))
+
+    def _command_read(self, node: Node, name: Value, args: list[Value], depth: int) -> None:
         if name == "":
             return  # a bare assignment
         look = _SECOND_LOOK.get()
@@ -7557,7 +7574,23 @@ class _Judge:
 
     def _wsl(self, name: str, args: list[Value], depth: int) -> None:
         """`wsl` runs a Linux command: after `-e`/`--exec` as given, after `--`
-        or on its own through the distro's shell."""
+        or on its own through the distro's shell. `--cd d` starts it in `d`: one more place it may be in."""
+        outer = self.workdirs
+        for j, a in enumerate(args[:-1]):
+            if a == "--cd":
+                d = args[j + 1]
+                self.workdirs = outer + [None if d is None or base is None else self._absolute(d, base)
+                                         for base in outer or [self.cwd]]
+                break
+            if a in ("-e", "--exec", "--") or a is None or not a.startswith("-") and (not j or args[j - 1] not in (
+                    "-d", "--distribution", "-u", "--user", "--shell-type")):
+                break
+        try:
+            self._wsl_command(args, depth)
+        finally:
+            self.workdirs = outer
+
+    def _wsl_command(self, args: list[Value], depth: int) -> None:
         i = 0
         while i < len(args) and args[i] is not None and args[i].startswith("-"):
             a = args[i]
@@ -8212,19 +8245,26 @@ def _names_fd(path: str, fd: str) -> bool:
     return m is not None and int(m.group(1)) == int(fd)
 
 
-def _arguments(node: Node) -> list[Node]:
+def _arguments(node: Node, more: bool = False) -> list[Node]:
     """A command's arguments. The grammar reads the `0` of `0<`, `0<<<`, `0<&` as an argument
     (`3<` and `2>` it reads as descriptors); a `0` that touches the redirect after it is
     that redirect's descriptor, stdin, and is left out. A word after a redirect's target is
     an argument too (`rm -rf b 2>/dev/null ~` removes `~`): the grammar files it as one more
-    destination of that redirect, or as a word of a here-document's."""
+    destination of that redirect.
+    With `more`, as bash has them where the grammar reads otherwise still: the words after a here-document's
+    mark too (`rm <<EOF -rf ~`, `env <<EOF rm -rf ~`), and not the `{fd}` of a `{fd}>f`. That reading is one
+    more (`_Judge._command`), never the only one: what the first one says stays said."""
     args = node.children_by_field_name("argument")
     redirects = _redirects_of(node)
     starts = {r.start_byte for r in redirects}
     args = [a for a in args if not (a.type == "number" and a.text == b"0" and a.end_byte in starts)]
-    # `{fd}>f`: the name bash puts the descriptor in, not a word of the command
-    args = [a for a in args if not (a.end_byte in starts and _FD_NAME.fullmatch(a.text))]
-    args += _redirect_words(redirects)  # also after a here-document's mark: `rm <<EOF -rf ~`, `env <<EOF rm -rf ~`
+    if more:
+        args = [a for a in args if not (a.end_byte in starts and _FD_NAME.fullmatch(a.text))]
+        args += _redirect_words(redirects)
+    else:
+        for r in redirects:
+            if r.type == "file_redirect":
+                args += r.children_by_field_name("destination")[1:]
     return sorted(args, key=lambda a: a.start_byte)
 
 

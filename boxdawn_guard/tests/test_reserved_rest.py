@@ -71,6 +71,32 @@ def test_a_harmless_line_with_such_redirects_is_not_asked_about(line):
     assert seen(line) == (None, [])
 
 
+@pytest.mark.parametrize("line", [
+    "bash <<'X'\nX=1 <<EOF bash\nrm -rf ~\nEOF\nX", "bash <<'X'\nX=1 << EOF bash\nrm -rf ~\nEOF\nX",
+    "bash <<'X'\nX=1 <<EOF > out bash\nrm -rf ~\nEOF\nX", "bash <<'X'\nX+=1 << EOF bash\nrm -rf ~\nEOF\nX",
+    "f() { bash <<EOF; }\nrm -rf ~\nEOF; f", "bash <<EOF arg\nrm -rf ~\nEOF",
+])
+def test_the_reading_with_more_words_only_adds(line):
+    # 0.4.50 read these with the words the grammar gives the command, and denied them: still said
+    decision, rules = seen(line)
+    assert decision == "deny" and "rm.outside" in rules
+
+
+@pytest.mark.parametrize("line", ["X=1 {fd}>f {fe}>g rm -rf ~", "true | X=1 2>&1 {fd}>f rm -rf ~", "env {fd}>f {fe}>g rm -rf ~"])
+def test_a_second_named_descriptor_is_no_word_of_the_command(line):
+    assert seen(line) == ("deny", ["rm.outside"])
+
+
+@pytest.mark.parametrize("line", ["wsl -d Ubuntu --cd / -e rm -rf etc", "wsl --cd / rm -rf etc", "wsl --cd ~ -e rm -rf work"])
+def test_wsl_starts_the_command_where_cd_says(line):
+    assert seen(line) == ("deny", ["rm.outside"])
+
+
+@pytest.mark.parametrize("line", ["wsl --cd src -e rm -rf build", "wsl -d Ubuntu --cd /tmp -- ls", "wsl -e ls --cd /"])
+def test_wsl_cd_stops_no_harmless_line(line):
+    assert seen(line) == (None, [])
+
+
 def test_a_rule_is_said_once():
     for line in ("! X=1 > out rm -rf ~", "true | X=1 >f rm -rf ~", "X=1 <<EOF rm -rf ~\na\nEOF"):
         assert [f.rule for f in evaluate(line, **KW).findings] == ["rm.outside"], line
