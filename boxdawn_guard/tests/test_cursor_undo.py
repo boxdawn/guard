@@ -402,6 +402,40 @@ def test_the_fixed_line_is_judged_when_the_file_cannot_be_written(project, monke
 
 
 @_needs_git
+def test_a_fixed_line_the_person_let_on_gets_its_snapshot(project, monkeypatch, capsys):
+    _as_the_app(monkeypatch, project)
+    monkeypatch.setattr(cursor_hook, "_write_program", lambda: False)
+    monkeypatch.setattr(command_hook, "decide", lambda payload: None)  # judged, and nothing against it
+    assert _hook(_shell(project, cursor_hook.FIXED_LINES[1]), monkeypatch, capsys) == {"permission": "allow"}
+    assert len(_snapshots(project)) == 1
+
+
+@_needs_git
+@pytest.mark.parametrize("around", ["\u00a0", "\u2028", "\u3000", "\x1c", "\x0b"])
+def test_only_spaces_tabs_and_line_ends_around_the_fixed_line_are_dropped(project, monkeypatch, capsys, around):
+    _as_the_app(monkeypatch, project)
+    monkeypatch.setattr(command_hook, "decide", lambda payload: None)
+    _hook(_shell(project, cursor_hook.FIXED_LINES[1] + around), monkeypatch, capsys)
+    assert not os.path.exists(os.path.join(_data(), cursor_hook.PROGRAM_FILE))
+    _hook(_shell(project, " \t" + cursor_hook.FIXED_LINES[1] + "\r\n"), monkeypatch, capsys)
+    assert os.path.exists(os.path.join(_data(), cursor_hook.PROGRAM_FILE))
+
+
+def test_the_program_file_is_put_in_place_not_written_through_a_link(tmp_path):
+    os.makedirs(_data())
+    other = tmp_path / "other.txt"
+    other.write_text("mine\n", encoding="utf-8")
+    try:
+        os.link(str(other), os.path.join(_data(), cursor_hook.PROGRAM_FILE))
+    except OSError:
+        pytest.skip("no hard links here")
+    assert cursor_hook._write_program()
+    assert other.read_text(encoding="utf-8") == "mine\n"
+    assert _program_file() == cursor_hook._program() + "\n"
+    assert os.listdir(_data()) == [cursor_hook.PROGRAM_FILE]  # nothing left beside it
+
+
+@_needs_git
 def test_session_start_writes_the_program_file(project, monkeypatch, capsys):
     _as_the_app(monkeypatch, project)
     _started(monkeypatch)

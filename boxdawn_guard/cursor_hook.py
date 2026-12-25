@@ -144,14 +144,30 @@ FIXED_LINES = (f'& (Get-Content -Encoding UTF8 "$HOME\\.cursor\\{_DATA}\\{PROGRA
                f'"$(cat "$HOME/.cursor/{_DATA}/{PROGRAM_FILE}")" cursor-undo')
 
 
+_went_on = False  # this call's line was the fixed one and was let on (`decide`): no snapshot for it
+
+
+def _is_fixed(command: str) -> bool:
+    """Spaces, tabs and line ends around it only: `str.strip` alone takes characters a shell does not."""
+    return command.strip(" \t\r\n") in FIXED_LINES
+
+
 def _write_program() -> bool:
     """This program's path into `PROGRAM_FILE`. Written at `sessionStart` and again each time the fixed line
-    comes, just before it runs: the app's own file tools pass no hook, so the agent may have changed it."""
+    comes, just before it runs: the app's own file tools pass no hook, so the agent may have changed it.
+    Put in place whole (`os.replace`): never through a link to another file, never half written."""
+    path = os.path.join(data_dir(), PROGRAM_FILE)
+    new = f"{path}.{os.getpid()}.new"
     try:
         os.makedirs(data_dir(), exist_ok=True)
-        with open(os.path.join(data_dir(), PROGRAM_FILE), "w", encoding="utf-8", newline="\n") as f:
+        with open(new, "x", encoding="utf-8", newline="\n") as f:
             f.write(_program() + "\n")
+        os.replace(new, path)
     except OSError:
+        try:
+            os.unlink(new)
+        except OSError:
+            pass
         return False
     return True
 
@@ -176,7 +192,7 @@ def _snapshot(payload: dict, out: dict, room: float) -> None:
                             {"before": command[:200], "session": payload.get("conversation_id")})
         return
     from boxdawn_guard.copilot_hook import _quoted
-    if command.strip() in FIXED_LINES or command.strip() == _list_line(project) or re.fullmatch(
+    if _went_on or command.strip() == _list_line(project) or re.fullmatch(
             re.escape(_list_line()) + r" restore [0-9]+ " + re.escape(_quoted(project)), command.strip()):
         return  # this hook's own lines, letter for letter: the list changes nothing, going back takes its own
     os.environ["CLAUDE_PROJECT_DIR"] = project  # `undo.project_of` reads it first
@@ -242,6 +258,8 @@ def _verdict(out: dict | None) -> tuple[str | None, str | None]:
 
 
 def decide(payload: dict) -> dict:
+    global _went_on
+    _went_on = False
     event = payload.get("hook_event_name")
     if event not in ("beforeShellExecution", "beforeReadFile"):
         return _answer("allow")
@@ -268,7 +286,8 @@ def decide(payload: dict) -> dict:
         return _answer("deny", "Boxdawn guard: " + command_hook._said(
             [copilot_hook.SWITCH.format(*_SWITCH_WORDS),
              copilot_hook.SWITCH_BY_HAND.format(*_SWITCH_WORDS)], ()))
-    if command.strip() in FIXED_LINES and _write_program():
+    _went_on = _is_fixed(command) and _write_program()
+    if _went_on:
         return _answer("allow")  # the skill's own line: it prints the list, from the program just written
 
     def judge(shell: str) -> tuple[str, dict, frozenset]:
