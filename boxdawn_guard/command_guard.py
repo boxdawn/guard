@@ -1793,10 +1793,10 @@ _MKTEMP = re.compile(r"\bmktemp\b")
 # The asks that are about a file written, copied or moved to: the ones the `mktemp` reading may take away.
 _WRITES_ASKED = frozenset({"redirect.runtime", "redirect.outside", "cp.outside", "mv.outside", "sed.outside",
                            "unzip.outside", "tar.outside"})
-# `f=$(mktemp)`, `d="$(mktemp -d)"`, `-q`, `-t name`: an assignment that is a whole command word, whose value
+# `f=$(mktemp)`, `d="$(mktemp -d)"`, `-q`, `-t name.XXX` (without the X's GNU `mktemp` makes nothing): an assignment that is a whole command word, whose value
 # is that and no more. No template (`mktemp x.XXXX` makes the file where the line is) and no `-p`, `--tmpdir`.
 _MKTEMP_GIVEN = re.compile(
-    r"""(^|[\s;&|({])([A-Za-z_]\w*)=("?)\$\(mktemp(?:[ \t]+-[dq]+)*(?:[ \t]+-t[ \t]+(?!-)[\w.-]+)?[ \t]*\)\3(?=[\s;&|)}]|$)""")
+    r"""(^|[\s;&|({])([A-Za-z_]\w*)=("?)\$\(mktemp(?:[ \t]+-[dq]+)*(?:[ \t]+-t[ \t]+(?!-)[\w.-]*XXX[\w.-]*)?[ \t]*\)\3(?=[\s;&|)}]|$)""")
 
 
 def _mktemp_named(command: str, known_env: dict[str, str] | None) -> Optional[str]:
@@ -1807,7 +1807,12 @@ def _mktemp_named(command: str, known_env: dict[str, str] | None) -> Optional[st
     None (nothing is read anew) when `mktemp` is on the line in any other way (a function or an alias of that
     name, a template, `-p`), or the line names `TMPDIR` or `PATH`: then `mktemp` may not be that program, or
     may not make its file there."""
-    if re.search(r"\b(?:TMPDIR|PATH)\b", command):
+    # As the shell has the words: `TMP''DIR`, `mk\temp` and `TMP${e}DIR` are those names. A name put together
+    # from values (`export $a$b=…`) cannot be read here at all.
+    plain = re.sub(r"""['"\\]""", "", command)
+    bare = re.sub(r"\$\{[^}]*\}|\$\w+", "", plain)
+    if re.search(r"\b(?:TMPDIR|PATH)\b", plain) or re.search(r"\b(?:TMPDIR|PATH)\b", bare) or len(_MKTEMP.findall(bare)) != len(_MKTEMP.findall(command)) \
+            or re.search(r"\b(?:export|declare|typeset|readonly|local|env)\b[^;&|\n]*\$[^=;&|\n]*=", command):
         return None
     folder = ((known_env or {}).get("TMPDIR") or "/tmp").rstrip("/\\") or "/"
     if "'" in folder or "\n" in folder:

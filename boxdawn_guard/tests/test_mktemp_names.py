@@ -20,7 +20,7 @@ QUIET = [
     'D=$(mktemp -d); sed "s#./out/#$D/#" cfg.yaml > "$D/cfg.yaml"; cat "$D/cfg.yaml"',
     'tmp="$(mktemp)"; echo x > "$tmp"; wc -l "$tmp"',
     'A=$(mktemp -d); B=$(mktemp -d); echo x > "$A/a"; cp "$A/a" "$B/b"',
-    'd=$(mktemp -d -t build); echo x > "$d/log"',
+    'd=$(mktemp -d -t build.XXXXXX); echo x > "$d/log"',
     'f=$(mktemp -q); git diff > "$f"',
     'out=$(mktemp)\ncat > "$out" <<\'EOF\'\nhello\nEOF\nwc -c "$out"',
 ]
@@ -55,6 +55,15 @@ def test_it_is_asked_about_where_the_temp_folder_named_is_none(command):
     "alias mktemp='echo ~/.bashrc'; f=$(mktemp); echo x > $f",
     "PATH=/tmp/evil:$PATH; f=$(mktemp); echo x > $f",
     "f=$(command mktemp ~/.bashrc.XXXX); echo x > $f",
+    # those names as the shell has them, not as they are written
+    "export TMP''DIR=/home/me/.ssh; f=$(mktemp); echo k > $f",
+    'declare -x "TMP""DIR"=/home/me/.ssh; f=$(mktemp); echo k > $f',
+    "export TMP\\DIR=/home/me/.ssh; f=$(mktemp); echo k > $f",
+    "export TMP${e}DIR=/home/me/.ssh; f=$(mktemp); echo k > $f",
+    "a=TMP; b=DIR; export $a$b=/home/me/.ssh; f=$(mktemp); echo k > $f",
+    ": ${TMPDIR:=~/.ssh}; f=$(mktemp); echo k > $f",
+    "function mk\\temp { echo ~/.bashrc; }; f=$(mktemp); echo x > $f",
+    "d=$(mktemp -d -t build); echo x > $d/home/me/.bashrc",
     # the value is more than the file, or the name gets another
     "f=$(mktemp -d)/../../etc/passwd; echo x > $f",
     "d=$(mktemp -d); echo x > $d/../../etc/passwd",
