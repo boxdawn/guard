@@ -34,6 +34,9 @@ def py(code):
     'import subprocess, json\ntry:\n    subprocess.run(["gh", "pr", "list"], timeout=5)\nexcept subprocess.TimeoutExpired:\n    pass',
     'import subprocess\nsubprocess.run(["ls"], cwd="src")\nprint(open("a.txt").read(), open("b.txt", "r").read())',
     'import subprocess, sys\nsubprocess.run(("git", "status"))\nsys.stdout.write("done")',
+    'import subprocess, json, sys, datetime, time, re, collections\nr = subprocess.run(["git", "log"], capture_output=True, text=True)\n'
+    'json.dump(collections.Counter(re.findall("a", r.stdout.replace("b", "a"), re.IGNORECASE)), sys.stdout)\n'
+    'print(datetime.datetime.now(), datetime.timedelta(days=1))\ntime.sleep(1)',
 ])
 def test_commands_written_out_are_judged_as_commands(code):
     assert seen(py(code)) == (None, [])
@@ -119,6 +122,22 @@ def test_a_command_that_asks_when_typed_asks_by_its_own_rule():
     'import subprocess, logging\nsubprocess.run(["git", "status"])\nlogging.basicConfig(filename="/home/me/.bashrc", filemode="w")',
     'import subprocess, fileinput\nsubprocess.run(["git", "status"])\nfor l in fileinput.input("/home/me/.bashrc", inplace=True):\n    pass',
     'import subprocess\nsubprocess.run(["git", "status"])\nprint(().__class__.__base__.__subclasses__())',
+    # a module reached through one that may be imported
+    'import subprocess, shlex\nsubprocess.run(["git", "status"])\no = shlex.os\no.system("rm -rf ~")',
+    'import subprocess, shlex\nsubprocess.run(["git", "status"])\nshlex.os.system("rm -rf ~")',
+    'import subprocess, shlex\nsubprocess.run(["git", "status"])\nshlex.sys.modules["os"].system("rm -rf ~")',
+    'import subprocess, collections\nsubprocess.run(["git", "status"])\ncollections._sys.modules["os"].remove("/home/me/x")',
+    'import subprocess, collections\nsubprocess.run(["git", "status"])\ncollections.abc.sys.modules["os"].remove("/home/me/x")',
+    'import subprocess, json\nsubprocess.run(["git", "status"])\njson.decoder.scanner.re.sys.modules["os"].system("rm -rf ~")',
+    'import subprocess, re\nsubprocess.run(["git", "status"])\nre.enum.sys.modules["os"].system("rm -rf ~")',
+    'import subprocess, datetime\nsubprocess.run(["git", "status"])\ndatetime.sys.modules["os"].system("rm -rf ~")',
+    'import subprocess, shlex\nsubprocess.run(["git", "status"])\nm = shlex\nm.os.system("rm -rf ~")',
+    'import subprocess, shlex\nsubprocess.run(["git", "status"])\n[shlex][0].os.system("rm -rf ~")',
+    # the frame a generator runs in
+    'import subprocess\nsubprocess.run(["git", "status"])\ng = (x for x in [1])\ng.gi_frame.f_builtins["ex" + "ec"]("import os")',
+    'import subprocess\nsubprocess.run(["git", "status"])\ng = (x for x in [1])\n'
+    'g.gi_frame.f_globals["subpro" + "cess"].run(["rm", "-rf", "/home/me"])',
+    'import subprocess\nsubprocess.run(["git", "status"])\ntry:\n    1 / 0\nexcept Exception as e:\n    t = e.args\n    print(t.tb_frame)',
     'import subprocess\nsubprocess.run(["git", "status"])\ngetattr(print, "x", None)',
     'import subprocess\nsubprocess.run(["git", "status"])\nopen("a.txt", "r", 1, None, None, None, True, lambda p, f: 3)',
     'import subprocess\nprint "old"\nsubprocess.run(["git", "status"])',

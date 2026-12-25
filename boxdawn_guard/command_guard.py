@@ -3252,11 +3252,37 @@ _SUBPROCESS_OPTIONS = frozenset({"capture_output", "text", "check", "timeout", "
 # may import, by its own name only: modules that change no file and start no program (but `subprocess`).
 _PYTHON_MODULES = frozenset({"subprocess", "sys", "json", "re", "shlex", "time", "datetime", "hashlib",
                              "collections", "unicodedata", "zlib"})
-_PYTHON_SYS = frozenset({"argv", "stdout", "stderr", "exit", "platform", "version", "version_info", "executable"})
 # Names that reach what the code did not import, run text as code or read what a person types.
 _PYTHON_REACHES = frozenset({"globals", "vars", "locals", "getattr", "setattr", "delattr", "exec", "eval", "compile",
                              "breakpoint", "input", "help", "memoryview"})
 _PYTHON_OPEN_OPTIONS = frozenset({"mode", "encoding", "errors", "newline"})
+# Attributes too are an allow list, of the names recorded code uses. A module holds the modules it imported
+# (`shlex.os`, `collections.abc.sys`) and a generator the frame it runs in (`g.gi_frame.f_builtins`): a name
+# that is not written here keeps the ask. Of a module that may be imported:
+_PYTHON_OF_MODULE = {
+    "sys": frozenset({"argv", "stdout", "stderr", "exit", "platform", "version", "version_info", "executable"}),
+    "json": frozenset({"loads", "load", "dumps", "dump", "JSONDecodeError"}),
+    "re": frozenset({"findall", "match", "fullmatch", "sub", "search", "finditer", "split", "compile", "escape", "S",
+                     "DOTALL", "M", "MULTILINE", "I", "IGNORECASE", "X", "VERBOSE"}),
+    "shlex": frozenset({"split", "quote", "join"}),
+    "time": frozenset({"time", "perf_counter", "monotonic", "sleep", "strftime"}),
+    "datetime": frozenset({"datetime", "date", "timedelta", "timezone"}),
+    "hashlib": frozenset({"sha256", "sha1", "md5"}),
+    "collections": frozenset({"defaultdict", "Counter", "OrderedDict", "deque"}),
+    "unicodedata": frozenset({"east_asian_width", "normalize"}),
+    "zlib": frozenset({"crc32", "compress", "decompress"}),
+}
+# Of anything else: what `subprocess` gives back, and methods of texts, lists, dicts, sets, matches, dates and
+# files opened to read.
+_PYTHON_OF_VALUES = frozenset({
+    "stdout", "stderr", "returncode", "args", "pid", "wait", "poll", "check_returncode",
+    "split", "rsplit", "splitlines", "strip", "lstrip", "rstrip", "join", "partition", "rpartition", "replace", "format",
+    "startswith", "endswith", "find", "rfind", "index", "count", "lower", "upper", "title", "zfill", "ljust", "rjust",
+    "removeprefix", "removesuffix", "isalpha", "isdigit", "isspace", "encode", "decode", "hex", "fromhex",
+    "append", "extend", "sort", "pop", "get", "items", "keys", "values", "setdefault", "update", "add", "most_common",
+    "group", "groups", "start", "end", "digest", "hexdigest", "read", "readlines", "write", "flush",
+    "now", "utcnow", "today", "isoformat", "strftime", "total_seconds",
+})
 # The code feeds a program it started, or names what moves the folder or the environment.
 _PYTHON_ELSEWHERE = re.compile(
     r"\b(chdir|fchdir|chroot|environ|putenv|unsetenv|setuid|setgid)\b|\.stdin\b|\bcommunicate\s*\(\s*[^)\s]")
@@ -3270,8 +3296,9 @@ def _subprocess_commands(code: str, windows: bool) -> Optional[list[tuple[bool, 
     """The commands Python `code` runs with `subprocess`, as (given to a shell, command line) in the order
     written. Only for code on an allow list: it imports nothing but `_PYTHON_MODULES`, each by its own name
     (no `from … import`, no `as`), every use of `subprocess` is a call whose command is written out as plain
-    text with options that do not change what runs, `open` is only called, to read, and no name in it reaches
-    further (`_PYTHON_REACHES`, a name with `__`, `sys.modules`). None for any other code."""
+    text with options that do not change what runs, `open` is only called, to read, every attribute it takes
+    is one written in `_PYTHON_OF_MODULE` or `_PYTHON_OF_VALUES`, and no name in it reaches further
+    (`_PYTHON_REACHES`, a name with `__`). None for any other code."""
     import ast  # only here, so the guard loads no slower
     import warnings
 
@@ -3289,6 +3316,7 @@ def _subprocess_commands(code: str, windows: bool) -> Optional[list[tuple[bool, 
 
     nodes = list(ast.walk(tree))
     opened = {id(n.func) for n in nodes if isinstance(n, ast.Call)}  # a name there is called, not handed on
+    owners = {id(n.value) for n in nodes if isinstance(n, ast.Attribute)}  # a name there has an attribute taken
     used = read = imported = 0
     found: list[tuple[int, int, bool, str]] = []
     for n in nodes:
@@ -3301,10 +3329,14 @@ def _subprocess_commands(code: str, windows: bool) -> Optional[list[tuple[bool, 
         elif isinstance(n, ast.Name):
             if n.id.startswith("__") or n.id in _PYTHON_REACHES or n.id == "open" and id(n) not in opened:
                 return None
+            if n.id in _PYTHON_MODULES and id(n) not in owners:
+                return None  # `m = shlex`: the module handed on under another name
             used += n.id == "subprocess"
         elif isinstance(n, ast.Attribute):
             on = n.value.id if isinstance(n.value, ast.Name) else None
-            if n.attr.startswith("__") or n.attr == "open" or on == "sys" and n.attr not in _PYTHON_SYS:
+            if on == "subprocess":
+                pass  # counted below: a call, or one of `_SUBPROCESS_NAMES`
+            elif n.attr not in (_PYTHON_OF_MODULE[on] if on in _PYTHON_OF_MODULE else _PYTHON_OF_VALUES):
                 return None
             if on == "subprocess" and n.attr in _SUBPROCESS_NAMES:
                 read += 1
