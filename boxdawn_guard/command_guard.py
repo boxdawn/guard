@@ -1762,6 +1762,8 @@ def _whole_words(text: str) -> Optional[str]:
 
 def _evaluate_as_cut(command: str, *, cwd: str, home: str, rules: CommandRules,
                      unattended: bool, known_env: dict[str, str] | None) -> Verdict:
+    line = _LINE_TIME.get()
+    start = len(line.later) if line else 0
     verdict = _evaluate_folded(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                known_env=known_env)
     kw = dict(cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
@@ -1769,9 +1771,16 @@ def _evaluate_as_cut(command: str, *, cwd: str, home: str, rules: CommandRules,
     # what it writes, it is read with that file's path in the name's place, and that reading is the verdict.
     if verdict.findings and _MKTEMP.search(command) and all(
             f.level == "ask" and f.rule in _WRITES_ASKED for f in verdict.findings):
-        verdict = _another_reading(
-            verdict, command, lambda c: _mktemp_named(c, known_env), _TOO_LONG,
-            joined=lambda first, named: replace(named, grep_ends=first.grep_ends, commits=first.commits), **kw)
+        before = len(line.later) if line else 0
+        alone: list = []
+
+        def named_alone(first: Verdict, named: Verdict) -> Verdict:
+            alone.append(True)
+            return replace(named, grep_ends=first.grep_ends, commits=first.commits)
+        verdict = _another_reading(verdict, command, lambda c: _mktemp_named(c, known_env), _TOO_LONG,
+                                   joined=named_alone, **kw)
+        if alone and line:
+            del line.later[start:before]  # what the first reading put off is of the line without the path
     # The line is read once more for each of these, as the shell runs it; each reading only adds.
     # `time D=x` sets D for the rest of the line, as `D=x` does: read with that `time` taken out.
     if _strength(verdict) != _strength_most and _TIMED.search(command):
@@ -1797,7 +1806,7 @@ _WRITES_ASKED = frozenset({"redirect.runtime", "redirect.outside", "cp.outside",
 # is that and no more. No template (`mktemp x.XXXX` makes the file where the line is) and no `-p`, `--tmpdir`,
 # `-t` (`-t name` without X's makes nothing with GNU `mktemp`, and the name is left empty).
 _MKTEMP_GIVEN = re.compile(
-    r"""(^|[\s;&|({])([A-Za-z_]\w*)=("?)\$\(mktemp(?:[ \t]+-[dq]+)*[ \t]*\)\3(?=[\s;&|)}]|$)""")
+    r"""(^|[\s;&|({])([A-Za-z_]\w*)=("?)\$\(mktemp((?:[ \t]+-[dq]+)*)[ \t]*\)\3(?=[\s;&|)}]|$)""")
 
 
 def _mktemp_named(command: str, known_env: dict[str, str] | None) -> Optional[str]:
@@ -1809,11 +1818,13 @@ def _mktemp_named(command: str, known_env: dict[str, str] | None) -> Optional[st
     name, a template, `-p`), or the line names `TMPDIR` or `PATH`: then `mktemp` may not be that program, or
     may not make its file there."""
     # As the shell has the words: `TMP''DIR`, `mk\temp` and `TMP${e}DIR` are those names. A name put together
-    # from values (`export $a$b=…`) cannot be read here at all.
-    plain = re.sub(r"""['"\\]""", "", command)
+    # from values or by braces (`export $a$b=…`, `export TMP{DIR,}=…`) cannot be read here at all.
+    joined = command.replace("\\\n", "")  # a line continued in a word
+    plain = re.sub(r"""['"\\]""", "", joined)
     bare = re.sub(r"\$\{[^}]*\}|\$\w+", "", plain)
-    if re.search(r"TMPDIR|PATH", plain) or re.search(r"TMPDIR|PATH", bare) or len(_MKTEMP.findall(bare)) != len(_MKTEMP.findall(command)) \
-            or re.search(r"\b(?:export|declare|typeset|readonly|local|env)\b[^;&|\n]*\$[^=;&|\n]*=", command):
+    if re.search(r"TMPDIR|PATH", plain) or re.search(r"TMPDIR|PATH", bare) \
+            or len(_MKTEMP.findall(bare)) != len(_MKTEMP.findall(command)) \
+            or re.search(r"\b(?:export|declare|typeset|readonly|local|env)\b[^;&|\n]*[${][^=;&|\n]*=", joined):
         return None
     folder = ((known_env or {}).get("TMPDIR") or "/tmp").rstrip("/\\") or "/"
     if "'" in folder or "\n" in folder:
@@ -1821,11 +1832,15 @@ def _mktemp_named(command: str, known_env: dict[str, str] | None) -> Optional[st
     made = 0
 
     def named(m: re.Match) -> str:
-        nonlocal made
+        nonlocal made, file_gone_into
         made += 1
+        # A file, not a folder (no `-d`): `$f/x` is written only when `mktemp` made nothing and `$f` is empty.
+        if "d" not in m[4] and re.search(r"\$\{?" + m[2] + r"\}?[\"']*/", command):
+            file_gone_into = True
         return f"{m[1]}{m[2]}='{folder}/tmp.boxdawn{made}'"
+    file_gone_into = False
     text = _MKTEMP_GIVEN.sub(named, command)
-    return text if made and made == len(_MKTEMP.findall(command)) else None
+    return text if made and made == len(_MKTEMP.findall(command)) and not file_gone_into else None
 
 
 def _braces_first(command: str) -> Optional[tuple[str, str]]:

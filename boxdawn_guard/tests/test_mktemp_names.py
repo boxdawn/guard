@@ -21,6 +21,7 @@ QUIET = [
     'tmp="$(mktemp)"; echo x > "$tmp"; wc -l "$tmp"',
     'A=$(mktemp -d); B=$(mktemp -d); echo x > "$A/a"; cp "$A/a" "$B/b"',
     'f=$(mktemp -q); git diff > "$f"',
+    'f=$(mktemp); uv run pytest > "$f"; tail -3 "$f"',
     'out=$(mktemp)\ncat > "$out" <<\'EOF\'\nhello\nEOF\nwc -c "$out"',
 ]
 
@@ -61,6 +62,17 @@ def test_it_is_asked_about_where_the_temp_folder_named_is_none(command):
     "export TMP${e}DIR=/home/me/.ssh; f=$(mktemp); echo k > $f",
     "a=TMP; b=DIR; export $a$b=/home/me/.ssh; f=$(mktemp); echo k > $f",
     ": ${TMPDIR:=~/.ssh}; f=$(mktemp); echo k > $f",
+    "export TMP{DIR,}=/home/me/.ssh; f=$(mktemp); echo k > $f",
+    "export {TMP,}DIR=/home/me/.ssh; f=$(mktemp); echo k > $f",
+    "export P{ATH,}=/tmp/evil; f=$(mktemp); echo k > $f",
+    "export TMP\\\nDIR=/home/me/.ssh; f=$(mktemp); echo k > $f",
+    # a file gone into: written only when `mktemp` made nothing
+    "f=$(mktemp); echo k > $f/home/me/.bashrc",
+    'f=$(mktemp); echo k > "${f}"/home/me/.bashrc',
+    # a name the shell sets
+    "f=$(mktemp); coproc f { cat; }; echo x > $f",
+    "f=$(mktemp); wait -p f; echo x > $f",
+    "f=$(mktemp); exec {f}>/dev/null; echo x > $f",
     "function mk\\temp { echo ~/.bashrc; }; f=$(mktemp); echo x > $f",
     "d=$(mktemp -d -t build); echo x > $d/home/me/.bashrc",
     'd=$(mktemp -d -t build.XXXXXX); echo x > "$d/log"',
