@@ -381,8 +381,13 @@ def test_a_line_changing_the_data_folder_is_refused(monkeypatch, capsys, tmp_pat
 
 def test_the_data_folder_is_held_in_the_app_only(monkeypatch, tmp_path):
     # Another host's guard, with the same folder on the line: its own rules, not this one.
-    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", os.path.join(os.path.expanduser("~"), ".cursor", "boxdawn-guard"))
+    home = str(tmp_path / "home")  # not this machine's: the judging keeps a record in the data folder
+    os.makedirs(os.path.join(home, ".cursor"))
+    monkeypatch.setenv("HOME", home)
+    monkeypatch.setenv("USERPROFILE", home)
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", os.path.join(home, ".cursor", "boxdawn-guard"))
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_UNDO", "false")
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG", "false")
     line = "touch ~/.cursor/boxdawn-guard/undo-off"
     for host in (None, "gemini", "agy"):
         if host:

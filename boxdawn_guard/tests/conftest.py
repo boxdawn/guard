@@ -14,6 +14,26 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "shipped_hook_budget: keep undo's own HOOK_BUDGET for this test")
 
 
+_HOME_DATA = os.path.join(os.path.expanduser("~"), ".cursor", "boxdawn-guard")  # read before any test changes HOME
+
+
+def _home_data() -> list | None:
+    if not os.path.isdir(_HOME_DATA):
+        return None
+    return sorted((os.path.relpath(os.path.join(at, name), _HOME_DATA), os.path.getsize(os.path.join(at, name)))
+                  for at, _, names in os.walk(_HOME_DATA) for name in names)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _nothing_written_to_this_machines_home():
+    """Grok Build desktop's data folder is a fixed place in the home folder, not one a host hands over: a test
+    that reaches it (a hook run without `data_dir` changed, the real path put in `CLAUDE_PLUGIN_DATA`) leaves
+    records there that the installed guard then reads. The run fails if the folder is not as it was."""
+    before = _home_data()
+    yield
+    assert _home_data() == before, f"a test wrote to {_HOME_DATA}"
+
+
 @pytest.fixture(autouse=True)
 def _no_settings_of_this_machine(tmp_path_factory, monkeypatch):
     place = tmp_path_factory.mktemp("settings")
