@@ -36,7 +36,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from glob import escape as glob_escape, iglob
 from itertools import islice
-from typing import Callable, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
@@ -68,7 +68,27 @@ _LONE_EQ = re.compile(r"(?:(?<=[ \t\f\v])|(?<=\\\n)|(?<=\\\r\n))(==|=~)(?=[ \t\f
 _HEREDOC = re.compile(r"<<(?!<)")
 
 
+# The trees of the texts parsed for the line being judged (`evaluate`), by text: a line is read many
+# times over, and each reading parses the same few texts. A tree is never changed once made.
+_PARSED: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("bdx_parsed", default=None)
+
+
 def _parse(text: str):
+    return _once("", text, lambda: _parse_anew(text))
+
+
+def _once(what: str, text: str, made: Callable[[], Any]) -> Any:
+    """`made()`, which `text` alone decides, made once for the line being judged (`_PARSED`)."""
+    parsed = _PARSED.get()
+    if parsed is None:
+        return made()
+    key = (what, text)
+    if key not in parsed:
+        parsed[key] = made()
+    return parsed[key]
+
+
+def _parse_anew(text: str):
     if not _HEREDOC.search(text):
         text = _LONE_EQ.sub(lambda m: "\\" + m.group(1)[1], text)  # `==` -> `\=`, `=~` -> `\~`
     data = text.encode("utf-8")
@@ -530,6 +550,10 @@ def _unread_in(data: bytes, at: int, stop: int, read: dict, string: bool = False
 def _expansions_written(text: str) -> Optional[str]:
     """`text` with each expansion the grammar does not read (`_expansions_unread`) written so that it does; None
     when they nest deeper than this guard reads."""
+    return _once("written", text, lambda: _expansions_written_anew(text))
+
+
+def _expansions_written_anew(text: str) -> Optional[str]:
     for _ in range(_EXPANSION_FIXES_MOST):
         root = _parse(text).root_node
         edits = _expansions_unread(root)
@@ -1508,9 +1532,14 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
 
     `started`: when the hook started (`hook_time.started`; now when not given). The line is
     decided within `hook_time.LINE_SECONDS` of it: past that, it is asked about (`_in_time`)."""
-    return _in_time(lambda: _evaluate(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
-                                      known_env=known_env), started, unattended,
-                    ("Bash", command, cwd, home, unattended))
+    token = _PARSED.set({}) if _PARSED.get() is None else None  # a line judged inside another shares its trees
+    try:
+        return _in_time(lambda: _evaluate(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                          known_env=known_env), started, unattended,
+                        ("Bash", command, cwd, home, unattended))
+    finally:
+        if token is not None:
+            _PARSED.reset(token)
 
 
 def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -3369,7 +3398,7 @@ class _Judge:
             for rows in (self.reasons, self.findings, self.places):
                 rows[said:] = [rows[i] for i in keep]
         if text in self.parse_errors and "`" in text and "#" in text and self._rereads_here(depth):
-            cut = _backtick_comments_out(text)
+            cut = _once("comments out", text, lambda: _backtick_comments_out(text))
             if cut is not None and not _noted(_COMMENT_READING):
                 # a comment inside backticks ends there for bash (`` echo `# x`; rm … ``), where the grammar reads
                 # it to the end of the line and loses what follows: the line read once more with it taken out
@@ -3589,7 +3618,8 @@ class _Judge:
             _WHOLE_UNSURE.get().append(True)
         if root.has_error:
             self.parse_errors.add(given)  # `run`: read once more without comments in backticks
-        if ("$" in text or "`" in text or "\\" in text) and _expansions_unread(root):
+        if ("$" in text or "`" in text or "\\" in text) \
+                and _once("unread", text, lambda: bool(_expansions_unread(root))):
             self.unread.add(given)  # `run`: read once more with them written so that the grammar reads them
         if root.has_error or (_HEREDOC.search(text) and _LONE_EQ.search(text)) or _folds(root) \
                 or _grammar_misreads(root):
@@ -3610,7 +3640,7 @@ class _Judge:
                 self.flag("ask", "source.script", reason)
             else:
                 self.flag("ask", "eval.runtime", reason)
-        if depth == 0 and _rare(found.plain):  # what judging these misses is asked about
+        if depth == 0 and _once("rare", found.plain, lambda: _rare(found.plain)):  # what judging these misses is asked about
             self.flag("ask", "eval.runtime", _RARE_FLOOR)
         for pattern in found.patterns:  # `${x%$(…)}`: the command in the pattern runs
             self.run(': "' + pattern + '"', depth + 1)
