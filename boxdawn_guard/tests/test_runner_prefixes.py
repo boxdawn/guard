@@ -92,9 +92,30 @@ def test_what_the_others_found_stays(command, monkeypatch):
 
 
 def test_a_line_without_one_is_not_read_again(monkeypatch):
-    monkeypatch.setattr(command_guard, "_judged_later", lambda verdict, line, off: pytest.fail("read again") if line.later else verdict)
+    monkeypatch.setattr(command_guard, "_judged_later", lambda verdict, line: pytest.fail("read again") if line.later else verdict)
     for command in ("rm -rf ~", "uv sync", "uv run", "echo uv run x", "git push"):
         seen(command)
+
+
+@pytest.mark.parametrize("command", ["declare F=.env; cat $F; uv run dropdb app", "bash -c 'uv run dropdb app'; declare F=.env; cat $F"])
+def test_it_is_the_last_of_the_judgements_put_off(command, monkeypatch):
+    put_off, read_in = [], []
+    real, real_run = command_guard._judged_without, command_guard._Judge._env_run
+
+    def judged_without(judged, off):
+        if not off and not command_guard._reads_env_runs():
+            put_off.append(isinstance(judged, command_guard._Last))
+        return real(judged, off)
+
+    def env_run(self, *a):
+        read_in.append((command_guard._reads_env_runs(), len(put_off)))
+        return real_run(self, *a)
+
+    monkeypatch.setattr(command_guard, "_judged_without", judged_without)
+    monkeypatch.setattr(command_guard._Judge, "_env_run", env_run)
+    assert seen(command) == ("ask", ["db.reset", "secret.read"])
+    assert put_off == [False, True]
+    assert {now for now, _ in read_in} == {False, True} and all(now == (done == 2) for now, done in read_in)
 
 
 def test_should_this_reading_fail_the_others_stand(monkeypatch):
