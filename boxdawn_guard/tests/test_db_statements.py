@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import time
 
 import pytest
@@ -76,6 +77,14 @@ def test_a_where_of_another_statement_does_not_count(command):
 ])
 def test_with_its_own_where_it_gets_no_decision(command):
     assert rules(command)[0] is None
+
+
+@pytest.mark.parametrize("text", ["DELETE FROM t " + "[" * 50000, "DELETE FROM t " + "[] " * 20000 + "[ ' " * 20000 + "WHERE a = 1"])
+def test_many_brackets_never_closed_are_looked_ahead_for_once(text):
+    pattern = next(p for p in default_command_rules().db_destructive if "delete" in p)
+    began = time.perf_counter()
+    assert re.search(pattern, text, flags=re.I) if "WHERE" not in text else not re.search(pattern, text, flags=re.I)
+    assert time.perf_counter() - began < 2
 
 
 @pytest.mark.parametrize("piece", ["DELETE FROM t 'x' ", "DELETE FROM t /* a */ - b / c [d] ", "DELETE FROM t /* a ' [ - "])

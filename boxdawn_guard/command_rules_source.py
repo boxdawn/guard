@@ -84,8 +84,12 @@ def default_command_rules() -> CommandRules:
             r"\btruncate\b",
             # Its own `where`: up to the `;` that ends it. A quoted text or name ('…', "…", `…`, […]) and a
             # comment (/* … */, -- …) are stepped over whole: a `;` or a `where` in one is neither.
-            r"""\bdelete\s+from\b(?!(?:[^;'"`\[/-]|'[^']*'|"[^"]*"|`[^`]*`|\[[^\]]*\]|\[(?![^\]]*\])"""
-            r"""|/\*(?:[^*]|\*(?!/))*\*/|/(?!\*)|--[^\n]*(?:\n|$)|-(?!-))*?\bwhere\b)""",
+            # A `[` with no `]` after it is a letter like any other, and so is every `[` after it: looked
+            # ahead for once, not at each.
+            r"""\bdelete\s+from\b(?!(?:[^;'"`\[/-]|'[^']*'|"[^"]*"|`[^`]*`|\[[^\]]*\]"""
+            r"""|/\*(?:[^*]|\*(?!/))*\*/|/(?!\*)|--[^\n]*(?:\n|$)|-(?!-))*?"""
+            r"""(?:\[(?![^\]]*\])(?:[^;'"`/-]|'[^']*'|"[^"]*"|`[^`]*`"""
+            r"""|/\*(?:[^*]|\*(?!/))*\*/|/(?!\*)|--[^\n]*(?:\n|$)|-(?!-))*?)?\bwhere\b)""",
             r"\bflushall\b", r"\bflushdb\b",
             r"\bdropDatabase\s*\(", r"\.drop\s*\(",
             r"\bdelete(Many)?\s*\(\s*\{\s*\}\s*\)",
