@@ -1243,8 +1243,8 @@ class _TooLong(BaseException):
 class _LineTime:
     deadline: float
     found: list  # the verdicts of the readings judged so far, one cut short included
-    # The judgements with wider values put off until every other reading of the line is done (`_judged_twice`,
-    # `_judged_later`): each with whether it is of the folded reading (`_FOLD`), and of a line rewritten.
+    # The judgements put off until every other reading of the line is done (`_judged_twice`, `_judged_later`): each
+    # with whether it is of the folded reading (`_FOLD`), and of a line rewritten, and the readings it leaves out.
     later: list = field(default_factory=list)
 
 
@@ -1276,7 +1276,7 @@ def _time_left(most: float) -> float:
 @dataclass
 class _Rounds:
     judged: dict = field(default_factory=dict)  # the call -> its verdict, what it put off, times it was cut short
-    last: bool = False
+    off: Optional[frozenset] = None  # of `_PUT_OFF`, the judgements this round does; None: the first round, none
 
 
 _ROUNDS: contextvars.ContextVar[Optional[_Rounds]] = contextvars.ContextVar("bdx_rounds", default=None)
@@ -1284,35 +1284,43 @@ _ROUNDS: contextvars.ContextVar[Optional[_Rounds]] = contextvars.ContextVar("bdx
 
 def wider_last(read: Callable[[], list]) -> list:
     """`read()`, a host's judging of one command in several calls of `evaluate` and `evaluate_powershell` (two
-    shells, a line written two ways), with the readings with wider values done after all of them: the calls share
-    the hook's time, and what one of them finds without those readings must not wait for another's. Where a call
-    put some off and none is a deny, `read` is called again: each call then gives what it gave, with what those
-    readings add."""
+    shells, a line written two ways), with the readings each puts off done after all of them, in the order
+    of `_PUT_OFF`: the calls share the hook's time, and what one of them finds without those readings must not wait
+    for another's. Where a call put some off and none is a deny, `read` is called again for each of `_PUT_OFF`:
+    each call then gives what it gave, with what those readings add."""
     rounds = _Rounds()
     token = _ROUNDS.set(rounds)
     try:
         out = read()
-        judged = [(v, later) for v, later, _ in rounds.judged.values() if v is not None]
-        if any(_strength(v) == _strength_most for v, _ in judged) or not any(later for _, later in judged):
-            return out
-        rounds.last = True
-        try:
-            return read()
-        except Exception:  # noqa: BLE001 - this round only adds; it never costs what the first one decided
-            return out
+        for off in _PUT_OFF:
+            judged = [(v, later) for v, later, _ in rounds.judged.values() if v is not None]
+            if any(_strength(v) == _strength_most for v, _ in judged):
+                break
+            if not any(entry[3] == off for _, later in judged for entry in later):
+                continue
+            rounds.off = off
+            try:
+                out = read()
+            except Exception:  # noqa: BLE001 - this round only adds; it never costs what the first one decided
+                break
+        return out
     finally:
         _ROUNDS.reset(token)
 
 
-def _judged_later(verdict: Verdict, line: _LineTime) -> Verdict:
-    """`verdict`, what every other reading of the line found, with what the judgements put off add to it."""
-    for judged, fold, rewritten in sorted(line.later, key=lambda put_off: isinstance(put_off[0], _Last)):
+def _judged_later(verdict: Verdict, line: _LineTime, off: frozenset) -> Verdict:
+    """`verdict`, what every other reading of the line found, with what the judgements put off that leave out
+    `off` add to it, what `uv run x` runs (`_Last`) after the others. One that would have done a reading of a
+    later one puts that off in its turn."""
+    for judged, fold, rewritten, left_out in sorted(line.later, key=lambda put_off: isinstance(put_off[0], _Last)):
+        if left_out != off:
+            continue
         if _strength(verdict) == _strength_most:
             break
         line.found = [verdict]  # should the time run out in this one
         token = _FOLD.set(fold)
         try:
-            again, _ = _judged_without(judged, set())
+            again, seen = _judged_without(judged, set(off))
         except _TooLong:
             if rewritten:
                 line.found[1:] = map(_unplaced, line.found[1:])
@@ -1321,6 +1329,9 @@ def _judged_later(verdict: Verdict, line: _LineTime) -> Verdict:
             continue
         finally:
             _FOLD.reset(token)
+        for before, after in zip(_PUT_OFF, _PUT_OFF[1:]):
+            if seen & (before - after) and (judged, fold, rewritten, after) not in line.later:
+                line.later.append((judged, fold, rewritten, after))
         if again is None:
             continue
         if again.decision == verdict.decision:
@@ -1349,33 +1360,33 @@ def _in_time(judged: Callable[[], Optional[Verdict]], started: Optional[float],
     """`judged()`, within the line's time: `hook_time.LINE_SECONDS` from `started` (now when not
     given). Past it, what the readings found by then (`_noted_in_time`), and an ask for the rest
     (a deny with nobody present). Inside another line's judging, that line's time holds.
-    The readings with wider values come after all others (`_judged_later`), in the same time; `call`
-    names this judging among those `wider_last` puts them behind."""
+    The readings put off come after all others (`_judged_later`), in the same time; `call` names this
+    judging among those `wider_last` puts them behind."""
     if _LINE_TIME.get() is not None:
         return judged()
     line = _LineTime((time.monotonic() if started is None else started) + hook_time.LINE_SECONDS, [])
     token = _LINE_TIME.set(line)
     rounds = _ROUNDS.get()
-    held = rounds.judged.get(call) if rounds is not None and rounds.last else None
+    held = rounds.judged.get(call) if rounds is not None and rounds.off is not None else None
     before = hook_time.cuts
     try:
-        if held is None:
-            verdict = judged()
-            if rounds is not None and not rounds.last:
-                rounds.judged[call] = (verdict, line.later, hook_time.cuts - before)
-                return verdict
-        else:
-            verdict, line.later, cuts = held
-            hook_time.cuts += cuts
         try:
-            return verdict if verdict is None else _judged_later(verdict, line)
-        except Exception:  # noqa: BLE001 - it only adds; it never costs what the other readings decided
-            return verdict
-    except _TooLong:
-        hook_time.cuts += 1
-        verdict = _found_and_asked(line.found, _TOO_LONG, unattended)
-        if rounds is not None and not rounds.last:
-            rounds.judged[call] = (verdict, [], hook_time.cuts - before)
+            if held is None:
+                verdict, now = judged(), _PUT_OFF if rounds is None or rounds.off is not None else ()
+            else:
+                verdict, line.later, cuts = held
+                hook_time.cuts += cuts
+                now = (rounds.off,)
+            try:
+                for off in now if verdict is not None else ():
+                    verdict = _judged_later(verdict, line, off)
+            except Exception:  # noqa: BLE001 - it only adds; it never costs what the other readings decided
+                pass
+        except _TooLong:
+            hook_time.cuts += 1
+            verdict, line.later = _found_and_asked(line.found, _TOO_LONG, unattended), []
+        if rounds is not None:
+            rounds.judged[call] = (verdict, line.later, hook_time.cuts - before)
         return verdict
     finally:
         _LINE_TIME.reset(token)
@@ -1596,7 +1607,7 @@ def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
         _WHOLE_WORDS.reset(token)
         _WHOLE_UNSURE.reset(noted)
     line.later[before:] = [(_Last(_read_whole(judged)) if isinstance(judged, _Last) else _read_whole(judged),
-                            fold, rewritten) for judged, fold, rewritten in line.later[before:]]
+                            fold, rewritten, off) for judged, fold, rewritten, off in line.later[before:]]
     if alone:
         del line.later[start:before]  # what the first reading put off is of the line as cut
     return verdict
@@ -2011,7 +2022,7 @@ def _another_reading(verdict: Verdict, command: str, rewrite, reason: str, *, cw
         return _found_and_asked(found, reason, unattended)
     finally:
         _LINE_TIME.reset(token)
-        line.later += [(judged, fold, True) for judged, fold, _ in share.later]
+        line.later += [(judged, fold, True, off) for judged, fold, _, off in share.later]
     # Its lines may not be the line typed: a part it points at is named without a line number.
     if joined is None or any(f.rule == "guard.crashed" for f in other.findings):
         return _stronger_of(verdict, _unplaced(other))
@@ -3026,10 +3037,10 @@ def _judged_twice(judged: Callable[[], Optional[Verdict]]) -> Optional[Verdict]:
     judgement reads scripts in its own time, so the reading with values split never takes the
     time the background reading needs. Each is used where it decides more (`_stronger_of`).
     The readings of `_LATER_READINGS` are left out of all these and done in a judgement after them,
-    where one would be done: what those find, and the time they take, come after. Of those, the
-    reading with wider values is put off, in a judgement of its own, until every other reading of the
-    line is done (`_judged_later`): what the others find does not wait for it, and a line that never
-    asks for it is judged as before it was added."""
+    where one would be done: what those find, and the time they take, come after. Of those, the ones
+    with wider values are put off, in the order of `_PUT_OFF`, until every other reading of the line is
+    done (`_judged_later`): what the others find does not wait for them, and a line that never asks for
+    one is judged as before they were added."""
     verdict, seen = _judged_without(judged, {_BACKGROUND_READING, _SPLIT_READING} | _LATER_READINGS)
     if _BACKGROUND_READING in seen:
         verdict, more = _judged_again(verdict, judged, {_SPLIT_READING} | _LATER_READINGS)
@@ -3037,22 +3048,27 @@ def _judged_twice(judged: Callable[[], Optional[Verdict]]) -> Optional[Verdict]:
     if _SPLIT_READING in seen:
         verdict, more = _judged_again(verdict, judged, set(_LATER_READINGS))
         seen |= more
-    if seen & (_LATER_READINGS - {_WIDE_READING}):
-        verdict, more = _judged_again(verdict, judged, {_WIDE_READING})
+    if seen & (_LATER_READINGS - _WIDER_READINGS):
+        verdict, more = _judged_again(verdict, judged, set(_WIDER_READINGS))
         seen |= more
-    if _WIDE_READING in seen and verdict is not None and _strength(verdict) != _strength_most:
-        line = _LINE_TIME.get()
+    line = _LINE_TIME.get()
+    left_out = _WIDER_READINGS
+    for off in _PUT_OFF:
+        done, left_out = left_out - off, off  # what this one does that none before it did
+        if not seen & done:
+            continue
         if line is None:
-            verdict, _ = _judged_again(verdict, judged, set())
-        else:
-            line.later.append((judged, _FOLD.get(), False))
-    # What `uv run x` and the like run: a judgement of its own, after every other one put off (`_Last`).
+            verdict, more = _judged_again(verdict, judged, set(off))
+            seen |= more
+        elif verdict is not None and _strength(verdict) != _strength_most:
+            line.later.append((judged, _FOLD.get(), False, off))
+    # What `uv run x` and the like run: a judgement of its own, after every other one put off with the first of
+    # `_PUT_OFF` (`_Last`), where it was before the second was added.
     if _ENV_RUNS_READING in seen and verdict is not None and _strength(verdict) != _strength_most:
-        line = _LINE_TIME.get()
         if line is None:
-            verdict, _ = _judged_again(verdict, _Last(judged), set())
+            verdict, _ = _judged_again(verdict, _Last(judged), set(_PUT_OFF[0]))
         else:
-            line.later.append((_Last(judged), _FOLD.get(), False))
+            line.later.append((_Last(judged), _FOLD.get(), False, _PUT_OFF[0]))
     return verdict
 
 
@@ -3255,7 +3271,12 @@ _EXPANSION_READING = "expansions"
 # line but one put off after all others (`_Last`), which sets `_ENV_RUNS_NOW`; the others note that it would be.
 _ENV_RUNS_READING = "env runs"
 _ENV_RUNS_NOW: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_env_runs_now", default=False)
-_LATER_READINGS = frozenset({_NAME_SPLIT_READING, _COMMENT_READING, _EXPANSION_READING, _WIDE_READING})
+_KEPT_READING = "kept values"  # the one with wider values too, of code that asks for it only for a name in `env_kept`
+_LATER_READINGS = frozenset({_NAME_SPLIT_READING, _COMMENT_READING, _EXPANSION_READING, _WIDE_READING, _KEPT_READING})
+# The judgements put off to do the last two, in order, each by the readings it leaves out. A new one goes last:
+# what those before it find must not wait for it.
+_WIDER_READINGS = frozenset({_WIDE_READING, _KEPT_READING})
+_PUT_OFF = (frozenset({_KEPT_READING}), frozenset())
 # In the last judgement of a line (`_reads_env_runs`), what `uv run`, `poetry run` … run is judged as the command it
 # is. These rules, on code typed on the line, secret files and what is known only at run time, are for the other
 # readings: in that one they would mostly meet a project's ordinary work.
@@ -3264,7 +3285,8 @@ _ENV_RUNS_LEAVE = frozenset({
     "secret.read", "name.runtime", "pipe.into_interpreter", "eval.runtime", "source.script",
 })
 # Set during `_Judge.run`'s reading with wider values: `_collect_env` also takes a value given where it may not
-# hold for all that follows (`_wide_scopes`), and `_lookup` reads `${X:-w}` and `${X-w}` (`_default_value`).
+# hold for all that follows (`_wide_scopes`) and that of a name a test or a declaration only reads, and `_lookup`
+# reads `${X:-w}` and `${X-w}` (`_default_value`).
 _WIDE_VALUES: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_wide_values", default=False)
 _SECOND_READINGS: contextvars.ContextVar[Optional[tuple[frozenset, set]]] = contextvars.ContextVar(
     "bdx_second_readings", default=None)
@@ -3628,7 +3650,7 @@ class _Judge:
     split_rereads: int = 0  # code read once more with values split into words (`_read`)
     rereading: bool = False  # inside a second reading of `run`'s (`_read_again`)
     puts_shell_set: bool = False  # the code read now puts a value in a name bash sets (`run`)
-    wide_values: bool = False  # the code read now gives a value `_collect_env` takes only in a wider reading (`run`)
+    wide_values: Optional[str] = None  # the wider reading the code read now asks for (`_wider_values`, `run`)
     splitting: bool = False  # inside that reading (`_read_split`)
     made_links: list[str] = field(default_factory=list)  # by this same command: not on disk yet
     reals: dict = field(default_factory=dict)
@@ -3711,7 +3733,8 @@ class _Judge:
     alias_uses_past: bool = False  # more than `_alias_used` reads: asked about
     env_split: Optional[dict] = None  # values before a command named by a value that splits left them (`_collect_env`)
     env_given: dict = field(default_factory=dict)  # values with those of the names it leaves unknown (`_collect_env`)
-    env_loose: list = field(default_factory=list)  # with them, the assignments it takes no value from
+    env_loose: list = field(default_factory=list)  # with them, the assignments only wider values take one from
+    env_kept: set = field(default_factory=set)  # and of those names, the ones wider values do not leave unknown
     parse_errors: set = field(default_factory=set)  # code `_read_code` read that the grammar could not read
     unread: set = field(default_factory=set)  # code it read with expansions the grammar takes for text
     commands_named: set = field(default_factory=set)  # names commands judged were written as (`_alias_head`)
@@ -3775,11 +3798,12 @@ class _Judge:
         it, the comment taken out (`_backtick_comments_out`, `_read_first_way`), and code with an expansion
         the grammar does not read once more with it written so that it does (`_expansions_written`). Code that
         gives a value `_collect_env` leaves unknown, as it may not hold for all that follows (`declare`, `( … )`, an if
-        body, `${X:-w}`: `_wider_values`), is read once more with those values too (`_WIDE_VALUES`), as one
-        more way it may run; the reading only adds."""
+        body, `${X:-w}`) or as its name also stands where one may be set, though only read there (`[ -x
+        "$C" ]`, `readonly X="$C"`: `_wider_values`), is read once more with those values too
+        (`_WIDE_VALUES`), as one more way it may run; the reading only adds."""
         start = len(self.reasons)
         outer = (self.puts_shell_set, self.wide_values)
-        self.puts_shell_set = self.wide_values = False
+        self.puts_shell_set, self.wide_values = False, None
         try:
             self._read_braces_too(text, depth)
             puts, wide = self.puts_shell_set, self.wide_values
@@ -3810,7 +3834,7 @@ class _Judge:
                 self.flag("ask", "parse.too_deep", "commands nested too deep to read")
             else:
                 self._read_again(start, lambda: self._read_first_way(written, depth), by_line=True)
-        if wide and self._rereads_here(depth) and not _WIDE_VALUES.get() and not _noted(_WIDE_READING):
+        if wide and self._rereads_here(depth) and not _WIDE_VALUES.get() and not _noted(wide):
             token = _WIDE_VALUES.set(True)
             try:
                 self._read_again(start, lambda: self._read_first_way(text, depth), by_line=False)
@@ -4056,8 +4080,9 @@ class _Judge:
         self.arrays = None
         self.env_split = None
         self.env = self._collect_env(root)
-        if not _WIDE_VALUES.get() and _wider_values(root, self.env_given, self.env_loose):
-            self.wide_values = True  # `run`: read once more with wider values
+        if not _WIDE_VALUES.get() and self.wide_values != _WIDE_READING:  # `run`: read once more with wider values
+            self.wide_values = (_wider_values(root, self.env_given, self.env_loose, self.env_kept)
+                                or self.wide_values)
         self._collect_workdirs(root, depth)
         self.piped = _piped_commands(root)
         # A loop's values are used only on a line where nothing outside the loop can change how
@@ -4197,18 +4222,21 @@ class _Judge:
         unknown — the bypass shapes are listed in the tests. In the reading
         with wider values (`_WIDE_VALUES`) an assignment that runs before the
         use in some shell counts too (`_wide_scopes`), and `${X:-w}`, `${X-w}`
-        leave X as it is (`_default_value`): one more way the line may run.
+        (`_default_value`), a test (`[ -x "$X" ]`) and a declaration of another
+        name (`readonly Y="$X/y"`) leave X as it is: one more way the line may
+        run. What only that reading takes is noted (`env_loose`, `env_kept`).
         """
         wide = _WIDE_VALUES.get()
-        self.env_given, self.env_loose = {}, []
+        self.env_given, self.env_loose, self.env_kept = {}, [], set()
         if _SETS_IFS.search(root.text):
             return {}  # `{IFS}>f` and `wait -p IFS` put a number in IFS: words split differently
         poisoned: set[str] = {n.decode() for found in _SET_BY_SHELL.findall(root.text) for n in found if n}
         read: set[str] = set()  # names left unknown though the line only reads them there (`${X:?}`, `${X%/}`)
+        kept: set[str] = set()  # names left unknown too, but not in the reading with wider values
         unseen = False  # a declaration set a name known only at run time
         named_by_variable: list[Node] = []  # `$S/python.exe`: read once the values are known (below)
         straight: dict = {}  # `_straight_line` of each assignment, by id
-        scopes = _wide_scopes(root) if wide else {}
+        loose: list[Node] = []  # the assignments it does not take
         tests: list = []  # the nodes of `_TEST_BOUNDS` the walk is in: where each ends, and whether it is a test
         for node in _walk(root):
             kind = node.type
@@ -4228,10 +4256,11 @@ class _Judge:
                     poisoned.update(c.text.decode() for c in name.named_children[:1])  # `X[0]=…` sets X
                 elif name is not None and name.text == b"IFS":
                     return {}  # words are split differently from here on
-                elif name is not None and (not (straight[node.id][0] or node.id in scopes)
-                                           or "+=" in ops or (
+                elif name is not None and ("+=" in ops or (
                         _SHELL_SETS_UNKNOWN.get() and name.text.decode() in _SHELL_SETS)):
                     poisoned.add(name.text.decode())  # `PWD=…; cd /`: bash sets PWD, not the line
+                elif name is not None and not straight[node.id][0]:
+                    loose.append(node)
             elif kind == "unset_command":
                 return {}  # its own node type, not a `command` (found by the suite)
             elif kind in ("for_statement", "c_style_for_statement"):
@@ -4239,21 +4268,22 @@ class _Judge:
                 if var is not None:
                     poisoned.add(var.text.decode())
                     self.puts_shell_set = self.puts_shell_set or var.text.decode() in _SHELL_SETS  # `for PWD in`
-            elif kind == "expansion" and _plain_variable(node) is None and not (wide and _default_form(node)):
+            elif kind == "expansion" and _plain_variable(node) is None:
                 sets = {c.type for c in node.children} & {"=", ":=", ":"}  # `${X:=w}`, `${X:N=1}`
-                (poisoned if sets else read).update(c.text.decode() for c in node.named_children
-                                                    if c.type == "variable_name")
+                (kept if _default_form(node) else poisoned if sets else read).update(
+                    c.text.decode() for c in node.named_children if c.type == "variable_name")
             elif kind in ("binary_expression", "unary_expression", "postfix_expression",
                           "arithmetic_expansion"):
-                if wide and tests and tests[-1][1]:
-                    continue  # `[ -x "$C" ] || C=…`: a test reads the value, with wider values that is all
-                poisoned.update(c.text.decode() for c in _walk(node) if c.type == "variable_name")
+                only_read = tests and tests[-1][1]  # `[ -x "$C" ]`; arithmetic may set it (`$((C=1))`)
+                if not (wide and only_read):
+                    (kept if only_read else poisoned).update(
+                        c.text.decode() for c in _walk(node) if c.type == "variable_name")
             elif kind == "declaration_command" and node.children:
                 if node.children[0].type != "export":
-                    # with wider values, only a name it sets: not one it gives a value as written
-                    # (`_wide_scopes`, read above), nor one it only reads (`readonly X="$HOME/x"`)
-                    poisoned.update(c.text.decode() for c in (node.named_children if wide else _walk(node))
-                                    if c.type == "variable_name")
+                    # a name with no value (`local X`) may change; one it gives a value is read above, and
+                    # one in that value (`readonly X="$HOME/x"`) is only read
+                    poisoned.update(c.text.decode() for c in node.named_children if c.type == "variable_name")
+                    kept.update(c.text.decode() for c in _walk(node) if c.type == "variable_name")
                 # `export "X=/"`, `export X\=/`, `declare 'X'=/` set X too, though the grammar reads
                 # no assignment there.
                 names = _declared_names(node)
@@ -4312,23 +4342,27 @@ class _Judge:
                 elif word in _REASSIGNS:
                     return {}  # eval, read, source …: any name may change unseen
 
+        scopes = _wide_scopes(root) if loose else {}
+        for node in loose:
+            (kept if node.id in scopes else poisoned).add(node.child_by_field_name("name").text.decode())
         env: dict = {"HOME": [(-1, self.home, None)]}
         for name, value in self.known_env.items():
             if name not in self.known_changed:
                 env[name] = [(-1, value, None)]
         if wide:  # a name the line may change (`for HOME in …`) gives no other name its value from before
             env = {name: values for name, values in env.items() if name not in poisoned}
+        else:
+            self.env_loose, self.env_kept = [n for n in loose if n.id in scopes], kept - poisoned - read
+            poisoned |= kept
         poisoned |= read
         given = {name: list(values) for name, values in env.items()}
-        loose = []
         for node in _walk(root):
             if node.type != "variable_assignment":
                 continue
             holds, scope = straight[node.id]
-            if not holds and node.id in scopes:
+            if not holds and wide and node.id in scopes:
                 holds, scope = True, scopes[node.id]
             if not holds:
-                loose.append(node)
                 continue
             name = node.child_by_field_name("name").text.decode()
             value_node = node.child_by_field_name("value")
@@ -4349,7 +4383,7 @@ class _Judge:
         if "IFS" in poisoned:
             return {}  # `for IFS in /`, `printf -v IFS /`: words split differently, as for `IFS=`
         if not wide:
-            self.env_given, self.env_loose = given if poisoned else dict(env), loose
+            self.env_given = given if poisoned else dict(env)
         for name in poisoned:
             env.pop(name, None)
         if unseen:  # what the line set may have changed; HOME and the hook's own values are kept
@@ -8648,24 +8682,31 @@ def _default_value(node: Node, env: dict | None) -> Value:
     return default if kids[2].type == ":-" and given[-1] == "" else given[-1]
 
 
-def _wider_values(root: Node, env: dict, loose: list) -> bool:
-    """Whether the reading with wider values (`_WIDE_VALUES`) may read this code otherwise: one of the assignments
-    `loose`, which `_straight_line` does not take, that `_wide_scopes` does, of a value known here, to a name the
-    code uses after it; or a `${X:-w}`, `${X-w}` known there (`_default_value`)."""
+def _wider_values(root: Node, env: dict, loose: list, kept: set) -> Optional[str]:
+    """Whether the reading with wider values (`_WIDE_VALUES`) may read this code otherwise, by what `_collect_env`
+    noted, and by which name it goes among those of the line. `_WIDE_READING`: one of the assignments `loose`, of a
+    value known here, to a name the code uses after it; or a `${X:-w}`, `${X-w}` known there (`_default_value`).
+    `_KEPT_READING`: only a value known here of a name in `kept`, used after it is given."""
     given: dict = {}
-    scopes = _wide_scopes(root) if loose else {}
     for node in loose:
         value = node.child_by_field_name("value")
-        if node.id in scopes and (value is None or _value(value, env) is not None):
+        if value is None or _value(value, env) is not None:
             given.setdefault(node.child_by_field_name("name").text.decode(), node.end_byte)
+    held = {name: min(known) for name in kept
+            if (known := [at for at, value, _ in env.get(name, ()) if value is not None])}
+    asks = None
     for node in _walk(root):
         if node.type == "expansion" and _default_value(node, env) is not None:
-            return True
-        if given and node.type in ("simple_expansion", "expansion") and any(
-                c.type == "variable_name" and given.get(c.text.decode(), c.end_byte) < c.start_byte
-                for c in node.children):
-            return True
-    return False
+            return _WIDE_READING
+        if (given or held) and node.type in ("simple_expansion", "expansion"):
+            for used in node.children:
+                if used.type != "variable_name":
+                    continue
+                if given.get(used.text.decode(), used.end_byte) < used.start_byte:
+                    return _WIDE_READING
+                if held.get(used.text.decode(), used.end_byte) < used.start_byte:
+                    asks = _KEPT_READING
+    return asks
 
 
 def _statement(node: Node) -> Node:

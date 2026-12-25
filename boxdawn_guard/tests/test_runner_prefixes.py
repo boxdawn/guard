@@ -103,7 +103,7 @@ def test_it_is_the_last_of_the_judgements_put_off(command, monkeypatch):
     real, real_run = command_guard._judged_without, command_guard._Judge._env_run
 
     def judged_without(judged, off):
-        if not off and not command_guard._reads_env_runs():
+        if off == set(command_guard._PUT_OFF[0]) and not command_guard._reads_env_runs():  # a judgement put off
             put_off.append(isinstance(judged, command_guard._Last))
         return real(judged, off)
 
