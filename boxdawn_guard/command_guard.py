@@ -1765,6 +1765,13 @@ def _evaluate_as_cut(command: str, *, cwd: str, home: str, rules: CommandRules,
     verdict = _evaluate_folded(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                known_env=known_env)
     kw = dict(cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
+    # A name given the file `mktemp` makes (`f=$(mktemp)`): where the line is asked about for nothing but
+    # what it writes, it is read with that file's path in the name's place, and that reading is the verdict.
+    if verdict.findings and _MKTEMP.search(command) and all(
+            f.level == "ask" and f.rule in _WRITES_ASKED for f in verdict.findings):
+        verdict = _another_reading(
+            verdict, command, lambda c: _mktemp_named(c, known_env), _TOO_LONG,
+            joined=lambda first, named: replace(named, grep_ends=first.grep_ends, commits=first.commits), **kw)
     # The line is read once more for each of these, as the shell runs it; each reading only adds.
     # `time D=x` sets D for the rest of the line, as `D=x` does: read with that `time` taken out.
     if _strength(verdict) != _strength_most and _TIMED.search(command):
@@ -1780,6 +1787,39 @@ def _evaluate_as_cut(command: str, *, cwd: str, home: str, rules: CommandRules,
         if _strength(verdict) != _strength_most and _calls_an_unread_alias(command):
             verdict = _stronger_of(verdict, _asked(_UNREAD_ALIAS, unattended))
     return verdict
+
+
+_MKTEMP = re.compile(r"\bmktemp\b")
+# The asks that are about a file written, copied or moved to: the ones the `mktemp` reading may take away.
+_WRITES_ASKED = frozenset({"redirect.runtime", "redirect.outside", "cp.outside", "mv.outside", "sed.outside",
+                           "unzip.outside", "tar.outside"})
+# `f=$(mktemp)`, `d="$(mktemp -d)"`, `-q`, `-t name`: an assignment that is a whole command word, whose value
+# is that and no more. No template (`mktemp x.XXXX` makes the file where the line is) and no `-p`, `--tmpdir`.
+_MKTEMP_GIVEN = re.compile(
+    r"""(^|[\s;&|({])([A-Za-z_]\w*)=("?)\$\(mktemp(?:[ \t]+-[dq]+)*(?:[ \t]+-t[ \t]+(?!-)[\w.-]+)?[ \t]*\)\3(?=[\s;&|)}]|$)""")
+
+
+def _mktemp_named(command: str, known_env: dict[str, str] | None) -> Optional[str]:
+    """The line with each `name=$(mktemp)` written as `name='<the temp folder>/tmp.boxdawn<n>'`, so that the name
+    is read as any other the line gives a value: one it sets again, reads into or sources over is unknown as
+    before, and a path that is not in a temp folder is asked about as before. The folder is the `TMPDIR` the
+    caller read from its environment, `/tmp` without one, as `mktemp` has it.
+    None (nothing is read anew) when `mktemp` is on the line in any other way (a function or an alias of that
+    name, a template, `-p`), or the line names `TMPDIR` or `PATH`: then `mktemp` may not be that program, or
+    may not make its file there."""
+    if re.search(r"\b(?:TMPDIR|PATH)\b", command):
+        return None
+    folder = ((known_env or {}).get("TMPDIR") or "/tmp").rstrip("/\\") or "/"
+    if "'" in folder or "\n" in folder:
+        return None
+    made = 0
+
+    def named(m: re.Match) -> str:
+        nonlocal made
+        made += 1
+        return f"{m[1]}{m[2]}='{folder}/tmp.boxdawn{made}'"
+    text = _MKTEMP_GIVEN.sub(named, command)
+    return text if made and made == len(_MKTEMP.findall(command)) else None
 
 
 def _braces_first(command: str) -> Optional[tuple[str, str]]:
