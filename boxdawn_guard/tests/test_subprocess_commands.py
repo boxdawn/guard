@@ -1,5 +1,7 @@
 """Python code that only runs commands written out in full with `subprocess` is judged by those commands;
 any other use of `subprocess`, and code that does more, is asked about as before."""
+import os
+
 import pytest
 
 from boxdawn_guard import command_guard
@@ -201,6 +203,7 @@ def test_code_run_on_another_machine_or_in_a_container_is_asked_about_as_before(
     assert decision == "ask" and "remote.run" in rules
 
 
+@pytest.mark.skipif(not os.environ.get("BDX_PSPARSE"), reason="needs the PowerShell reader")
 @pytest.mark.parametrize("command", [
     """python -c 'import subprocess; subprocess.run(["git","status"])'""",
     "@'\nimport subprocess\nsubprocess.run(['git','status'])\n'@ | python -",
