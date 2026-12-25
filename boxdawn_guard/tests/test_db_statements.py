@@ -82,11 +82,11 @@ def test_with_its_own_where_it_gets_no_decision(command):
 def _seconds(text):
     pattern = re.compile(next(p for p in default_command_rules().db_destructive if "delete" in p), re.I)
     took = []
-    for _ in range(3):
+    for _ in range(5):
         began = time.perf_counter()
         pattern.search(text)
         took.append(time.perf_counter() - began)
-    return min(took)
+    return min(took)  # the fastest of five: what else the machine does only adds
 
 
 @pytest.mark.parametrize("text", [
@@ -94,9 +94,10 @@ def _seconds(text):
     lambda n: "DELETE FROM t " + "[" * (5 * n),  # a `[` never closed is looked ahead for once, not at each
     lambda n: "DELETE FROM t " + "[] " * n + "[ ' " * n + "WHERE a = 1",
 ])
-def test_twice_the_text_takes_about_twice_the_time(text):
-    # by the two lengths, not by a number of seconds: four times it would be a look to the end at every step
-    assert _seconds(text(80000)) < 3 * max(_seconds(text(40000)), 0.002)
+def test_eight_times_the_text_takes_about_eight_times_the_time(text):
+    # By two lengths, not by a number of seconds. With a look to the end at every step it would be 64 times; from
+    # one length to its double the time may step up once (five times, measured on Linux), so the two are far apart.
+    assert _seconds(text(160000)) < 32 * max(_seconds(text(20000)), 0.002)
 
 
 def test_a_long_text_is_read_in_time():
