@@ -38,7 +38,7 @@ VERSION = 1
 LEVELS = ("ask", "deny")
 _STRENGTH = {"ask": 1, "deny": 2}
 # The rule names a record may hold: which part of the file the call met, never the name it met.
-RULE_IDS = frozenset({"policy.mcp", "policy.mcp_unlisted", "policy.web", "policy.web_unlisted", "policy.web_unreadable"})
+RULE_IDS = frozenset({"policy.mcp", "policy.mcp_unlisted", "policy.mcp_unreadable", "policy.web", "policy.web_unlisted", "policy.web_unreadable"})
 
 _RULES_MOST = 500
 _NAME_MOST = 200
@@ -48,6 +48,7 @@ _BYTES_MOST = 512 * 1024
 _NAME = re.compile(r"[^\s\x00-\x1f\x7f]{1,%d}" % _NAME_MOST)
 _HOST_PATTERN = re.compile(r"[A-Za-z0-9._*-]{1,%d}" % _NAME_MOST)
 _HOST_MOST = 253
+_TOOL_NAME_MOST = 300
 # What a fetcher may read another way than `urlsplit` does: `\` (a browser reads it as `/`),
 # a blank or a control character, `%` in the host (some decode it).
 _ODD_IN_URL = re.compile(r"[\\\s\x00-\x1f\x7f]")
@@ -137,7 +138,7 @@ def _part(value: Any, what: str, name_key: str, *, tool: bool) -> Part:
     rules = part.get("rules", [])
     if not isinstance(rules, list) or len(rules) > _RULES_MOST:
         raise PolicyError(f"`{what}.rules` must be a list of at most {_RULES_MOST} rules")
-    fold = (lambda s: s) if tool else _host_pattern
+    fold = _server_pattern if tool else _host_pattern
     return Part(known=tuple(fold(_name(n, f"`{what}.known`")) for n in known), unlisted=unlisted,
                 rules=tuple(_rule(r, what, name_key, tool, fold) for r in rules))
 
@@ -162,6 +163,13 @@ def _name(value: Any, what: str) -> str:
 
 def _host_text(host: str) -> str:
     return host.lower().rstrip(".")
+
+
+def _server_pattern(server: str) -> str:
+    """A server as a rule may name it: its own name, not the start of its tools' names."""
+    if server.startswith("mcp__"):
+        raise PolicyError(f"a server in a rule is its own name, without `mcp__`: {server[:40]!r}")
+    return server
 
 
 def _host_pattern(host: str) -> str:
@@ -207,7 +215,14 @@ def mcp_splits(tool_name: Any) -> list[tuple[str, str]]:
 def met_mcp_name(policy: Policy, tool_name: Any, server: Optional[str] = None) -> Optional[Met]:
     """What a call to the tool named `tool_name` meets. With the server's own name from the agent
     (`server`), that server; without, every way the name can be cut, and the strongest answer."""
+    if not isinstance(tool_name, str) or not tool_name.startswith("mcp__"):
+        return None
     splits = mcp_splits(tool_name)
+    if not splits or len(tool_name) > _TOOL_NAME_MOST:
+        # `mcp__x`, `mcp__x__`, or a name too long to try every cut of: some server's tool, and
+        # which one cannot be told. It meets the strongest thing the file says about any.
+        levels = [r.level for r in policy.mcp.rules] + ([policy.mcp.unlisted] if policy.mcp.unlisted else [])
+        return Met(max(levels, key=_STRENGTH.__getitem__), "policy.mcp_unreadable") if levels else None
     if server:
         prefix = f"mcp__{server}__"
         if isinstance(tool_name, str) and tool_name.startswith(prefix) and len(tool_name) > len(prefix):

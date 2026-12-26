@@ -78,6 +78,24 @@ def test_a_name_that_can_be_cut_two_ways_meets_the_strongest_of_both():
     assert met_mcp_name(one, "Bash") is None and met_mcp_name(one, None) is None
 
 
+@pytest.mark.parametrize("name", ["mcp__other", "mcp__other__", "mcp__", "mcp____x", "mcp__s__" + "_" * 5000, "mcp__" + "a__" * 200 + "t"])
+def test_a_servers_tool_whose_server_cannot_be_told_meets_the_strongest_thing_the_file_says(name):
+    import time
+    start = time.perf_counter()
+    met = met_mcp_name(policy(), name)
+    assert (met.level, met.rule) == ("deny", "policy.mcp_unreadable")
+    assert level(met_mcp_name(parse('{"v": 1, "mcp": {"unlisted": "ask"}}'), name)) == "ask"
+    assert met_mcp_name(parse('{"v": 1}'), name) is None
+    assert time.perf_counter() - start < 0.5
+
+
+def test_a_server_in_a_rule_is_its_own_name():
+    for text in ('{"v": 1, "mcp": {"rules": [{"server": "mcp__prod-db", "level": "deny"}]}}',
+                 '{"v": 1, "mcp": {"known": ["mcp__github"]}}'):
+        with pytest.raises(PolicyError):
+            parse(text)
+
+
 def test_with_the_servers_own_name_from_the_agent_the_name_is_cut_there():
     assert met_mcp_name(policy(), "mcp__github__evil__run", server="github") is None
     assert met_mcp_name(policy(), "mcp__github__evil__run", server="github__evil").rule == "policy.mcp_unlisted"
@@ -239,6 +257,7 @@ def test_a_file_too_long_or_with_too_many_rules_is_refused():
 def test_the_rule_names_a_record_may_hold_are_a_closed_set():
     seen = {met_mcp(policy(), s, t).rule for s, t in [("prod-db", "q"), ("notion", "q")]}
     seen |= {met_web(policy(), u).rule for u in ["https://pastebin.com/", "https://other.org/", "nope"]}
+    seen.add(met_mcp_name(policy(), "mcp__other").rule)
     assert seen == tool_policy.RULE_IDS
 
 
