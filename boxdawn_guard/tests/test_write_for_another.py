@@ -295,12 +295,37 @@ def test_there_the_hosts_own_file_is_still_one(monkeypatch):
     for name in (".cursor/mcp.json", ".gemini/settings.json", ".factory/mcp.json"):
         assert codex("apply_patch", patch.format(name)) is None, name
         assert codex("Bash", "echo x > " + name) is None, name
-    for host, own, other in (("codex", ".codex/config.toml", ".gemini/settings.json"),
-                             ("gemini", ".gemini/settings.json", ".codex/config.toml"),
-                             ("droid", ".factory/mcp.json", ".codex/config.toml")):
+    # only the file that holds its hooks and settings: not its MCP file, not another file of its folder
+    for name in (".codex/mcp.json", ".codex/settings.json"):
+        assert codex("apply_patch", patch.format(name)) is None, name
+        assert codex("Bash", "echo x > " + name) is None, name
+
+
+def test_there_droid_and_gemini_cli_keep_what_their_own_rules_say(monkeypatch):
+    from boxdawn_guard import gemini_hook
+    monkeypatch.setattr(gemini_hook, "_as_guard", lambda: os.environ.__setitem__("BDX_GUARD_HOST", "gemini"))
+
+    def droid(tool, tool_input):
+        return seen(command_hook.decide({"tool_name": tool, "tool_input": tool_input, "cwd": CWD,
+                                         "permission_mode": "auto-high"}))[0]
+
+    def gemini(tool, tool_input):
+        return gemini_hook.decide({"hook_event_name": "BeforeTool", "tool_name": tool, "tool_input": tool_input,
+                                   "cwd": CWD})
+
+    for name in (".factory/mcp.json", ".factory/config.json"):  # Droid's own, and no rule of Droid's is about it
+        assert droid("Create", {"file_path": f"{CWD}/{name}"}) is None, name
+        assert droid("Execute", {"command": "echo x > " + name}) is None, name
+    assert droid("Create", {"file_path": f"{CWD}/.factory/settings.json"}) == "deny"
+    assert command_hook.last_rules() == {"droid.settings"}
+    for name in (".gemini/mcp.json", ".gemini/hooks.json"):  # Gemini CLI's own, outside its rule
+        assert gemini("write_file", {"file_path": f"{CWD}/{name}", "content": "x"}) is None, name
+        assert gemini("run_shell_command", {"command": "echo x > " + name}) is None, name
+    assert gemini("write_file", {"file_path": f"{CWD}/.gemini/settings.json", "content": "x"})["decision"] == "deny"
+    for host in ("gemini", "droid"):
         monkeypatch.setenv("BDX_GUARD_HOST", host)
-        assert settings_paths.writes_for_another(f"{CWD}/{own}", cwd=CWD, home=HOME) == host
-        assert settings_paths.writes_for_another(f"{CWD}/{other}", cwd=CWD, home=HOME) is None
+        for name in (".gemini/settings.json", ".factory/settings.json", ".codex/config.toml"):
+            assert settings_paths.writes_for_another(f"{CWD}/{name}", cwd=CWD, home=HOME) is None
 
 
 def test_droids_own_tools_get_no_decision_for_anothers_file_and_a_refusal_for_one_that_runs_later():

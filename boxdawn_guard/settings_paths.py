@@ -715,12 +715,16 @@ def writes_for_another(path: str, *, cwd: str, home: str, windows: bool = os.nam
     `"gemini"`, `"opencode"`, or one of `_runs_for_another`'s; else None. Read as `writes_guard_off` reads a
     path: nothing is looked up but a Windows short (8.3) name. None in a host that takes no ask
     (`host_asks`): there the answer would be a refusal nobody can approve, of a write that is ordinary in the
-    projects that have these files, and how often it comes was not measured in those hosts. Only the host's
-    own file is one there (`"codex"` in Codex, `"gemini"` in Gemini CLI, `"droid"` in Droid)."""
+    projects that have these files, and how often it comes was not measured in those hosts. Only Codex's
+    `.codex/config.toml` and `.codex/hooks.json` are one there, in Codex."""
     if not host_asks():
-        # The host's own file is still one: a write there is the nearest way to turn its hooks off.
-        kind = _for_another(path, cwd, home, windows)
-        return kind if kind == os.environ.get(_HOST) else None
+        # The file that holds the host's own hooks and settings is still one: a write there is the nearest
+        # way to turn its hooks off. Codex's only: Gemini CLI's and Droid's are judged by their own rules
+        # (`changes_gemini_off`, `writes_droid_off`), and a host's own MCP file turns nothing off.
+        if os.environ.get(_HOST) != "codex" or _for_another(path, cwd, home, windows) != "codex":
+            return None
+        tail = [p for p in path.replace("\\", "/").lower().split("/") if p not in ("", ".")][-2:]
+        return "codex" if tail in ([".codex", "config.toml"], [".codex", "hooks.json"]) else None
     return _for_another(path, cwd, home, windows)
 
 
