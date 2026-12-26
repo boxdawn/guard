@@ -227,6 +227,17 @@ _TABLE = (
      "runs it itself",
      "`bdxguard {0}`: 이 차단기가 간직하고 따르는 것 (지난번에 본 것, 기록) 을 바꿉니다. 차단기가 스스로 "
      "돌리는 명령입니다"),
+    ("`{}` changes `{}`, a rule file of this guard: a change there can turn the rules for connected servers' "
+     "tools and fetched pages off",
+     "`{0}`: 이 차단기의 규칙 파일을 바꿉니다: `{1}`. 바꾸면 연결된 서버의 도구와 가져오기에 대한 규칙이 "
+     "꺼질 수 있습니다"),
+    ("`{}` is a rule file of this guard: a change there can turn the rules for connected servers' tools and "
+     "fetched pages off",
+     "`{0}`: 이 차단기의 규칙 파일입니다. 바꾸면 연결된 서버의 도구와 가져오기에 대한 규칙이 꺼질 수 있습니다"),
+    ("`bdxguard policy off` takes the hook line of this guard's rule files out of your settings: the rules for "
+     "connected servers' tools and fetched pages are no longer asked",
+     "`bdxguard policy off`: 이 차단기 규칙 파일의 훅 줄을 설정에서 뺍니다. 연결된 서버의 도구와 가져오기에 "
+     "대한 규칙을 더는 묻지 않습니다"),
     ("`{}` is a Copilot CLI settings or plugin file: a change there can turn hooks, plugins and this guard off",
      "`{0}`: Copilot CLI 설정·플러그인 파일입니다. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
     ("`{}` changes `{}`, a Copilot CLI settings or plugin file: a change there can turn hooks, plugins and this "

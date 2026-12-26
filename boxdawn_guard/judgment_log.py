@@ -116,6 +116,7 @@ RULES = {
     "claude.plugin_off": "claude plugin disable, uninstall or marketplace remove",
     "claude.settings": "a Claude Code settings file changed",
     "guard.own_state": "this guard's own program run with a command that changes what the guard keeps",
+    "policy.file": "a rule file of this guard changed, or its hook line taken out (bdxguard policy off)",
     "droid.settings": "a Factory Droid settings or plugin file changed",
     "opencode.settings": "an OpenCode config or plugin file changed",
     "gemini.settings": "a Gemini CLI settings or extension file changed, or an extension turned off",

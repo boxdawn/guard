@@ -47,7 +47,8 @@ from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apa
     _CLAUDE_SETTINGS, _DEVICE_DRIVE, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS,
     _path_text, _posix_text, _text_where, _turns_guard_off, changes_copilot_off, changes_droid_off, changes_gemini_off,
     changes_guard_data, changes_guard_off, changes_guard_program, copilot_settings, data_host, gemini_host,
-    gemini_settings, opencode_dirs, opencode_host, writes_copilot_off, writes_droid_off, writes_own_folder,
+    gemini_settings, opencode_dirs, opencode_host, changes_policy_file, policy_file, writes_policy_file,
+    writes_copilot_off, writes_droid_off, writes_own_folder,
     writes_guard_off, writes_opencode_off)
 
 Value = Optional[str]  # None: only known at run time
@@ -1516,7 +1517,7 @@ RULE_IDS = frozenset({
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused", "script.too_slow",
     "claude.plugin_off", "claude.settings", "droid.settings", "opencode.settings", "code.encoded", "disk.erase",
     "backup.delete", "cron.change", "gemini.settings", "ln.hard_outside", "copilot.settings", "codex.settings",
-    "agy.settings", "cursor.settings", "guard.own_state",
+    "agy.settings", "cursor.settings", "guard.own_state", "policy.file",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -3178,6 +3179,12 @@ def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rule
                 judge.flag("ask", "copilot.settings",
                            f"`{tool}` changes `{path}`, a Copilot CLI settings or plugin file: a change there "
                            "can turn hooks, plugins and this guard off",
+                           _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
+            if writes_policy_file(path, cwd=cwd, home=home) and \
+                    not any(f.rule == "policy.file" for f in judge.findings):
+                judge.flag("ask", "policy.file",
+                           f"`{tool}` changes `{path}`, a rule file of this guard: a change there can turn the "
+                           "rules for connected servers' tools and fetched pages off",
                            _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
         elif judge._is_secret(path, glob_matches_dots=True):
             judge.flag("ask", "secret.read", f"`{tool}` reads the secret file `{path}`", judge._where(path))
@@ -5114,6 +5121,14 @@ class _Judge:
             self.flag("ask", "copilot.settings",
                       f"`{named}` is a Copilot CLI settings or plugin file: a change there can turn hooks, plugins "
                       "and this guard off", where)
+        if not any(f.rule == "policy.file" for f in self.findings) \
+                and (policy_file(named)
+                     or self._turns_off(named, glob, looked, changes_policy_file, policy_file)
+                     or written and self._from_one_folder(self._turns_off, named, False, looked,
+                                                          changes_policy_file, policy_file)):
+            self.flag("ask", "policy.file",
+                      f"`{named}` is a rule file of this guard: a change there can turn the rules for connected "
+                      "servers' tools and fetched pages off", where)
         if opencode_host() and not any(f.rule == "opencode.settings" for f in self.findings) \
                 and (self._opencode_change(named, glob)
                      or written and self._from_one_folder(self._opencode_change, named, False)):
@@ -8050,12 +8065,19 @@ class _Judge:
                                                  "Copilot CLI's hooks and plugins, this guard among them, off")
 
     def _bdxguard(self, name: str, args: list[Value], depth: int) -> None:
-        """This guard's own program, run by an agent with a word that writes what the guard keeps and its
-        next notice goes by (`_BDXGUARD_WRITES`: what it saw last time, its records, what it can restore),
-        or with a word known only at run time. Every other word is as it was before this rule: with none
-        it is the hook, which judges what it is given, and `_BDXGUARD_OTHER` read or are a host's own hook
-        (a host's hook judges the lines that are its own, `cursor-undo` and the like). Not seen: the
-        program run under another name."""
+        """This guard's own program, run by an agent. `policy off` takes the rule files' hook line out of the
+        person's settings (`policy on` adds it and `policy` alone reads). A word that writes what the guard
+        keeps and its next notice goes by (`_BDXGUARD_WRITES`: what it saw last time, its records, what it
+        can restore), or a word known only at run time, is asked about. Every other word is as it was
+        before these rules: with none it is the hook, which judges what it is given, and `_BDXGUARD_OTHER`
+        read or are a host's own hook (a host's hook judges the lines that are its own, `cursor-undo` and
+        the like). Not seen: the program run under another name."""
+        if args[:1] == ["policy"]:
+            if len(args) > 1 and args[1] in (None, "off"):
+                self.flag("ask", "policy.file", "`bdxguard policy off` takes the hook line of this guard's rule "
+                                                "files out of your settings: the rules for connected servers' "
+                                                "tools and fetched pages are no longer asked")
+            return
         if not args or args[0] is not None and args[0] not in _BDXGUARD_WRITES:
             return
         if args[0] is None:
@@ -8295,9 +8317,11 @@ _MAKES_TAKE = {"touch": frozenset({"-d", "-t", "-r", "--date", "--reference"}),
 # time, the call record, what it can restore.
 _BDXGUARD_WRITES = frozenset({"definitions", "record", "undo-clean"})
 # The others: they read (the call record, the judgment record, what can be restored; `undo` restores what
-# the person asks for), fetch the rules, or are a host's hook, which reads what it is given.
+# the person asks for), fetch the rules, or are a hook, which reads what it is given. `policy` has its own
+# branch in `_bdxguard`.
 _BDXGUARD_OTHER = frozenset({
-    "calls", "log", "undo", "undo-start", "fetch-rules", "ci-notice", "copilot-hook", "copilot-prompt",
+    "calls", "log", "undo", "undo-start", "fetch-rules", "ci-notice", "policy", "policy-hook", "copilot-hook",
+    "copilot-prompt",
     "droid-prompt", "cursor-hook", "cursor-undo", "codex-hook", "codex-prompt", "codex-start", "agy-hook",
     "agy-start", "agy-prompt", "opencode-hook", "gemini-hook", "gemini-start", "gemini-undo"})
 
