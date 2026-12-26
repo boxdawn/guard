@@ -1,6 +1,8 @@
 """Every test reads the guard's settings from an empty place, not from the machine it runs on."""
 from __future__ import annotations
 
+import errno
+import os
 import sys
 
 import pytest
@@ -49,3 +51,48 @@ def _judging_does_not_race_the_macos_automounter(monkeypatch):
         monkeypatch.setattr(hook_time, "LINE_SECONDS", 60.0)
         monkeypatch.setattr(command_guard, "_INLINE_SECONDS", 30.0)
         monkeypatch.setattr(command_guard, "_SCRIPT_SECONDS", 30.0)
+        _homes_not_there_answer_at_once(monkeypatch, {"/home", os.path.realpath("/home")})
+
+
+# "/home/u" -> the automounter said there is no such folder. Kept for the whole run: nothing makes a home there.
+_HOME_NOT_THERE: dict[str, bool] = {}
+
+
+def _homes_not_there_answer_at_once(monkeypatch, roots):
+    """The tests name about a dozen homes under `/home` (`/home/u`, `/home/me`), none of them there, and
+    look up paths under them some 50,000 times in a run: on the macOS runners that was two thirds of
+    the run's time. The automounter is asked about each home once; while it says there is none, a
+    look-up of anything under it gets the same answer the system gives (no such file), without the
+    wait. A home that is there, and every other path, goes to the system as before; so does a path the
+    system refuses for its form (too long, a NUL in it), which gets another answer than "no such file".
+    With this a line of many paths is judged to its end on macOS, where it used to run into the line's
+    time: the times above (60, 30, 30) are from before, and are for the runners' numbers to lower."""
+    def at_once(real):
+        def look(path, *args, **kwargs):
+            try:
+                p = os.fspath(path)
+            except TypeError:  # an open file's number
+                return real(path, *args, **kwargs)
+            if isinstance(p, str) and len(p) <= 1000 and "\0" not in p:
+                for root in roots:
+                    if p.startswith(root + "/"):
+                        name = p[len(root) + 1:].split("/", 1)[0]
+                        if name not in ("", ".", ".."):
+                            home = root + "/" + name
+                            if home not in _HOME_NOT_THERE:
+                                try:
+                                    _lstat(home)
+                                    _HOME_NOT_THERE[home] = False
+                                except FileNotFoundError:
+                                    _HOME_NOT_THERE[home] = True
+                                except OSError:
+                                    _HOME_NOT_THERE[home] = False
+                            if _HOME_NOT_THERE[home]:
+                                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), p)
+                        break
+            return real(path, *args, **kwargs)
+        return look
+
+    _lstat = os.lstat
+    monkeypatch.setattr(os, "stat", at_once(os.stat))
+    monkeypatch.setattr(os, "lstat", at_once(os.lstat))

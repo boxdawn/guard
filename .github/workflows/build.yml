@@ -40,7 +40,8 @@ jobs:
           powershell -NoProfile -File packaging/psparse/build.ps1 build/psparse
           Add-Content -Encoding ascii $env:GITHUB_ENV "BDX_PSPARSE=$pwd\build\psparse\bdxpsparse.exe"
           Add-Content -Encoding ascii $env:GITHUB_ENV "BDX_REQUIRE_PSPARSE=1"
-      - run: python -m pytest boxdawn_guard -q
+      # --durations: the 50 slowest tests and set-ups of this runner, printed after the result.
+      - run: python -m pytest boxdawn_guard -q --durations=50
       # PyInstaller does not cross-compile: each OS builds its own binary.
       - run: pyinstaller packaging/bdxguard.spec --noconfirm
       # The license texts of what the binary carries (Python, the packages,
