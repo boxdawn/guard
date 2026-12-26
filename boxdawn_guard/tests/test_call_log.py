@@ -2,6 +2,7 @@
 line, written by a hook that decides nothing and loads no judging code."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -9,7 +10,7 @@ import sys
 
 import pytest
 
-from boxdawn_guard import call_log
+from boxdawn_guard import call_log, settings_paths
 
 ROOT = os.path.join(os.path.dirname(call_log.__file__), os.pardir)
 ENTRY = os.path.join(ROOT, "packaging", "guard_entry.py")
@@ -52,7 +53,7 @@ def test_no_content_reaches_a_line(tmp_path):
     inputs = [
         call("Bash", {"command": f"PGPASSWORD={SECRET} psql", "description": SECRET}, tool_response={"stdout": SECRET}),
         call("Read", {"file_path": f"{PROJECT}/{SECRET}.env"}, tool_response=SECRET * 3),
-        call("WebFetch", {"url": f"https://{SECRET}.example.com/{SECRET}?k={SECRET}", "prompt": SECRET},
+        call("WebFetch", {"url": f"https://{SECRET}.example.com/{SECRET}?k={SECRET}", "prompt": SECRET},  # hashed
              tool_response={"result": SECRET, "url": f"https://{SECRET}.example.com/"}),
         call("mcp__db__query", {"sql": f"select '{SECRET}'"}, tool_response=[{"type": "text", "text": SECRET}],
              mcp_server={"name": "db", "source": "user"}),
@@ -62,7 +63,7 @@ def test_no_content_reaches_a_line(tmp_path):
     ]
     for payload in inputs:
         call_log.record(str(tmp_path), payload, now=NOW)
-    text = "".join(p.read_text("ascii") for p in (tmp_path / call_log.LOG_DIR).iterdir())
+    text = "".join(p.read_text("ascii") for p in (tmp_path / call_log.LOG_DIR).glob("*.jsonl"))
     assert SECRET not in text and len(lines(tmp_path)) == 6
     allowed = {"v", "t", "phase", "kind", "tool", "effect", "server", "server_from", "where", "host", "outside_in",
                "session", "prompt", "call", "agent", "agent_type", "mode", "took_ms", "chars", "hidden", "build"}
@@ -90,12 +91,41 @@ def test_a_file_tool_says_inside_or_outside_by_the_path_as_text():
     assert call_log.entry(call("Grep", {"pattern": "x"}), now=NOW)["where"] == "unknown"
 
 
-def test_a_web_call_keeps_a_hash_of_the_host_only():
-    one = call_log.entry(call("WebFetch", {"url": "https://Example.com/a?b=c", "prompt": "x"}), now=NOW)
-    two = call_log.entry(call("WebFetch", {"url": "http://example.com:8080/other", "prompt": "y"}), now=NOW)
+SALT = bytes(range(32))
+
+
+def test_a_web_call_keeps_a_salted_hash_of_the_host_only():
+    one = call_log.entry(call("WebFetch", {"url": "https://Example.com/a?b=c", "prompt": "x"}), now=NOW, salted=SALT)
+    two = call_log.entry(call("WebFetch", {"url": "http://example.com:8080/other", "prompt": "y"}), now=NOW,
+                         salted=SALT)
     assert one["host"] == two["host"] and len(one["host"]) == 16 and one["where"] == "remote" and one["outside_in"]
-    assert "host" not in call_log.entry(call("WebSearch", {"query": "x"}), now=NOW)
-    assert "host" not in call_log.entry(call("WebFetch", {"url": "http://[bad"}), now=NOW)
+    assert one["host"] == call_log.host_hash("example.com", SALT)  # a rule's host can be counted the same way
+    assert one["host"] != hashlib.sha256(b"example.com").hexdigest()[:16]
+    other = call_log.entry(call("WebFetch", {"url": "https://example.com/"}), now=NOW, salted=bytes(32))
+    assert other["host"] != one["host"]  # another machine's salt, another hash
+    assert "host" not in call_log.entry(call("WebSearch", {"query": "x"}), now=NOW, salted=SALT)
+    assert "host" not in call_log.entry(call("WebFetch", {"url": "http://[bad"}), now=NOW, salted=SALT)
+
+
+@pytest.mark.parametrize("salted", [None, b"", b"short", bytes(31), bytes(33)])
+def test_no_salt_no_hash(salted):
+    assert "host" not in call_log.entry(call("WebFetch", {"url": "https://example.com/"}), now=NOW, salted=salted) \
+        or salted is not None and len(salted) == 32
+    assert call_log.host_hash("example.com", salted) is None
+
+
+def test_the_salt_is_made_once_and_a_spoiled_one_gives_no_hash(tmp_path):
+    web = call("WebFetch", {"url": "https://example.com/"})
+    assert call_log.record(str(tmp_path), web, now=NOW) and call_log.record(str(tmp_path), web, now=NOW)
+    salt_file = tmp_path / call_log.LOG_DIR / call_log.SALT_FILE
+    salted = salt_file.read_bytes()
+    assert len(salted) == 32 and call_log.salt(str(tmp_path)) == salted
+    first, second = lines(tmp_path)
+    assert first["host"] == second["host"] == call_log.host_hash("example.com", salted)
+    salt_file.write_bytes(b"cut short")
+    assert call_log.salt(str(tmp_path)) is None and call_log.record(str(tmp_path), web, now=NOW)
+    assert "host" not in lines(tmp_path)[-1] and salt_file.read_bytes() == b"cut short"  # not made again over it
+    assert call_log.salt(None) is None and call_log.salt(str(tmp_path / "none")) is None
 
 
 @pytest.mark.parametrize("text,hidden", [
@@ -138,7 +168,7 @@ def test_old_day_files_go_when_a_new_day_starts(tmp_path):
     for name in ("20261101.jsonl", "20261201.jsonl", "notes.txt"):
         (folder / name).write_text("")
     assert call_log.record(str(tmp_path), call("Bash", {}), now=NOW)
-    assert sorted(p.name for p in folder.iterdir()) == ["20261201.jsonl", "20261227.jsonl", "notes.txt"]
+    assert sorted(p.name for p in folder.iterdir()) == ["20261201.jsonl", "20261227.jsonl", "notes.txt", "salt"]
 
 
 def test_the_summary_counts_by_kind_and_says_what_is_not_kept(tmp_path):
@@ -192,6 +222,29 @@ def test_the_summary_command(tmp_path):
     call_log.record(str(tmp_path), call("Bash", {}), now=NOW)
     code, out, modules = run(["calls"], b"", tmp_path)
     assert code == 0 and b"1 calls" in out and "command_guard" not in modules
+
+
+# Claude Code's built-in tools, from the names its hooks reference gives for a `PreToolUse` matcher
+# (code.claude.com/docs/en/hooks.md, read 2026-12-26: "built-in tools such as Bash, PowerShell, Edit, Write,
+# Read, Glob, Grep, Agent, Workflow, WebFetch, WebSearch, AskUserQuestion, and ExitPlanMode") and the ones in
+# this machine's transcripts. A new one goes into `call_log.KINDS` and the manifest's matcher, or here.
+CLAUDE_TOOLS = {"Bash", "PowerShell", "Edit", "Write", "Read", "Glob", "Grep", "Agent", "Workflow", "WebFetch",
+                "WebSearch", "MultiEdit", "NotebookEdit", "Task", "Skill"}
+NOT_RECORDED = {"AskUserQuestion", "ExitPlanMode"}  # a question to the person, a plan shown: nothing is called
+
+
+def test_the_recorded_names_are_one_list():
+    with open(os.path.join(ROOT, "plugin", "hooks", "hooks.json"), encoding="utf-8") as f:
+        hooks = json.load(f)["hooks"]
+    for event in ("PostToolUse", "PostToolUseFailure"):
+        matcher, = [group["matcher"] for group in hooks[event]
+                    if any(h.get("args") == ["record"] for h in group["hooks"])]
+        names = matcher.split("|")
+        assert names[-1] == "mcp__.*" and set(names[:-1]) == set(call_log.KINDS) and len(names) == len(set(names))
+    assert set(call_log.KINDS) == CLAUDE_TOOLS and not CLAUDE_TOOLS & NOT_RECORDED
+    # Every tool the guard judges under a Claude Code name is recorded too.
+    assert {"Bash", "PowerShell", "Read", "Grep", *settings_paths.WRITING_TOOLS} <= set(call_log.KINDS)
+    assert {"Bash", "PowerShell", "Read", "Grep", *settings_paths.WRITING_TOOLS} <= settings_paths.JUDGED_TOOLS
 
 
 def test_the_plugin_runs_the_record_in_the_background_after_a_call():
