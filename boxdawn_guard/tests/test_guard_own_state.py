@@ -56,7 +56,7 @@ EXE = '"' + DATA + '/current/bdxguard.exe"'
     "echo '{\"hook_event_name\":\"SessionStart\"}' | " + EXE + " definitions",  # the review's own lines
     EXE + " definitions < /dev/null",
     "bdxguard definitions", "bdxguard.exe definitions", "bdxguard record", "bdxguard undo-clean",
-    "bdxguard fetch-rules", "bdxguard $WORD", "cd /tmp && ~/x/current/bdxguard.exe definitions",
+    "bdxguard $WORD", "cd /tmp && ~/x/current/bdxguard.exe definitions",
     "printf '{}' | bdxguard record",
 ])
 def test_the_guards_program_run_with_a_word_that_writes_is_asked_about(command):
@@ -66,9 +66,23 @@ def test_the_guards_program_run_with_a_word_that_writes_is_asked_about(command):
 
 @pytest.mark.parametrize("command", ["bdxguard", "bdxguard calls", "bdxguard calls --days 7", "bdxguard log",
                                      "bdxguard undo --list", "bdxguard policy", "bdxguard --help",
+                                     "bdxguard fetch-rules", "bdxguard hook", "/p/bdxguard cursor-undo",
+                                     "bdxguard gemini-undo --list", "B=/c/tools/bdxguard.exe; printf '{}' | $B hook",
                                      "echo '{}' | bdxguard", "cat bdxguard definitions", "echo bdxguard record"])
 def test_with_a_word_that_reads_or_with_none_it_is_not(command):
     assert RULE not in shell(command)[1]
+
+
+def test_every_word_the_program_takes_is_on_one_side():
+    import re
+    from boxdawn_guard import command_guard
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                           "packaging", "guard_entry.py"), encoding="utf-8") as f:
+        words = set(re.findall(r'\["([a-z-]+)"\]', "\n".join(line for line in f if "sys.argv[1:2]" in line)))
+    assert len(words) > 15 and "definitions" in words
+    writes, other = command_guard._BDXGUARD_WRITES, command_guard._BDXGUARD_OTHER
+    assert not writes & other and words == (writes | other) & words, sorted(words - writes - other)
+    assert writes <= words and other <= words  # no word here that the program does not take
 
 
 def test_never_ask_refuses_it():

@@ -8050,10 +8050,13 @@ class _Judge:
                                                  "Copilot CLI's hooks and plugins, this guard among them, off")
 
     def _bdxguard(self, name: str, args: list[Value], depth: int) -> None:
-        """This guard's own program, run by an agent. With no word it is the hook, which judges what it is
-        given; `_BDXGUARD_READS` show what the guard kept. Any other word writes what the guard keeps (what
-        it saw last time, its records, what it can restore), which its next notice goes by."""
-        if not args or args[0] in _BDXGUARD_READS:
+        """This guard's own program, run by an agent with a word that writes what the guard keeps and its
+        next notice goes by (`_BDXGUARD_WRITES`: what it saw last time, its records, what it can restore),
+        or with a word known only at run time. Every other word is as it was before this rule: with none
+        it is the hook, which judges what it is given, and `_BDXGUARD_OTHER` read or are a host's own hook
+        (a host's hook judges the lines that are its own, `cursor-undo` and the like). Not seen: the
+        program run under another name."""
+        if not args or args[0] is not None and args[0] not in _BDXGUARD_WRITES:
             return
         if args[0] is None:
             self.flag("ask", "guard.own_state", "`bdxguard` is run with a command known only at run time: one can "
@@ -8288,9 +8291,15 @@ _PROGRAM_SAYS = "`{}` is in this guard's own program: a change there can turn it
 _MAKES_TAKE = {"touch": frozenset({"-d", "-t", "-r", "--date", "--reference"}),
                "mkdir": frozenset({"-m", "--mode"}), "md": frozenset()}
 
-# `bdxguard`'s words that read: the call record, the judgment record, what can be restored (`undo` restores
-# what the person asks for), the state of the rule files.
-_BDXGUARD_READS = frozenset({"calls", "log", "undo", "policy", "-h", "--help", "--version"})
+# `bdxguard`'s words (`packaging/guard_entry.py`). Those that write what the guard keeps: what it saw last
+# time, the call record, what it can restore.
+_BDXGUARD_WRITES = frozenset({"definitions", "record", "undo-clean"})
+# The others: they read (the call record, the judgment record, what can be restored; `undo` restores what
+# the person asks for), fetch the rules, or are a host's hook, which reads what it is given.
+_BDXGUARD_OTHER = frozenset({
+    "calls", "log", "undo", "undo-start", "fetch-rules", "ci-notice", "copilot-hook", "copilot-prompt",
+    "droid-prompt", "cursor-hook", "cursor-undo", "codex-hook", "codex-prompt", "codex-start", "agy-hook",
+    "agy-start", "agy-prompt", "opencode-hook", "gemini-hook", "gemini-start", "gemini-undo"})
 
 _HANDLERS = {
     "bdxguard": _Judge._bdxguard,
