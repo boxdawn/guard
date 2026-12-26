@@ -522,6 +522,7 @@ _COMMAND_END = re.compile(r"[;|\n]|&&")
 class _PowerShell:
     def __init__(self, judge: _Judge, parse: Parse, known_env: dict, home: str) -> None:
         self.j, self.parse, self.known_env, self.home = judge, parse, known_env, home
+        judge.powershell_code = True  # the `subprocess` reading is not done for a program PowerShell code runs
         self.env: dict[str, list] = {}
         # The `known_env` names (lower case) unknown in this reading, and those the code around
         # it set (a bash line, the line that runs this script): see `run`.

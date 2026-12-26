@@ -36,7 +36,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from glob import escape as glob_escape, iglob
 from itertools import islice
-from typing import Callable, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
@@ -68,7 +68,27 @@ _LONE_EQ = re.compile(r"(?:(?<=[ \t\f\v])|(?<=\\\n)|(?<=\\\r\n))(==|=~)(?=[ \t\f
 _HEREDOC = re.compile(r"<<(?!<)")
 
 
+# The trees of the texts parsed for the line being judged (`evaluate`), by text: a line is read many
+# times over, and each reading parses the same few texts. A tree is never changed once made.
+_PARSED: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("bdx_parsed", default=None)
+
+
 def _parse(text: str):
+    return _once("", text, lambda: _parse_anew(text))
+
+
+def _once(what: str, text: str, made: Callable[[], Any]) -> Any:
+    """`made()`, which `text` alone decides, made once for the line being judged (`_PARSED`)."""
+    parsed = _PARSED.get()
+    if parsed is None:
+        return made()
+    key = (what, text)
+    if key not in parsed:
+        parsed[key] = made()
+    return parsed[key]
+
+
+def _parse_anew(text: str):
     if not _HEREDOC.search(text):
         text = _LONE_EQ.sub(lambda m: "\\" + m.group(1)[1], text)  # `==` -> `\=`, `=~` -> `\~`
     data = text.encode("utf-8")
@@ -530,6 +550,10 @@ def _unread_in(data: bytes, at: int, stop: int, read: dict, string: bool = False
 def _expansions_written(text: str) -> Optional[str]:
     """`text` with each expansion the grammar does not read (`_expansions_unread`) written so that it does; None
     when they nest deeper than this guard reads."""
+    return _once("written", text, lambda: _expansions_written_anew(text))
+
+
+def _expansions_written_anew(text: str) -> Optional[str]:
     for _ in range(_EXPANSION_FIXES_MOST):
         root = _parse(text).root_node
         edits = _expansions_unread(root)
@@ -1280,7 +1304,7 @@ def wider_last(read: Callable[[], list]) -> list:
 
 def _judged_later(verdict: Verdict, line: _LineTime) -> Verdict:
     """`verdict`, what every other reading of the line found, with what the judgements put off add to it."""
-    for judged, fold, rewritten in line.later:
+    for judged, fold, rewritten in sorted(line.later, key=lambda put_off: isinstance(put_off[0], _Last)):
         if _strength(verdict) == _strength_most:
             break
         line.found = [verdict]  # should the time run out in this one
@@ -1508,9 +1532,14 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
 
     `started`: when the hook started (`hook_time.started`; now when not given). The line is
     decided within `hook_time.LINE_SECONDS` of it: past that, it is asked about (`_in_time`)."""
-    return _in_time(lambda: _evaluate(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
-                                      known_env=known_env), started, unattended,
-                    ("Bash", command, cwd, home, unattended))
+    token = _PARSED.set({}) if _PARSED.get() is None else None  # a line judged inside another shares its trees
+    try:
+        return _in_time(lambda: _evaluate(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
+                                          known_env=known_env), started, unattended,
+                        ("Bash", command, cwd, home, unattended))
+    finally:
+        if token is not None:
+            _PARSED.reset(token)
 
 
 def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -1554,7 +1583,8 @@ def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     finally:
         _WHOLE_WORDS.reset(token)
         _WHOLE_UNSURE.reset(noted)
-    line.later[before:] = [(_read_whole(judged), fold, rewritten) for judged, fold, rewritten in line.later[before:]]
+    line.later[before:] = [(_Last(_read_whole(judged)) if isinstance(judged, _Last) else _read_whole(judged),
+                            fold, rewritten) for judged, fold, rewritten in line.later[before:]]
     if alone:
         del line.later[start:before]  # what the first reading put off is of the line as cut
     return verdict
@@ -1571,14 +1601,117 @@ def _read_whole(judged: Callable[[], Optional[Verdict]]) -> Callable[[], Optiona
     return again
 
 
+_DOCUMENT_MARK = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([\w.+-]+))")
+_REST_PASSES_MOST = 8
+
+
+def _rest_after_document(text: str) -> Optional[str]:
+    """`text` with what stands after a `;` or a lone `&` on the line of a here-document's mark put after the
+    document's end, which is the order the shell runs them in: `tool <<'EOF' 2>&1; echo $?`⏎`…`⏎`EOF` as
+    `tool <<'EOF' 2>&1`⏎`…`⏎`EOF`⏎`echo $?`. The grammar reads the first with an error. A lone `&` there is
+    left out (the command is judged the same in the background). Only where the grammar reads `text` with an
+    error and the result without one; None otherwise. A mark inside quotes is no mark, and is left."""
+    if "<<" not in text or not _parse(text).root_node.has_error:
+        return None
+    moved = text
+    for _ in range(_REST_PASSES_MOST):
+        once = _rest_after_one_document(moved)
+        if once is None:
+            break
+        moved = once
+    if moved == text or _parse(moved).root_node.has_error:
+        return None
+    return moved
+
+
+def _rest_after_one_document(text: str) -> Optional[str]:
+    """`_rest_after_document` for the first line that has a mark and then a `;` or lone `&`."""
+    i, n, quote = 0, len(text), ""
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c == "\\":
+            i += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            i = text.find("\n", i) if "\n" in text[i:] else n  # a comment: to the end of its line
+            continue
+        elif text.startswith("<<", i) and not text.startswith("<<<", i):
+            marks, at, cut = [], i, None
+            end = text.find("\n", i) if "\n" in text[i:] else n
+            inner = ""
+            while at < end:  # the rest of this line: more marks, and the first `;` or lone `&`
+                ch = text[at]
+                if inner:
+                    if ch == "\\" and inner == '"':
+                        at += 1
+                    elif ch == inner:
+                        inner = ""
+                elif ch == "\\":
+                    at += 1
+                elif ch in "'\"":
+                    inner = ch
+                elif text.startswith("<<", at) and not text.startswith("<<<", at):
+                    m = _DOCUMENT_MARK.match(text, at)
+                    if not m or m.end() < end and text[m.end()] not in " \t;&|<>":
+                        return None  # `<<'E'OF`, `<<$X`: a word this does not read
+                    marks.append((bool(m.group(1)), next(g for g in m.groups()[1:] if g is not None),
+                                  m.group(4) is not None and not m.group().endswith("\\" + m.group(4))))
+                    at = m.end()
+                    continue
+                elif text.startswith("<<<", at):
+                    at += 3
+                    continue
+                elif ch == ";" and not text.startswith(";;", at):
+                    cut = (at, at + 1)
+                    break
+                elif ch == "&" and not text.startswith("&&", at) and text[at - 1] not in "<>&|" \
+                        and not text.startswith("&>", at):
+                    cut = (at, at + 1)
+                    break
+                elif ch in "()`" or text.startswith("$(", at):
+                    return None  # the line goes on inside something else: not read here
+                at += 1
+            if inner or at > end:
+                return None
+            # past the documents of this line, in order
+            line = end + 1
+            for tabs, word, plain in marks:
+                while True:
+                    if line > n:
+                        return None  # no end for this document
+                    stop = text.find("\n", line) if "\n" in text[line:] else n
+                    body = text[line:stop]
+                    line = stop + 1
+                    if (body.lstrip("\t") if tabs else body) == word:
+                        break
+                    if plain and body.endswith("\\"):
+                        return None  # the shell joins this line to the next: the end may not be where it looks
+            if cut is None:
+                i = line  # nothing to move on this line: on after its documents
+                continue
+            rest = text[cut[1]:end].strip()
+            head = text[:cut[0]].rstrip(" \t") + text[end:line - 1 if line - 1 <= n else n]
+            return head + ("\n" + rest if rest else "") + text[line - 1:] if line - 1 <= n else head + ("\n" + rest if rest else "")
+        i += 1
+    return None
+
+
 def _whole_words(text: str) -> Optional[str]:
     """`text` with each word the grammar cuts in two written so that it reads it as the shell does, as one:
     `$S/w$i.txt` (read as `$S/w$` and `i.txt`) as `$S/w${i}.txt`; a character after a `\\` that follows a value
     or a quoted text (`$S\\ b`, `'a b'\\ c`: read as two words) in quotes; and a line continued inside a word
     (`a\\`⏎`b`) put together, as the shell does before it reads words. None when it has none.
+    Before that, what stands after a here-document's mark on its line is put after the document
+    (`_rest_after_document`), as the shell runs it.
     Where any but the first of these is done, where the grammar reads the text with an error, and where a
     word may be left cut, that is noted (`_WHOLE_UNSURE`)."""
-    data = text.encode("utf-8")
+    data = (_rest_after_document(text) or text).encode("utf-8")
     unsure = False
     for _ in range(_CUT_PASSES_MOST):  # a word may be cut again further on
         if not _MAY_BE_CUT.search(data):
@@ -1629,9 +1762,25 @@ def _whole_words(text: str) -> Optional[str]:
 
 def _evaluate_as_cut(command: str, *, cwd: str, home: str, rules: CommandRules,
                      unattended: bool, known_env: dict[str, str] | None) -> Verdict:
+    line = _LINE_TIME.get()
+    start = len(line.later) if line else 0
     verdict = _evaluate_folded(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                known_env=known_env)
     kw = dict(cwd=cwd, home=home, rules=rules, unattended=unattended, known_env=known_env)
+    # A name given the file `mktemp` makes (`f=$(mktemp)`): where the line is asked about for nothing but
+    # what it writes, it is read with that file's path in the name's place, and that reading is the verdict.
+    if verdict.findings and _MKTEMP.search(command) and all(
+            f.level == "ask" and f.rule in _WRITES_ASKED for f in verdict.findings):
+        before = len(line.later) if line else 0
+        alone: list = []
+
+        def named_alone(first: Verdict, named: Verdict) -> Verdict:
+            alone.append(True)
+            return replace(named, grep_ends=first.grep_ends, commits=first.commits)
+        verdict = _another_reading(verdict, command, lambda c: _mktemp_named(c, known_env), _TOO_LONG,
+                                   joined=named_alone, **kw)
+        if alone and line:
+            del line.later[start:before]  # what the first reading put off is of the line without the path
     # The line is read once more for each of these, as the shell runs it; each reading only adds.
     # `time D=x` sets D for the rest of the line, as `D=x` does: read with that `time` taken out.
     if _strength(verdict) != _strength_most and _TIMED.search(command):
@@ -1647,6 +1796,51 @@ def _evaluate_as_cut(command: str, *, cwd: str, home: str, rules: CommandRules,
         if _strength(verdict) != _strength_most and _calls_an_unread_alias(command):
             verdict = _stronger_of(verdict, _asked(_UNREAD_ALIAS, unattended))
     return verdict
+
+
+_MKTEMP = re.compile(r"\bmktemp\b")
+# The asks that are about a file written, copied or moved to: the ones the `mktemp` reading may take away.
+_WRITES_ASKED = frozenset({"redirect.runtime", "redirect.outside", "cp.outside", "mv.outside", "sed.outside",
+                           "unzip.outside", "tar.outside"})
+# `f=$(mktemp)`, `d="$(mktemp -d)"`, `-q`: an assignment that is a whole command word, whose value
+# is that and no more. No template (`mktemp x.XXXX` makes the file where the line is) and no `-p`, `--tmpdir`,
+# `-t` (`-t name` without X's makes nothing with GNU `mktemp`, and the name is left empty).
+_MKTEMP_GIVEN = re.compile(
+    r"""(^|[\s;&|({])([A-Za-z_]\w*)=("?)\$\(mktemp((?:[ \t]+-[dq]+)*)[ \t]*\)\3(?=[\s;&|)}]|$)""")
+
+
+def _mktemp_named(command: str, known_env: dict[str, str] | None) -> Optional[str]:
+    """The line with each `name=$(mktemp)` written as `name='<the temp folder>/tmp.boxdawn<n>'`, so that the name
+    is read as any other the line gives a value: one it sets again, reads into or sources over is unknown as
+    before, and a path that is not in a temp folder is asked about as before. The folder is the `TMPDIR` the
+    caller read from its environment, `/tmp` without one, as `mktemp` has it.
+    None (nothing is read anew) when `mktemp` is on the line in any other way (a function or an alias of that
+    name, a template, `-p`), or the line names `TMPDIR` or `PATH`: then `mktemp` may not be that program, or
+    may not make its file there."""
+    # As the shell has the words: `TMP''DIR`, `mk\temp` and `TMP${e}DIR` are those names. A name put together
+    # from values or by braces (`export $a$b=…`, `export TMP{DIR,}=…`) cannot be read here at all.
+    joined = command.replace("\\\n", "")  # a line continued in a word
+    plain = re.sub(r"""['"\\]""", "", joined)
+    bare = re.sub(r"\$\{[^}]*\}|\$\w+", "", plain)
+    if re.search(r"TMPDIR|PATH", plain) or re.search(r"TMPDIR|PATH", bare) \
+            or len(_MKTEMP.findall(bare)) != len(_MKTEMP.findall(command)) \
+            or re.search(r"\b(?:export|declare|typeset|readonly|local|env)\b[^;&|\n]*[${][^=;&|\n]*=", joined):
+        return None
+    folder = ((known_env or {}).get("TMPDIR") or "/tmp").rstrip("/\\") or "/"
+    if "'" in folder or "\n" in folder:
+        return None
+    made = 0
+
+    def named(m: re.Match) -> str:
+        nonlocal made, file_gone_into
+        made += 1
+        # A file, not a folder (no `-d`): `$f/x` is written only when `mktemp` made nothing and `$f` is empty.
+        if "d" not in m[4] and re.search(r"\$\{?" + m[2] + r"\}?[\"']*/", command):
+            file_gone_into = True
+        return f"{m[1]}{m[2]}='{folder}/tmp.boxdawn{made}'"
+    file_gone_into = False
+    text = _MKTEMP_GIVEN.sub(named, command)
+    return text if made and made == len(_MKTEMP.findall(command)) and not file_gone_into else None
 
 
 def _braces_first(command: str) -> Optional[tuple[str, str]]:
@@ -2165,7 +2359,8 @@ def _reserved_words_out(text: str) -> Optional[str]:
                 # `! X=1 > out rm -rf ~`: the grammar ends the `!` at the assignment, and reads the command as
                 # places the redirect writes to
                 lone = inner is not None and inner.type == "variable_assignment" and _words_after_redirect(n)
-                if (lone or name is not None and name.text in _AFTER_NOT
+                # `! { { …; }; }`: the grammar reads both braces as the one name `{ {`
+                if (lone or name is not None and (name.text.split() or [b""])[0] in _AFTER_NOT
                         and inner.children[0].start_byte == name.start_byte) \
                         and data[n.start_byte:n.start_byte + 1] == b"!":
                     data[n.start_byte:n.start_byte + 1] = b" "
@@ -2839,6 +3034,13 @@ def _judged_twice(judged: Callable[[], Optional[Verdict]]) -> Optional[Verdict]:
             verdict, _ = _judged_again(verdict, judged, set())
         else:
             line.later.append((judged, _FOLD.get(), False))
+    # What `uv run x` and the like run: a judgement of its own, after every other one put off (`_Last`).
+    if _ENV_RUNS_READING in seen and verdict is not None and _strength(verdict) != _strength_most:
+        line = _LINE_TIME.get()
+        if line is None:
+            verdict, _ = _judged_again(verdict, _Last(judged), set())
+        else:
+            line.later.append((_Last(judged), _FOLD.get(), False))
     return verdict
 
 
@@ -3037,7 +3239,18 @@ def _late(text: Value) -> bool:
 _BACKGROUND_READING, _SPLIT_READING = "background", "split"
 _NAME_SPLIT_READING, _COMMENT_READING, _WIDE_READING = "name split", "comment", "wider values"
 _EXPANSION_READING = "expansions"
+# What `uv run x` and the like run, judged as the command it is (`_Judge._env_run`): done in no judgement of the
+# line but one put off after all others (`_Last`), which sets `_ENV_RUNS_NOW`; the others note that it would be.
+_ENV_RUNS_READING = "env runs"
+_ENV_RUNS_NOW: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_env_runs_now", default=False)
 _LATER_READINGS = frozenset({_NAME_SPLIT_READING, _COMMENT_READING, _EXPANSION_READING, _WIDE_READING})
+# In the last judgement of a line (`_reads_env_runs`), what `uv run`, `poetry run` … run is judged as the command it
+# is. These rules, on code typed on the line, secret files and what is known only at run time, are for the other
+# readings: in that one they would mostly meet a project's ordinary work.
+_ENV_RUNS_LEAVE = frozenset({
+    "code.inline_unknown_language", "code.inline_risky", "code.runtime", "code.stdin_runtime", "code.encoded",
+    "secret.read", "name.runtime", "pipe.into_interpreter", "eval.runtime", "source.script",
+})
 # Set during `_Judge.run`'s reading with wider values: `_collect_env` also takes a value given where it may not
 # hold for all that follows (`_wide_scopes`), and `_lookup` reads `${X:-w}` and `${X-w}` (`_default_value`).
 _WIDE_VALUES: contextvars.ContextVar[bool] = contextvars.ContextVar("bdx_wide_values", default=False)
@@ -3053,12 +3266,199 @@ def _noted(reading: str) -> bool:
         return False
     off[1].add(reading)
     return True
+
+
+def _reads_env_runs() -> bool:
+    """Whether this is the judgement of the line that reads what `uv run` and the like run: the last put off."""
+    return _ENV_RUNS_NOW.get()
+
+
+def _env_run_noted() -> None:
+    """A judgement that does not read what `uv run` runs notes that the line has one (`_judged_twice`)."""
+    off = _SECOND_READINGS.get()
+    if off is not None:
+        off[1].add(_ENV_RUNS_READING)
+
+
+class _Last:
+    """A judgement put off (`_LineTime.later`) that is done after every other one put off: the one that reads
+    what `uv run` and the like run. What the others find does not wait for it."""
+
+    def __init__(self, judged: Callable[[], Optional[Verdict]]) -> None:
+        self.judged = judged
+
+    def __call__(self) -> Optional[Verdict]:
+        token = _ENV_RUNS_NOW.set(True)
+        try:
+            return self.judged()
+        finally:
+            _ENV_RUNS_NOW.reset(token)
 _FOLDABLE = re.compile(r"\$'|\$\(|`")
 _ECHO_NESTED_MOST = 4  # `$(echo $(echo …))` deeper than this is left unread
 _ANSI_C = re.compile(r"\\(?:([abeEfnrtv\\'\"?])|([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})"
                      r"|U([0-9A-Fa-f]{1,8})|c(.)|(.))", re.S)
 _ANSI_C_ONE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r",
                "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+
+
+_SUBPROCESS = r"\bsubprocess\b"
+_SUBPROCESS_CALLS = frozenset({"run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput"})
+_SUBPROCESS_NAMES = frozenset({"PIPE", "DEVNULL", "STDOUT", "CalledProcessError", "TimeoutExpired",
+                               "CompletedProcess", "SubprocessError"})
+# Not `input`, `stdin` (text fed to a program may be its code), `env`, `executable`, `preexec_fn`.
+_SUBPROCESS_OPTIONS = frozenset({"capture_output", "text", "check", "timeout", "stdout", "stderr", "encoding",
+                                 "errors", "universal_newlines", "shell", "cwd", "bufsize", "close_fds",
+                                 "start_new_session"})
+# The code the `subprocess` reading is done for is code that can do nothing else to the computer. What it
+# may import, by its own name only: modules that change no file and start no program (but `subprocess`).
+_PYTHON_MODULES = frozenset({"subprocess", "sys", "json", "re", "shlex", "time", "datetime", "hashlib",
+                             "collections", "unicodedata", "zlib"})
+# Names that reach what the code did not import, run text as code or read what a person types.
+_PYTHON_REACHES = frozenset({"globals", "vars", "locals", "getattr", "setattr", "delattr", "exec", "eval", "compile",
+                             "breakpoint", "input", "help", "memoryview"})
+_PYTHON_OPEN_OPTIONS = frozenset({"mode", "encoding", "errors", "newline"})
+# The kinds of statement and expression the code may be made of. A `match` takes attributes with no attribute
+# written (`case object(gi_frame=object(f_builtins=b))`); what is not here (it, `class`, `async`, `yield`,
+# `global`) keeps the ask.
+_PYTHON_SYNTAX = frozenset({
+    "Module", "Expr", "Assign", "AugAssign", "For", "While", "If", "With", "withitem", "Try", "ExceptHandler", "Raise",
+    "Pass", "Break", "Continue", "Return", "FunctionDef", "Lambda", "arguments", "arg", "Import", "alias", "Call",
+    "keyword", "Name", "Attribute", "Constant", "JoinedStr", "FormattedValue", "List", "Tuple", "Dict", "ListComp",
+    "SetComp", "DictComp", "GeneratorExp", "comprehension", "Subscript", "Slice", "BinOp", "UnaryOp", "BoolOp",
+    "Compare", "IfExp",
+})  # the kinds recorded code is made of
+# Attributes too are an allow list, of the names recorded code uses. A module holds the modules it imported
+# (`shlex.os`, `collections.abc.sys`) and a generator the frame it runs in (`g.gi_frame.f_builtins`): a name
+# that is not written here keeps the ask. Of a module that may be imported:
+_PYTHON_OF_MODULE = {
+    "sys": frozenset({"argv", "stdout", "stderr", "exit", "platform", "version", "version_info", "executable"}),
+    "json": frozenset({"loads", "load", "dumps", "dump", "JSONDecodeError"}),
+    "re": frozenset({"findall", "match", "fullmatch", "sub", "search", "finditer", "split", "compile", "escape", "S",
+                     "DOTALL", "M", "MULTILINE", "I", "IGNORECASE", "X", "VERBOSE"}),
+    "shlex": frozenset({"split", "quote", "join"}),
+    "time": frozenset({"time", "perf_counter", "monotonic", "sleep", "strftime"}),
+    "datetime": frozenset({"datetime", "date", "timedelta", "timezone"}),
+    "hashlib": frozenset({"sha256", "sha1", "md5"}),
+    "collections": frozenset({"defaultdict", "Counter", "OrderedDict", "deque"}),
+    "unicodedata": frozenset({"east_asian_width", "normalize"}),
+    "zlib": frozenset({"crc32", "compress", "decompress"}),
+}
+# Of anything else: what `subprocess` gives back, and methods of texts, lists, dicts, sets, matches, dates and
+# files opened to read.
+_PYTHON_OF_VALUES = frozenset({
+    "stdout", "stderr", "returncode", "args", "pid", "wait", "poll", "check_returncode",
+    "split", "rsplit", "splitlines", "strip", "lstrip", "rstrip", "join", "partition", "rpartition", "replace", "format",
+    "startswith", "endswith", "find", "rfind", "index", "count", "lower", "upper", "title", "zfill", "ljust", "rjust",
+    "removeprefix", "removesuffix", "isalpha", "isdigit", "isspace", "encode", "decode", "hex", "fromhex",
+    "append", "extend", "sort", "pop", "get", "items", "keys", "values", "setdefault", "update", "add", "most_common",
+    "group", "groups", "start", "end", "digest", "hexdigest", "read", "readlines", "write", "flush",
+    "now", "utcnow", "today", "isoformat", "strftime", "total_seconds",
+})
+# The code feeds a program it started, or names what moves the folder or the environment.
+_PYTHON_ELSEWHERE = re.compile(
+    r"\b(chdir|fchdir|chroot|environ|putenv|unsetenv|setuid|setgid)\b|\.stdin\b|\bcommunicate\s*\(\s*[^)\s]")
+# Calls that write, move or copy a file themselves, whatever they are called on.
+_PYTHON_WRITES = frozenset({"write", "writelines", "write_text", "write_bytes", "rename", "renames", "replace_with",
+                            "symlink", "symlink_to", "hardlink_to", "link", "chmod", "chown", "truncate", "copy",
+                            "copy2", "copyfile", "copytree", "move"})
+
+
+def _subprocess_commands(code: str, windows: bool) -> Optional[list[tuple[bool, str]]]:
+    """The commands Python `code` runs with `subprocess`, as (given to a shell, command line) in the order
+    written. Only for code on an allow list: it imports nothing but `_PYTHON_MODULES`, each by its own name
+    (no `from … import`, no `as`), every use of `subprocess` is a call whose command is written out as plain
+    text with options that do not change what runs, `open` is only called, to read, every attribute it takes
+    is one written in `_PYTHON_OF_MODULE` or `_PYTHON_OF_VALUES`, and no name in it reaches further
+    (`_PYTHON_REACHES`, a name with `__`). None for any other code."""
+    import ast  # only here, so the guard loads no slower
+    import warnings
+
+    if _PYTHON_ELSEWHERE.search(code):
+        return None
+    try:
+        with warnings.catch_warnings():  # `"\|"` in the code: nothing of it is to reach the hook's output
+            warnings.simplefilter("ignore")
+            tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+
+    def plain(node) -> Optional[str]:
+        return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+    nodes = list(ast.walk(tree))
+    if any(type(n).__name__ not in _PYTHON_SYNTAX and not isinstance(
+            n, (ast.operator, ast.unaryop, ast.boolop, ast.cmpop, ast.expr_context)) for n in nodes):
+        return None
+    opened ={id(n.func) for n in nodes if isinstance(n, ast.Call)}  # a name there is called, not handed on
+    owners = {id(n.value) for n in nodes if isinstance(n, ast.Attribute)}  # a name there has an attribute taken
+    used = read = imported = 0
+    found: list[tuple[int, int, bool, str]] = []
+    for n in nodes:
+        if isinstance(n, ast.ImportFrom):
+            return None
+        if isinstance(n, ast.Import):
+            if any(a.asname is not None or a.name not in _PYTHON_MODULES for a in n.names):
+                return None
+            imported += sum(a.name == "subprocess" for a in n.names)
+        elif isinstance(n, ast.Name):
+            if n.id.startswith("__") or n.id in _PYTHON_REACHES or n.id == "open" and id(n) not in opened:
+                return None
+            if n.id in _PYTHON_MODULES and id(n) not in owners:
+                return None  # `m = shlex`: the module handed on under another name
+            used += n.id == "subprocess"
+        elif isinstance(n, ast.Attribute):
+            on = n.value.id if isinstance(n.value, ast.Name) else None
+            if on == "subprocess":
+                pass  # counted below: a call, or one of `_SUBPROCESS_NAMES`
+            elif n.attr not in (_PYTHON_OF_MODULE[on] if on in _PYTHON_OF_MODULE else _PYTHON_OF_VALUES):
+                return None
+            if on == "subprocess" and n.attr in _SUBPROCESS_NAMES:
+                read += 1
+        if not isinstance(n, ast.Call):
+            continue
+        func = n.func
+        options = {k.arg: k.value for k in n.keywords}
+        if isinstance(func, ast.Name) and func.id == "open":  # `open(f)`, `open(f, "r")`: reading only
+            modes = n.args[1:2] + ([options["mode"]] if "mode" in options else [])
+            if len(n.args) > 2 or set(options) - _PYTHON_OPEN_OPTIONS or any(isinstance(a, ast.Starred) for a in n.args) \
+                    or any(plain(m) is None or set(plain(m)) - set("rbt") for m in modes):
+                return None
+        elif isinstance(func, ast.Attribute) and func.attr in _PYTHON_WRITES and not (
+                isinstance(func.value, ast.Attribute) and func.value.attr in ("stdout", "stderr")
+                and isinstance(func.value.value, ast.Name) and func.value.value.id == "sys"):
+            return None
+        if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "subprocess"
+                and func.attr in _SUBPROCESS_CALLS):
+            continue
+        if len(n.args) != 1 or None in options or set(options) - _SUBPROCESS_OPTIONS:
+            return None
+        by_shell = func.attr in ("getoutput", "getstatusoutput")
+        if "shell" in options:
+            shell = options["shell"]  # `shell=1` is a shell too, and is not read
+            if by_shell or not isinstance(shell, ast.Constant) or shell.value is not True and shell.value is not False:
+                return None
+            by_shell = shell.value is True
+        first, cwd = n.args[0], None
+        if "cwd" in options:
+            cwd = plain(options["cwd"])
+            if cwd is None or by_shell and windows:
+                return None
+        if by_shell:
+            line = plain(first)
+        elif isinstance(first, (ast.List, ast.Tuple)) and first.elts and all(plain(e) is not None for e in first.elts):
+            line = " ".join(shlex.quote(e.value) for e in first.elts)
+        elif plain(first) and not windows:  # one text is the program's name; on Windows a command line
+            line = shlex.quote(first.value)
+        else:
+            line = None
+        if not line or not line.strip():
+            return None
+        found.append((n.lineno, n.col_offset, by_shell, line if cwd is None else f"cd {shlex.quote(cwd)} && {line}"))
+        read += 1
+    # the word anywhere else (`sys.modules["subprocess"]`, a text, a comment) is a use that was not read
+    if used != read or not found or len(re.findall(_SUBPROCESS, code)) != used + imported:
+        return None
+    return [(by_shell, line) for _, _, by_shell, line in sorted(found)]
 
 
 class _NotPlain(Exception):
@@ -3231,6 +3631,8 @@ class _Judge:
     here: int = 0
     spot: tuple[int, int] = (0, 0)
     starts_in: Optional[str] = None
+    elsewhere: bool = False  # this judges a command run on another machine or in a container (`_remote`)
+    powershell_code: bool = False  # this has judged PowerShell code (`powershell_guard._PowerShell`)
     moves: list = field(default_factory=list)
     fetched: list = field(default_factory=list)  # [(keys of a file this line downloaded, the name shown)]
     fetch_said: set = field(default_factory=set)
@@ -3326,6 +3728,8 @@ class _Judge:
             target = _TARGET_OF_WHERE.get(target, target)
             if target not in TARGETS:
                 raise ValueError(f"unregistered target class {target!r}")
+        if rule in _ENV_RUNS_LEAVE and _reads_env_runs():
+            return
         if _LEVEL[level] > _LEVEL[self.decision]:
             self.decision = level
         self.reasons.append(reason)
@@ -3369,7 +3773,7 @@ class _Judge:
             for rows in (self.reasons, self.findings, self.places):
                 rows[said:] = [rows[i] for i in keep]
         if text in self.parse_errors and "`" in text and "#" in text and self._rereads_here(depth):
-            cut = _backtick_comments_out(text)
+            cut = _once("comments out", text, lambda: _backtick_comments_out(text))
             if cut is not None and not _noted(_COMMENT_READING):
                 # a comment inside backticks ends there for bash (`` echo `# x`; rm … ``), where the grammar reads
                 # it to the end of the line and loses what follows: the line read once more with it taken out
@@ -3589,7 +3993,8 @@ class _Judge:
             _WHOLE_UNSURE.get().append(True)
         if root.has_error:
             self.parse_errors.add(given)  # `run`: read once more without comments in backticks
-        if ("$" in text or "`" in text or "\\" in text) and _expansions_unread(root):
+        if ("$" in text or "`" in text or "\\" in text) \
+                and _once("unread", text, lambda: bool(_expansions_unread(root))):
             self.unread.add(given)  # `run`: read once more with them written so that the grammar reads them
         if root.has_error or (_HEREDOC.search(text) and _LONE_EQ.search(text)) or _folds(root) \
                 or _grammar_misreads(root):
@@ -3610,7 +4015,7 @@ class _Judge:
                 self.flag("ask", "source.script", reason)
             else:
                 self.flag("ask", "eval.runtime", reason)
-        if depth == 0 and _rare(found.plain):  # what judging these misses is asked about
+        if depth == 0 and _once("rare", found.plain, lambda: _rare(found.plain)):  # what judging these misses is asked about
             self.flag("ask", "eval.runtime", _RARE_FLOOR)
         for pattern in found.patterns:  # `${x%$(…)}`: the command in the pattern runs
             self.run(': "' + pattern + '"', depth + 1)
@@ -3772,7 +4177,7 @@ class _Judge:
         self.env_given, self.env_loose = {}, []
         if _SETS_IFS.search(root.text):
             return {}  # `{IFS}>f` and `wait -p IFS` put a number in IFS: words split differently
-        poisoned: set[str] = set()
+        poisoned: set[str] = {n.decode() for found in _SET_BY_SHELL.findall(root.text) for n in found if n}
         read: set[str] = set()  # names left unknown though the line only reads them there (`${X:?}`, `${X%/}`)
         unseen = False  # a declaration set a name known only at run time
         named_by_variable: list[Node] = []  # `$S/python.exe`: read once the values are known (below)
@@ -3869,6 +4274,15 @@ class _Judge:
                             i += 1 if a[2:] else 2  # step over the name: it is not the format
                             continue
                         i += 1
+                elif word == "wait":  # `wait -p NAME` puts a process id in NAME
+                    args = [_value(a) for a in _arguments(node)]
+                    for i, a in enumerate(args):
+                        option = re.fullmatch(r"-[A-Za-z]*p(.*)", a) if a is not None else None
+                        if option:
+                            target = option.group(1) or (args[i + 1] if i + 1 < len(args) else None)
+                            if target is None:
+                                return {}  # the name is known only at run time
+                            poisoned.add(target)
                 elif word in _REASSIGNS:
                     return {}  # eval, read, source …: any name may change unseen
 
@@ -4284,7 +4698,10 @@ class _Judge:
         recursive = first in ("rd", "rmdir") or "/s" in switches
         self._judge("rm", (["-r"] if recursive else []) + ["-f", "--", *paths], depth + 1)
 
-    def _scan_code(self, name: str, code: str) -> None:
+    def _scan_code(self, name: str, code: str, depth: Optional[int] = None, inherits: bool = False) -> None:
+        """`depth`: given where the code runs on this computer, so that commands Python code writes out
+        for `subprocess` can be judged (`_written_commands`). `inherits`: a program the code runs reads
+        the stdin of the command that runs the code (`… | python -c '…'`)."""
         for text in secret_files.literals_in_code(code):
             if self._is_secret(text):
                 self.flag("ask", "secret.read", f"`{name}` code names the secret file `{text}`", self._where(text))
@@ -4296,10 +4713,37 @@ class _Judge:
         if patterns is None:
             self.flag("ask", "code.inline_unknown_language", f"`{name}` runs inline code this guard has no rules for")
             return
+        if depth is not None and self._written_commands(name, code, patterns, depth, inherits):
+            return
         for pattern in patterns:
             if re.search(pattern, code):
                 self.flag("ask", "code.inline_risky", f"`{name}` code deletes files, runs other programs or rewrites data")
                 return
+
+    def _written_commands(self, name: str, code: str, patterns: tuple, depth: int, inherits: bool) -> bool:
+        """Python code whose one risky word is `subprocess`, and that uses it only to run commands written
+        out in full (`subprocess.run(["git", "status"])`, `subprocess.run("git status", shell=True)`):
+        those commands are judged as if typed, in place of the ask about the code. True when that was done."""
+        if name not in ("python", "python3") or self.elsewhere or self.powershell_code or not re.search(_SUBPROCESS, code):
+            return False  # code run on another machine, in a container or from PowerShell is asked about as before
+        if any(re.search(p, re.sub(_SUBPROCESS, "s", code)) for p in patterns):
+            return False  # something else in the code is asked about
+        windows = self._windows or sys.platform == "win32"
+        commands = _subprocess_commands(code, windows)
+        if commands is None:
+            return False
+        outer = (self.stdin_base, self.stdin_local)
+        if inherits and self.stdin_now[0]:
+            self.stdin_base, self.stdin_local = self.stdin_now, True
+        try:
+            for shell, line in commands:
+                if shell and windows:
+                    self._cmd_line(line, depth + 1)  # `shell=True` is cmd there
+                else:
+                    self.run(line, depth + 1)
+        finally:
+            self.stdin_base, self.stdin_local = outer
+        return True
 
     # paths ──────────────────────────────────────────────────────────────
     def _collect_workdirs(self, root: Node, depth: int = 0) -> None:
@@ -4826,7 +5270,7 @@ class _Judge:
         """The command behind `sudo`, `env`, `timeout` and the like."""
         r = self.rules
         while name is not None and (name in r.wrappers or name in r.privilege or name in _MULTICALL
-                                    or name in _MORE_WRAPPERS):
+                                    or name in _MORE_WRAPPERS or name in _ENV_RUNNERS and _reads_env_runs()):
             rest = _multicall_rest(name, args) if name in _MULTICALL else _unwrap(name, args)
             if not rest:
                 break
@@ -5305,6 +5749,11 @@ class _Judge:
         if name is None:
             self.flag("ask", "name.runtime", "the command name is only known at run time")
             return
+        # `python.exe -c …` where the guard does not run on Windows (WSL): its `shell=True` is cmd, which
+        # is not read there, so the commands in that code are not judged (`_written_commands`).
+        written = self.command_node.text if self.command_node is not None else name.encode()  # `.exe` anywhere in it
+        read_depth = None if re.search(rb"(?i)\.exe\b", written) and not (
+            self._windows or sys.platform == "win32") else depth
         name = self._program(name)  # `env /bin/rm`, `sudo /usr/bin/rm`, `nohup RM`
         if r.custom:
             self._custom(name, args)
@@ -5322,6 +5771,11 @@ class _Judge:
         tool = _tool_name(name)
         if tool in _DELETE_TOOLS or tool in _DELETE_RUNNERS:  # `rimraf dist`, `npx rimraf dist`
             self._delete_tools(tool, args, depth)
+        if tool in _SERVICE_DELETES:  # `railway volume delete`, `vercel.cmd remove app`
+            self._service(tool, args)
+        elif tool in _DELETE_RUNNERS:  # `npx wrangler d1 delete app`
+            for found, rest in _package_commands(tool, args[:64], _SERVICE_DELETES):
+                self._service(found, rest)
 
         if name in ("start", "cmd"):  # `start .env`, `cmd //c find /v "" .env`: a secret named there is read
             self._secret_args(name, args)
@@ -5427,6 +5881,9 @@ class _Judge:
                 self._judge(rest[0], rest[1:], depth, stdin_fed=stdin_fed, stdin_text=stdin_text)
             return
 
+        if name in _ENV_RUNNERS and self._env_run(name, args, depth, stdin_fed, stdin_text):
+            return
+
         if name == "eval":
             if any(a is None for a in args):
                 self.flag("ask", "eval.runtime", "`eval` runs text known only at run time")
@@ -5480,7 +5937,7 @@ class _Judge:
                     finally:
                         self.stdin_base, self.stdin_local = outer
                 else:
-                    self._scan_code(name, code)
+                    self._scan_code(name, code, read_depth, True)
                 return
             if stdin_fed and name in r.interpreters and not _code_or_file(name, args, r):
                 if stdin_text is None:
@@ -5488,7 +5945,7 @@ class _Judge:
                 elif name in r.shells:
                     self.run(stdin_text, depth + 1)
                 else:
-                    self._scan_code(name, stdin_text)
+                    self._scan_code(name, stdin_text, read_depth)
             return
 
         if name in r.always_deny or name.startswith(r.always_deny_prefixes):
@@ -5530,6 +5987,25 @@ class _Judge:
                 self._judge(rest[0], rest[1:], depth, stdin_fed=fed, stdin_text=text)
         finally:
             self.workdirs = outer
+
+    def _env_run(self, name: str, args: list[Value], depth: int, fed: bool, text: Value) -> bool:
+        """`uv run x`, `conda run -n e x`: x judged as the command it is, in the folder its options name
+        (`uv --directory d run x`). Done in the last judgement of the line only (`_Last`); in the
+        others it is noted that the line has one, and False given back."""
+        options, rest = _env_run_words(name, args)
+        if not rest:
+            return False
+        if not _reads_env_runs():
+            _env_run_noted()
+            return False
+        outer = self.workdirs
+        for d in _option_values(options, _ENV_RUNNERS[name][2]):
+            self.workdirs = [None if d is None else self._absolute(d, base or self.cwd) for base in self.workdirs]
+        try:
+            self._judge(rest[0], rest[1:], depth, stdin_fed=fed, stdin_text=text)
+        finally:
+            self.workdirs = outer
+        return True
 
     def _custom(self, name: str, args: list[Value]) -> None:
         """The org's rules on this one command. Judged here, so a rule meets
@@ -5653,7 +6129,7 @@ class _Judge:
         rest = args
         r = self.rules
         while name is not None and (name in r.wrappers or name in r.privilege or name in _MULTICALL
-                                    or name in _MORE_WRAPPERS):
+                                    or name in _MORE_WRAPPERS or name in _ENV_RUNNERS and _reads_env_runs()):
             if name == "su":  # as `_judge` goes through them
                 return  # `su -c` text is judged as its own line
             if name in _MULTICALL:
@@ -7182,6 +7658,7 @@ class _Judge:
         if inner is None:
             inner = _Judge(cwd=_REMOTE_CWD, home=_REMOTE_HOME, rules=self.rules)
             inner.workdirs = [inner.cwd]
+        inner.elsewhere = True
         # A command there with no stdin of its own reads this one (`ssh jump ssh host`).
         inner.stdin_base = (how, text)
         readers: list[tuple[str, list[Value]]] = []  # what reads stdin as code there
@@ -7376,6 +7853,11 @@ class _Judge:
                 self.flag("deny", "cloud.delete", f"`aws {service} {op}` deletes cloud resources")
         elif name in ("gcloud", "az") and "delete" in words:
             self.flag("deny", "cloud.delete", f"`{name} … delete` deletes cloud resources")
+        elif name in ("gcloud", "gsutil") and (said := _google_storage_delete(name, words)):
+            if "rsync" in said:
+                self.flag("ask", "cloud.delete", f"`{said}` deletes files the source does not have")
+            else:
+                self.flag("ask", "cloud.delete", f"`{said}` deletes data in Google Cloud Storage")
         elif kind == "docker" and (words[:2] in (["system", "prune"], ["volume", "prune"],
                                                   ["volume", "rm"], ["image", "prune"])):
             self.flag("ask", "docker.prune", f"`{name}` prune removes data")
@@ -7572,6 +8054,11 @@ class _Judge:
                         r"hosting:channel:delete|apps:delete|projects:delete)", op):
             self.flag("ask", "cloud.delete", f"`firebase {op}` deletes or takes down cloud resources")
 
+    def _service(self, name: str, args: list[Value]) -> None:
+        said = _service_delete(name, args)
+        if said:
+            self.flag("ask", "cloud.delete", f"`{said}` deletes or takes down an app, its data or a database")
+
     def _wsl(self, name: str, args: list[Value], depth: int) -> None:
         """`wsl` runs a Linux command: after `-e`/`--exec` as given, after `--`
         or on its own through the distro's shell. `--cd d` starts it in `d`: one more place it may be in."""
@@ -7650,6 +8137,29 @@ _MULTICALL = frozenset({"busybox", "toybox", "winpty"})  # `busybox rm …` runs
 _FD_NAME = re.compile(rb"\{[A-Za-z_]\w*\}")
 _SHELL_READS_FIRST = re.compile(r"(?:!|coproc|[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=.*)\Z", re.S)
 _MORE_WRAPPERS = frozenset({"unshare", "parallel", "cross-env", "cross-env-shell"})
+# `uv run x`, `conda run -n e x`: what runs x in an environment it sets up. For each, the words that say so, its
+# options that take the next word, and those that name the folder x runs in (`_env_run_words`, `_Judge._env_run`).
+_ENV_RUNNERS = {
+    "uv": ({"run"}, set("""--extra --no-extra --group --no-group --only-group --no-editable-package --env-file -w
+        --with --with-editable --with-requirements --package --python-platform --index --default-index -i --index-url
+        --extra-index-url -f --find-links --index-strategy --keyring-provider -P --upgrade-package --upgrade-group
+        --resolution --prerelease --prerelease-package --fork-strategy --exclude-newer --exclude-newer-package
+        --no-sources-package --reinstall-package --link-mode -C --config-setting --config-settings
+        --config-settings-package --no-build-isolation-package --no-build-package --no-binary-package --cache-dir
+        --refresh-package -p --python --python-preference --python-fetch --color --allow-insecure-host --trusted-host
+        --tls-ca-store --preview-features --directory --project --config-file""".split()), ("--directory",)),
+    "poetry": ({"run"}, {"-C", "--directory", "-P", "--project"}, ("-C", "--directory")),
+    "pipenv": ({"run"}, {"--python", "--pypi-mirror"}, ()),
+    "pdm": ({"run"}, {"-c", "--config", "-p", "--project", "-k", "--skip", "--venv", "--env", "--env-file",
+                      "--working-dir"}, ()),
+    "hatch": ({"run"}, {"-e", "--env", "-p", "--project", "--data-dir", "--cache-dir", "--config"}, ()),
+    "pixi": ({"run", "r"}, {"-e", "--environment", "-m", "--manifest-path", "-w", "--workspace", "-p", "--platform",
+                            "--color", "--config-file", "--auth-file", "--concurrent-downloads", "--concurrent-solves",
+                            "--pinning-strategy", "--pypi-keyring-provider", "--tls-root-certs"}, ()),
+    "conda": ({"run"}, {"-n", "--name", "-p", "--prefix", "--cwd"}, ("--cwd",)),
+    "bundle": ({"exec", "exe", "ex", "e"}, {"--gemfile", "-r", "--retry"}, ()),
+}
+_ENV_RUNNERS["bundler"] = _ENV_RUNNERS["bundle"]
 # macOS `diskutil` verbs that erase or repartition (lower case; `apfs …` by its second word).
 _DISKUTIL_ERASE = frozenset({
     "erasedisk", "erasevolume", "reformat", "zerodisk", "randomdisk", "secureerase", "eraseoptical",
@@ -7696,7 +8206,7 @@ _HANDLERS = {
     "rsync": _Judge._rsync, "curl": _Judge._saves, "wget": _Judge._saves,
     "terraform": _Judge._infra, "tofu": _Judge._infra, "pulumi": _Judge._infra,
     "kubectl": _Judge._infra, "helm": _Judge._infra, "aws": _Judge._infra,
-    "gcloud": _Judge._infra, "az": _Judge._infra, "docker": _Judge._infra,
+    "gcloud": _Judge._infra, "gsutil": _Judge._infra, "az": _Judge._infra, "docker": _Judge._infra,
     "adb": _Judge._device, "fastboot": _Judge._device,
     "awk": _Judge._awk, "gawk": _Judge._awk, "mawk": _Judge._awk, "nawk": _Judge._awk,
     "wsl": _Judge._wsl, "docker-compose": _Judge._infra,
@@ -7954,6 +8464,10 @@ def _split_values(text: str, root: Node, env: dict) -> Optional[str]:
 _NOT_STRAIGHT = (False, None)
 # IFS set by a redirect (`{IFS}>f`, `{IFS}<<<x`) or an option (`wait -p IFS`), not an assignment
 _SETS_IFS = re.compile(rb"\{IFS\}|-\w*p\s*IFS\b")
+# A name the shell gives a value of its own, with no assignment: a number by a redirect (`{T}>f`), an array by
+# `coproc T { …; }` (`wait -p T` is read with the commands, in `_collect_env`). Not the name of an assignment
+# before the command `coproc` runs (`coproc D=x true`): that one is the command's alone
+_SET_BY_SHELL = re.compile(rb"\{([A-Za-z_]\w*)\}[<>]|\bcoproc\s+([A-Za-z_]\w*)(?![\w=+\[])")
 _SETS_OLDPWD = re.compile(rb"PWD|\b(?:read|mapfile|readarray|printf|declare|typeset|local|export|readonly|eval|"
                           rb"source|let|unset)\b|(?:^|[;&|(]\s*)\.\s")
 
@@ -7975,27 +8489,46 @@ def _straight_line(assignment: Node) -> tuple[bool, Optional[Node]]:
     because those run only if the assignment did; after the chain ends the
     assignment may not have run (scope = the chain). A subshell, pipeline
     stage, `||`, if/for/while/case body or function body fails.
+    Two shapes more hold inside the chain, and only there:
+    `X=v && $X a 2>&1 | b`, which tree-sitter reads as a pipeline of the
+    chain with its redirect and `b` (bash pipes `$X a` alone, after the
+    assignment ran: the scope is that pipeline; not for the last of the
+    chain, which is the one bash pipes); and `X=v && $X a || b`,
+    a chain that a `||` follows (the scope stays the chain before it: `b`
+    and what comes after may run without the assignment).
     """
-    parent = assignment.parent
+    came, parent = assignment, assignment.parent
     while parent is not None and parent.type == "variable_assignments":
-        parent = parent.parent
+        came, parent = parent, parent.parent
     if parent is not None and parent.type == "declaration_command":
         if not parent.children or parent.children[0].type != "export":
             return _NOT_STRAIGHT
-        parent = parent.parent
+        came, parent = parent, parent.parent
+    whole = came  # the assignment as the chain has it
     scope = None
+    ended = False  # past a `||`: the scope is the chain before it
     # tree-sitter hangs the redirect of `a && b > f` on the whole chain
     # (redirected_statement over the list); bash gives it to `b`, which runs
     # only after the assignment did, so the wrapper stays inside the scope.
-    while parent is not None and parent.type in ("list", "redirected_statement"):
+    while parent is not None and parent.type in ("list", "redirected_statement", "pipeline"):
+        first = parent.named_children[0].id == came.id
         if parent.type == "list":
             operators = {c.type for c in parent.children if not c.is_named}
-            if operators != {"&&"}:
+            if ended or operators != {"&&"}:
+                if scope is None or not first:
+                    return _NOT_STRAIGHT  # `X=v || a`, `a || X=v && b`
+                ended = True
+        elif parent.type == "pipeline":
+            if came.type != "redirected_statement" or not first or whole.end_byte >= came.named_children[0].end_byte:
+                # a stage of a pipeline is a shell of its own, and so is the last of that chain
+                # (`X=a && X=b 2>&1 | $X`: bash pipes `X=b`, and `$X` is still a)
                 return _NOT_STRAIGHT
-        elif parent.child_by_field_name("body") is None or parent.child_by_field_name("body").type != "list":
+        elif parent.child_by_field_name("body") is None or \
+                parent.child_by_field_name("body").type not in ("list", "pipeline"):
             return _NOT_STRAIGHT
-        scope = parent
-        parent = parent.parent
+        if not ended:
+            scope = parent
+        came, parent = parent, parent.parent
     if parent is None or parent.type != "program":
         return _NOT_STRAIGHT
     return True, scope
@@ -9034,13 +9567,14 @@ def _tool_name(word: Value) -> Value:
     return name if name.startswith("@") else name.split("@", 1)[0]
 
 
-def _package_commands(runner: str, args: list[Value]) -> list[tuple[str, list[Value]]]:
+def _package_commands(runner: str, args: list[Value], tools=_DELETE_TOOLS) -> list[tuple[str, list[Value]]]:
     """Each delete tool a package runner may run, with the words it gets (`npx -y rimraf x`, `pnpm dlx del-cli x`,
     `npm exec -- rimraf x`, `yarn rimraf x`, `corepack pnpm dlx rimraf x`). Every word that names one counts, so an
-    option of the runner taking a value does not hide it (`npx -p shx shx rm x`, `npm --color always exec …`)."""
+    option of the runner taking a value does not hide it (`npx -p shx shx rm x`, `npm --color always exec …`).
+    `tools`: other programs to look for in their place."""
     if runner in ("npx", "pnpx", "bunx"):
         return [(_tool_name(w), args[i + 1:]) for i, w in enumerate(args)
-                if w is not None and not w.startswith("-") and _tool_name(w) in _DELETE_TOOLS]
+                if w is not None and not w.startswith("-") and _tool_name(w) in tools]
     found: list[tuple[str, list[Value]]] = []
     at = 0
     while at < len(args):
@@ -9050,14 +9584,14 @@ def _package_commands(runner: str, args: list[Value]) -> list[tuple[str, list[Va
             continue
         sub = w.lower()
         if runner == "corepack" and _tool_name(sub) in _DELETE_RUNNERS - {"corepack"}:
-            return _package_commands(_tool_name(sub), args[at:])
+            return _package_commands(_tool_name(sub), args[at:], tools)
         if sub in _NAMES_PACKAGES:
             break  # `npm i rimraf`, `yarn workspace web add rimraf`
         if sub in _RUNS_A_PACKAGE:
-            return found + _package_commands("npx", args[at:])
+            return found + _package_commands("npx", args[at:], tools)
         if sub == "workspace":
             at += 1  # `yarn workspace NAME …`
-        elif runner != "npm" and _tool_name(sub) in _DELETE_TOOLS:  # `yarn rimraf x`: its bin
+        elif runner != "npm" and _tool_name(sub) in tools:  # `yarn rimraf x`: its bin
             found.append((_tool_name(sub), args[at:]))
     return found
 
@@ -10193,8 +10727,29 @@ def _looks_up(args: list[Value]) -> bool:
     return False
 
 
+def _env_run_words(name: str, args: list[Value]) -> tuple[list[Value], list[Value]]:
+    """For `uv run --with p x a`: the words before the command it runs, and the command, `x a` (nothing for
+    `uv pip install`, `uv run --help`). A Python file is run by Python: `uv run x.py`."""
+    words, valued, _ = _ENV_RUNNERS[name]
+    rest = _strip_options(args, valued)
+    if not rest or rest[0] not in words:
+        return args, []
+    rest = _strip_options(rest[1:], valued)
+    while name == "hatch" and rest and (rest[0] or "").startswith(("+", "-")):
+        rest = rest[1:]  # `hatch run +py=3.12 x`: the versions to run x with
+    options = args[:len(args) - len(rest)]
+    if rest and rest[0] is not None:
+        if name == "hatch":  # `hatch run test:x`: x, in the environment `test`
+            rest = [rest[0].rpartition(":")[2], *rest[1:]]
+        if re.search(r"\.pyw?$", rest[0], re.I):
+            rest = ["python", *rest]
+    return options, rest
+
+
 def _unwrap(name: str, args: list[Value]) -> list[Value]:
     """The command a wrapper runs, with the wrapper's own options removed."""
+    if name in _ENV_RUNNERS:
+        return _env_run_words(name, args)[1]
     if name == "env":
         i = 0
         while i < len(args) and args[i] is not None and (args[i].startswith("-") or "=" in args[i]):
@@ -10448,6 +11003,89 @@ def _strip_cluster(args: list[Value], takes_value: set[str]) -> list[Value]:
 
 
 _DOCKER_LIKE = {"podman": "docker", "podman-compose": "docker-compose"}
+# Options of `gcloud` and `gsutil` that take the next word, and the words `gsutil` takes for `rm` and `rb`.
+_GCLOUD_VALUES = frozenset({
+    "--project", "--account", "--configuration", "--format", "--flatten", "--verbosity", "--billing-project",
+    "--impersonate-service-account", "--access-token-file", "--flags-file", "--trace-token",
+})
+_GSUTIL_VALUES = frozenset({"-o", "-h", "-i", "-u", "--impersonate-service-account", "--trace-token", "--perf-trace-token"})
+_GSUTIL_DELETES = frozenset({
+    "rm", "del", "delete", "remove", "rb", "deletebucket", "removebucket", "removebuckets", "rmdir",
+})
+
+
+def _google_storage_delete(name: str, words: list[str]) -> Optional[str]:
+    """`gcloud storage rm`, `gsutil -m rm`, `gsutil rb`, and the `rsync` of both with the option that deletes what
+    the source lacks, unless it is a dry run. The command as said, or None."""
+    valued = _GSUTIL_VALUES if name == "gsutil" else _GCLOUD_VALUES
+    rest = _strip_options(words, valued)
+    if name == "gcloud":
+        if rest[:1] in (["alpha"], ["beta"]):
+            rest = _strip_options(rest[1:], valued)
+        if rest[:1] != ["storage"]:
+            return None
+        rest = _strip_options(rest[1:], valued)
+    if not rest or "--help" in words:
+        return None
+    said = f"{name} {rest[0]}" if name == "gsutil" else f"gcloud storage {rest[0]}"
+    if rest[0] in (_GSUTIL_DELETES if name == "gsutil" else ("rm",)):
+        return said
+    if rest[0] != "rsync":
+        return None
+    if name == "gcloud":
+        deletes = "--delete-unmatched-destination-objects"
+        return f"{said} {deletes}" if deletes in rest and "--dry-run" not in rest else None
+    # `-rd`, `-dx <pattern>`: letters up to one that takes a value
+    letters = {c for w in rest[1:] if re.match("-[A-Za-z]", w) for c in re.split("[axyj]", w[1:])[0]}
+    return f"{said} -d" if "d" in letters and "n" not in letters else None
+
+
+# Hosting and database services' own commands that delete an app, a volume, a bucket or a database, or take one down,
+# as the services' documents spell them: by program, its options that take the next word, and the commands (`a|b`: either).
+_SERVICE_DELETES = {
+    "railway": ("-s --service -e --environment -v --volume -p --project --2fa-code",
+                ("volume|volumes delete|remove|rm", "environment delete|remove|rm", "delete|remove|rm", "bucket delete", "down")),
+    "fly": ("-a --app -c --config -t --access-token", ("apps destroy", "volumes destroy")),
+    "heroku": ("-a --app -r --remote -c --confirm", ("apps:destroy", "addons:destroy", "pg:reset", "data:pg:destroy")),
+    "vercel": ("-Q --global-config -A --local-config -S --scope -t --token --cwd --confirm-name",
+               ("remove", "project|projects delete")),
+    "netlify": ("--auth --filter", ("sites:delete",)),
+    "neon": ("--api-key --config-dir --context-file -o --output --profile --project-id --branch",
+             ("projects|branches|databases delete",)),
+    "turso": ("", ("db|group destroy",)),
+    "wrangler": ("-c --config --cwd -e --env --env-file --profile",
+                 ("delete", "d1 delete", "r2 bucket|object delete", "kv namespace delete")),
+    "doctl": ("-t --access-token -u --api-url -c --config --context -o --output --http-retry-max --http-retry-wait-max "
+              "--http-retry-wait-min", ("compute droplet delete|d|del|rm", "databases delete|rm", "apps delete|d|rm")),
+    "pscale": ("--api-token --api-url --config -f --format --org --service-token --service-token-id",
+               ("database|branch delete",)),
+    "modal": ("-e --env", ("volume delete",)),
+}
+_SERVICE_DELETES = {name: (frozenset(valued.split()), tuple(tuple(w.split("|") for w in c.split()) for c in commands))
+                    for name, (valued, commands) in _SERVICE_DELETES.items()}
+_SERVICE_DELETES.update(flyctl=_SERVICE_DELETES["fly"], vc=_SERVICE_DELETES["vercel"], neonctl=_SERVICE_DELETES["neon"])
+
+
+def _service_delete(name: str, args: list[Value]) -> Optional[str]:
+    """The delete of `_SERVICE_DELETES` these words are (`wrangler d1 delete`), or None."""
+    valued, commands = _SERVICE_DELETES[name]
+    words: list[Value] = []
+    i = 0
+    while i < len(args) and len(words) < 4:
+        a = args[i]
+        i += 1
+        if a in ("-h", "--help") or a == "--dry-run" and name == "wrangler" and args[i:i + 1] != ["false"]:
+            return None
+        if a is None or not a.startswith("-"):
+            words.append(a)
+        elif a in valued:
+            i += 1
+    if name == "railway" and words[:1] == ["environment"] and len(words) > 2:
+        words = [words[0], *words[2:]] if words[1] not in ("delete", "remove", "rm") else words  # `environment NAME delete`
+    if any(a in ("-h", "--help") for a in args[i:]):
+        return None
+    return next((" ".join([name, *words[:len(c)]]) for c in commands
+                 if len(words) >= len(c) and all(w in given for w, given in zip(words, c))), None)
 
 
 def _removes_volumes(name: str, kind: str, words: list[str]) -> Optional[str]:
