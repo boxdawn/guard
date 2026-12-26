@@ -1,22 +1,35 @@
 """One line at the start of a session when what runs by itself changed since the last one here: the MCP
-servers and the hooks that Claude Code's own files define.
+servers and the hooks that Claude Code's own files define, and the settings that turn hooks off or say
+which of a project's MCP servers are approved.
 
-Looked at: the `hooks` of the user's, the project's and the project's local settings, the servers of the
-project's `.mcp.json`, and the servers in Claude Code's config file for the user and for this project.
-A plugin's hooks and servers are not (a plugin's update is the person's own, this guard's too), nor are
-instruction files, skills or managed settings.
+Looked at: in the user's, the project's and the project's local settings, `hooks`, `disableAllHooks`,
+`enableAllProjectMcpServers`, `enabledMcpjsonServers` and `disabledMcpjsonServers`; the servers of the
+project's `.mcp.json`; and in Claude Code's config file the user's servers and, for this project, its
+servers and the same approval settings.
+
+Not looked at: a plugin's hooks and servers (a plugin's update is the person's own, this guard's too),
+instruction files, skills, managed settings, `permissions` and `env` in a settings file, the `hooks` and
+`mcpServers` in the head of an agent file (`.claude/agents/*.md`), what `--settings` or `--mcp-config`
+name, and an entry of the config file that spells this project's folder another way (a link, a short
+name, a device prefix).
 
 It tells; it does not ask and it stops nothing. On unless `change_notice` is turned off. What was seen
 last time is kept in the plugin's data folder as salted hashes only (`call_log.salt`): no name, path or
-definition is written, and with no salt nothing is kept and nothing is said. The first session in a
-folder says once what the folder's own files define; the user's own files are taken as they are the
-first time. During a session a change to a settings file gets the same line (`ConfigChange`); a change
-to `.mcp.json` is seen at the next session's start.
+definition is written. With a salt file that is not whole nothing is kept, and a session's start says
+so. The first session in a folder says once what the folder's own files define; the user's own files are
+taken as they are the first time. During a session a change to a settings file gets the same line
+(`ConfigChange`); a change to `.mcp.json` is seen at the next session's start.
+
+Each file is read by itself. One that is there and that this guard cannot read as Claude Code may (a
+comment, a comma at an end, a value nested too deep, not an object) is compared whole, by its bytes: a
+change in it is said, without what changed. One that cannot be opened this time keeps what was seen of
+it and says nothing.
 
 Not seen: who made the change (the agent or something else), a change that was made and undone between
-two looks, a server whose program changed while its definition stayed the same.
+two looks, a server whose program changed while its definition stayed the same, a script a hook's
+command names.
 
-Standard library only. Never raises: with anything unreadable it says nothing.
+Standard library only. Never raises: with anything it cannot do, it says nothing.
 """
 from __future__ import annotations
 
@@ -26,14 +39,19 @@ import os
 import sys
 from pathlib import Path
 
-from boxdawn_guard.call_log import salt
+from boxdawn_guard.call_log import SALT_FILE, salt, salt_spoiled
 
 STATE_VERSION = 1
 STATE_DIR = "definitions"
 EVENTS = ("SessionStart", "ConfigChange")
-KINDS = ("mcp", "hooks")
+# What an item is: a server, a file's hooks, the setting that turns hooks off, the settings that say which
+# of a project's servers are approved, and a whole file that could not be read in detail.
+KINDS = ("mcp", "hooks", "off", "approved", "raw")
 SCOPES = ("project", "local", "user")
-_UNREADABLE = "unreadable"  # a file that is there and is not a JSON object: a state of its own
+# The files, and the scopes each one's items are in.
+FILES = {"mj": ("project",), "ps": ("project",), "ls": ("local",), "us": ("user",), "cf": ("user", "local")}
+_APPROVAL = ("enableAllProjectMcpServers", "enabledMcpjsonServers", "disabledMcpjsonServers")
+_UNSET = (None, False, [], {}, "")
 KOREAN = "한국어"
 
 
@@ -41,19 +59,21 @@ def enabled() -> bool:
     return (os.environ.get("CLAUDE_PLUGIN_OPTION_CHANGE_NOTICE") or "").lower() not in ("false", "0", "no")
 
 
-def _load(path: Path):
-    """The JSON object in `path`; None when there is no file; `_UNREADABLE` for anything else."""
+def _read(path: Path) -> tuple[str, object, str]:
+    """(`none`: no such file; `io`: it could not be opened; `raw`: it is not a JSON object this guard can
+    read; `ok`), the object, and the hash of the file's bytes."""
     try:
         raw = path.read_bytes()
-    except FileNotFoundError:
-        return None
+    except (FileNotFoundError, NotADirectoryError):
+        return "none", None, ""
     except OSError:
-        return _UNREADABLE
+        return "io", None, ""
+    digest = hashlib.sha256(raw).hexdigest()
     try:
         value = json.loads(raw.decode("utf-8-sig"))
-    except ValueError:
-        return _UNREADABLE
-    return value if isinstance(value, dict) else _UNREADABLE
+    except (ValueError, RecursionError):
+        return "raw", None, digest
+    return ("ok", value, digest) if isinstance(value, dict) else ("raw", None, digest)
 
 
 def _text(value) -> str:
@@ -66,36 +86,64 @@ def _same_folder(a: str, b: str) -> bool:
     return norm(a) == norm(b)
 
 
-def definitions(project: str, config_dir: str, config_file: str) -> dict[tuple[str, str, str], str]:
-    """What is defined now: (kind, scope, name) -> the definition as text. `config_dir`: Claude Code's
-    folder (`~/.claude`); `config_file`: its config file (`~/.claude.json`)."""
-    found: dict[tuple[str, str, str], str] = {}
+def _servers(value, scope: str, fid: str, items: dict) -> None:
+    if isinstance(value, dict) and isinstance(value.get("mcpServers"), dict):
+        for name, server in value["mcpServers"].items():
+            items[("mcp", scope, fid, str(name))] = _text(server)
 
-    def hooks(path: Path, scope: str) -> None:
-        value = _load(path)
-        if value == _UNREADABLE:
-            found[("hooks", scope, "")] = _UNREADABLE
-        elif value and value.get("hooks"):
-            found[("hooks", scope, "")] = _text(value["hooks"])
 
-    def servers(value, scope: str) -> None:
-        if value == _UNREADABLE:
-            found[("mcp", scope, "")] = _UNREADABLE
-        elif isinstance(value, dict) and isinstance(value.get("mcpServers"), dict):
-            for name, server in value["mcpServers"].items():
-                found[("mcp", scope, str(name))] = _text(server)
+def _approved(value, scope: str, fid: str, items: dict) -> None:
+    said = {name: value[name] for name in _APPROVAL if value.get(name) not in _UNSET}
+    if said:
+        items[("approved", scope, fid, "")] = _text(said)
 
-    hooks(Path(config_dir) / "settings.json", "user")
-    hooks(Path(project) / ".claude" / "settings.json", "project")
-    hooks(Path(project) / ".claude" / "settings.local.json", "local")
-    servers(_load(Path(project) / ".mcp.json"), "project")
-    config = _load(Path(config_file))
-    servers(config, "user")
-    if isinstance(config, dict) and isinstance(config.get("projects"), dict):
-        for folder, value in config["projects"].items():
-            if isinstance(folder, str) and _same_folder(folder, project):
-                servers(value, "local")
-    return found
+
+def _settings(value: dict, scope: str, fid: str, items: dict) -> None:
+    if value.get("hooks"):
+        items[("hooks", scope, fid, "")] = _text(value["hooks"])
+    if value.get("disableAllHooks") not in _UNSET:
+        items[("off", scope, fid, "")] = _text(value["disableAllHooks"])
+    _approved(value, scope, fid, items)
+
+
+def definitions(project: str, config_dir: str, config_file: str) -> tuple[dict, set]:
+    """What is defined now: (kind, scope, file, name) -> the definition as text; and the files that could
+    not be opened this time. `config_dir`: Claude Code's folder (`~/.claude`); `config_file`: its config
+    file (`~/.claude.json`)."""
+    found: dict[tuple[str, str, str, str], str] = {}
+    unopened: set[str] = set()
+
+    def config(value: dict, items: dict) -> None:
+        _servers(value, "user", "cf", items)
+        if isinstance(value.get("projects"), dict):
+            for folder, entry in value["projects"].items():
+                if isinstance(folder, str) and isinstance(entry, dict) and _same_folder(folder, project):
+                    _servers(entry, "local", "cf", items)
+                    _approved(entry, "local", "cf", items)
+
+    for fid, path, take in (
+            ("us", Path(config_dir) / "settings.json", lambda v, items: _settings(v, "user", "us", items)),
+            ("ps", Path(project) / ".claude" / "settings.json", lambda v, items: _settings(v, "project", "ps", items)),
+            ("ls", Path(project) / ".claude" / "settings.local.json",
+             lambda v, items: _settings(v, "local", "ls", items)),
+            ("mj", Path(project) / ".mcp.json", lambda v, items: _servers(v, "project", "mj", items)),
+            ("cf", Path(config_file), config)):
+        state, value, digest = _read(path)
+        if state == "none":
+            continue
+        if state == "io":
+            unopened.add(fid)
+            continue
+        items: dict = {}
+        if state == "ok":
+            try:
+                take(value, items)
+            except (RecursionError, ValueError):  # a value this guard cannot write out again
+                state = "raw"
+        if state == "raw":
+            items = {("raw", scope, fid, ""): digest for scope in FILES[fid]}
+        found.update(items)
+    return found, unopened
 
 
 def _hash(salted: bytes, *parts: str) -> str:
@@ -103,33 +151,38 @@ def _hash(salted: bytes, *parts: str) -> str:
 
 
 def _hashed(found: dict, salted: bytes, scopes: tuple[str, ...]) -> dict[str, dict]:
-    return {_hash(salted, kind, scope, name): {"k": kind, "s": scope, "h": _hash(salted, text)}
-            for (kind, scope, name), text in found.items() if scope in scopes}
+    return {_hash(salted, kind, scope, fid, name): {"k": kind, "s": scope, "f": fid, "h": _hash(salted, text)}
+            for (kind, scope, fid, name), text in found.items() if scope in scopes}
 
 
-def _read_state(path: Path) -> dict | None:
-    value = _load(path)
-    items = value.get("items") if isinstance(value, dict) and value.get("v") == STATE_VERSION else None
+def _read_state(path: Path, check: str) -> tuple[dict | None, bool]:
+    """What was kept at `path`, None for nothing usable; and whether it was kept with another salt."""
+    state, value, _ = _read(path)
+    items = value.get("items") if state == "ok" and value.get("v") == STATE_VERSION else None
     if not isinstance(items, dict):
-        return None
+        return None, False
+    if value.get("c") != check:
+        return None, True
     return {key: item for key, item in items.items()
             if isinstance(item, dict) and item.get("k") in KINDS and item.get("s") in SCOPES
-            and isinstance(item.get("h"), str)}
+            and item.get("f") in FILES and isinstance(item.get("h"), str)}, False
 
 
-def _write_state(path: Path, items: dict) -> None:
+def _write_state(path: Path, items: dict, check: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     made = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    made.write_text(json.dumps({"v": STATE_VERSION, "items": items}, separators=(",", ":")), encoding="ascii")
+    made.write_text(json.dumps({"v": STATE_VERSION, "c": check, "items": items}, separators=(",", ":")),
+                    encoding="ascii")
     os.replace(made, path)
 
 
-def _differences(old: dict, new: dict) -> dict[tuple[str, str], dict[str, int]]:
-    """(kind, scope) -> how many are new, changed and gone."""
-    counts: dict[tuple[str, str], dict[str, int]] = {}
+def _differences(old: dict, new: dict) -> dict[tuple[str, str, str], dict[str, int]]:
+    """(kind, scope, file) -> how many are new, changed and gone. A file that was or is compared whole
+    has that one line only."""
+    counts: dict[tuple[str, str, str], dict[str, int]] = {}
 
     def count(item, what):
-        counts.setdefault((item["k"], item["s"]), {"new": 0, "changed": 0, "gone": 0})[what] += 1
+        counts.setdefault((item["k"], item["s"], item["f"]), {"new": 0, "changed": 0, "gone": 0})[what] += 1
 
     for key, item in new.items():
         if key not in old:
@@ -139,47 +192,69 @@ def _differences(old: dict, new: dict) -> dict[tuple[str, str], dict[str, int]]:
     for key, item in old.items():
         if key not in new:
             count(item, "gone")
-    return counts
+    whole = {key[1:] for key in counts if key[0] == "raw"}
+    return {key: value for key, value in counts.items() if key[0] == "raw" or key[1:] not in whole}
 
 
-def look(data_dir: str, project: str, config_dir: str, config_file: str) -> tuple[dict, dict] | None:
+def look(data_dir: str, project: str, config_dir: str, config_file: str) -> tuple[dict, dict, bool] | None:
     """Compare what is defined now with what was kept, and keep what is defined now. Returns (what the
-    folder defines, seen here for the first time; what changed since the last look), each as
-    `_differences` gives it; None when nothing can be kept (no salt)."""
+    folder defines, seen here for the first time; what changed since the last look; whether what was kept
+    was kept with another salt and so cannot be compared), the first two as `_differences` gives them;
+    None when nothing can be kept (no salt)."""
     salted = salt(data_dir)
     if not salted:
         return None
-    found = definitions(project, config_dir, config_file)
+    check = _hash(salted, "check")
+    found, unopened = definitions(project, config_dir, config_file)
     folder = Path(data_dir) / STATE_DIR
     first: dict = {}
     changed: dict = {}
+    resalted = False
     for name, scopes in (("user", ("user",)), (_hash(salted, "project", os.path.normcase(os.path.normpath(project))),
                                                ("project", "local"))):
         path = folder / f"{name}.json"
-        old, new = _read_state(path), _hashed(found, salted, scopes)
-        if old is None:
-            if name != "user":  # the person's own files are taken as they are the first time
+        old, other_salt = _read_state(path, check)
+        new = _hashed(found, salted, scopes)
+        if old is not None:  # a file that could not be opened this time: as it was
+            new = {**{k: v for k, v in new.items() if v["f"] not in unopened},
+                   **{k: v for k, v in old.items() if v["f"] in unopened}}
+        if other_salt:
+            resalted = True
+        elif old is None:
+            # The person's own files are taken as they are the first time. After another salt the folder's
+            # file has another name too: what it kept is not found, and this is no first session.
+            if name != "user" and not resalted:
                 first = _differences({}, new)
         else:
             changed.update(_differences(old, new))
         if old != new:
-            _write_state(path, new)
-    return first, changed
+            _write_state(path, new, check)
+    return first, changed, resalted
 
 
 _PLACES = {
-    ("mcp", "project"): ("in the project's `.mcp.json`", "프로젝트의 `.mcp.json`"),
-    ("mcp", "local"): ("in your Claude Code config for this project", "이 프로젝트용 Claude Code 설정"),
-    ("mcp", "user"): ("in your Claude Code config", "내 Claude Code 설정"),
-    ("hooks", "project"): ("in the project's settings", "프로젝트 설정"),
-    ("hooks", "local"): ("in the project's local settings", "프로젝트의 로컬 설정"),
-    ("hooks", "user"): ("in your settings", "내 설정"),
+    ("mj", "project"): ("in the project's `.mcp.json`", "프로젝트의 `.mcp.json`"),
+    ("cf", "local"): ("in your Claude Code config for this project", "이 프로젝트용 Claude Code 설정"),
+    ("cf", "user"): ("in your Claude Code config", "내 Claude Code 설정"),
+    ("ps", "project"): ("in the project's settings", "프로젝트 설정"),
+    ("ls", "local"): ("in the project's local settings", "프로젝트의 로컬 설정"),
+    ("us", "user"): ("in your settings", "내 설정"),
 }
 _WORDS = {"new": ("new", "새로 생김"), "changed": ("changed", "바뀜"), "gone": ("removed", "없어짐")}
 
 
-def _part(key: tuple[str, str], counts: dict[str, int], korean: bool, first: bool) -> str:
-    kind, place = key[0], _PLACES[key][korean]
+def _part(key: tuple[str, str, str], counts: dict[str, int], korean: bool, first: bool) -> str:
+    kind, place = key[0], _PLACES[(key[2], key[1])][korean]
+    if kind == "raw":
+        if korean:
+            return f"{place} 파일" + ("" if first else " 바뀜") + " (이 차단기가 자세히 읽지 못한 파일)"
+        return place[3:] + ("" if first else " changed") + " (this guard could not read it in detail)"
+    if kind == "off":
+        if korean:
+            return f"{place}의 " + ("훅 꺼짐" if first else "훅을 끄는 설정")
+        return ("hooks turned off " if first else "whether hooks are turned off ") + place
+    if kind == "approved":
+        return f"{place}의 승인된 MCP 서버 목록" if korean else "which MCP servers are approved " + place
     if kind == "hooks":
         if korean:
             return f"{place}의 훅" + ("" if first else " " + next(_WORDS[w][1] for w in _WORDS if counts[w]))
@@ -193,12 +268,15 @@ def _part(key: tuple[str, str], counts: dict[str, int], korean: bool, first: boo
     return "MCP servers " + place + ": " + ", ".join(said)
 
 
-def message(first: dict, changed: dict, *, korean: bool, in_session: bool = False) -> str | None:
+_ORDER = [(kind, scope, fid) for kind in KINDS for scope in SCOPES for fid in FILES if scope in FILES[fid]]
+
+
+def message(first: dict, changed: dict, resalted: bool = False, *, korean: bool,
+            in_session: bool = False) -> str | None:
     """The line to say, or None when there is nothing to say."""
-    order = [(kind, scope) for kind in KINDS for scope in SCOPES]
     lines = []
     if changed:
-        parts = "; ".join(_part(key, changed[key], korean, False) for key in order if key in changed)
+        parts = "; ".join(_part(key, changed[key], korean, False) for key in _ORDER if key in changed)
         if korean:
             lines.append(("세션 중에 " if in_session else "이 폴더의 지난 세션 뒤로 ")
                          + f"저절로 실행되는 정의가 달라졌습니다: {parts}.")
@@ -206,14 +284,27 @@ def message(first: dict, changed: dict, *, korean: bool, in_session: bool = Fals
             lines.append("what runs by itself changed " + ("during this session" if in_session else
                                                              "since the last session here") + f": {parts}.")
     if first:
-        parts = "; ".join(_part(key, first[key], korean, True) for key in order if key in first)
+        parts = "; ".join(_part(key, first[key], korean, True) for key in _ORDER if key in first)
         lines.append(f"이 폴더에서 첫 세션입니다. 이 폴더가 정의한 저절로 실행되는 것: {parts}." if korean else
                      f"first session in this folder. What it defines to run by itself: {parts}.")
+    if resalted:
+        lines.append("이 차단기의 소금 파일이 새로 만들어져, 지난번에 본 것과 견줄 수 없습니다: 그 사이에 MCP 서버나 훅 "
+                     "정의가 달라졌는지는 이번에는 말할 수 없습니다." if korean else
+                     "this guard's salt file was made again, so what it saw last time cannot be compared: whether "
+                     "the MCP servers or hooks defined here changed in between cannot be said this once.")
     if not lines:
         return None
     end = ("막은 것은 없습니다. 직접 바꾼 것이 아니면 살펴보세요." if korean else
            "Nothing is blocked: look at them if the change is not yours.")
     return "Boxdawn guard: " + " ".join(lines) + " " + end
+
+
+_SPOILED = (
+    f"Boxdawn guard: this guard cannot keep what it saw (its salt file is not whole), so it cannot say when the MCP "
+    f"servers or hooks defined here change. Remove the file `{SALT_FILE}` in this guard's data folder yourself and a "
+    "new one is made.",
+    f"Boxdawn guard: 이 차단기가 본 것을 간직할 수 없습니다 (소금 파일이 온전하지 않음). 그래서 여기 정의된 MCP 서버나 "
+    f"훅이 달라져도 말할 수 없습니다. 이 차단기 데이터 폴더의 `{SALT_FILE}` 파일을 직접 지우면 새로 만들어집니다.")
 
 
 def _korean() -> bool:
@@ -237,10 +328,11 @@ def answer(payload, data_dir: str | None, *, home: str | None = None) -> dict | 
     home = home or os.path.expanduser("~")
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     config_file = os.path.join(config_dir or home, ".claude.json")
+    in_session = payload["hook_event_name"] == "ConfigChange"
     seen = look(data_dir, project, config_dir or os.path.join(home, ".claude"), config_file)
     if seen is None:
-        return None
-    in_session = payload["hook_event_name"] == "ConfigChange"
+        # To the person only, and at a session's start only: it is theirs to mend.
+        return {"systemMessage": _SPOILED[_korean()]} if not in_session and salt_spoiled(data_dir) else None
     said = message(*seen, korean=_korean(), in_session=in_session)
     if not said:
         return None
@@ -258,6 +350,6 @@ def main() -> int:
         out = answer(json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}"), data_dir)
         if out:
             sys.stdout.buffer.write(json.dumps(out, ensure_ascii=True).encode("ascii"))
-    except Exception:  # noqa: BLE001 - see the module docstring
+    except Exception:  # noqa: BLE001 - see the module docstring (a value nested too deep among them)
         pass
     return 0

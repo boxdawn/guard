@@ -1516,7 +1516,7 @@ RULE_IDS = frozenset({
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused", "script.too_slow",
     "claude.plugin_off", "claude.settings", "droid.settings", "opencode.settings", "code.encoded", "disk.erase",
     "backup.delete", "cron.change", "gemini.settings", "ln.hard_outside", "copilot.settings", "codex.settings",
-    "agy.settings", "cursor.settings",
+    "agy.settings", "cursor.settings", "guard.own_state",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -8049,6 +8049,19 @@ class _Judge:
             self.flag("ask", "copilot.settings", f"`copilot config` changes `{rest[0]}`, a setting that can turn "
                                                  "Copilot CLI's hooks and plugins, this guard among them, off")
 
+    def _bdxguard(self, name: str, args: list[Value], depth: int) -> None:
+        """This guard's own program, run by an agent. With no word it is the hook, which judges what it is
+        given; `_BDXGUARD_READS` show what the guard kept. Any other word writes what the guard keeps (what
+        it saw last time, its records, what it can restore), which its next notice goes by."""
+        if not args or args[0] in _BDXGUARD_READS:
+            return
+        if args[0] is None:
+            self.flag("ask", "guard.own_state", "`bdxguard` is run with a command known only at run time: one can "
+                                                "change what this guard keeps and goes by")
+        else:
+            self.flag("ask", "guard.own_state", f"`bdxguard {args[0][:40]}` changes what this guard keeps and goes "
+                                                "by (what it saw last time, its records): the guard runs it itself")
+
     def _diskutil(self, name: str, args: list[Value], depth: int) -> None:
         """macOS `diskutil`: a verb that erases or repartitions a disk or volume asks."""
         words = [a for a in args if a is not None and not a.startswith("-")]
@@ -8275,7 +8288,12 @@ _PROGRAM_SAYS = "`{}` is in this guard's own program: a change there can turn it
 _MAKES_TAKE = {"touch": frozenset({"-d", "-t", "-r", "--date", "--reference"}),
                "mkdir": frozenset({"-m", "--mode"}), "md": frozenset()}
 
+# `bdxguard`'s words that read: the call record, the judgment record, what can be restored (`undo` restores
+# what the person asks for), the state of the rule files.
+_BDXGUARD_READS = frozenset({"calls", "log", "undo", "policy", "-h", "--help", "--version"})
+
 _HANDLERS = {
+    "bdxguard": _Judge._bdxguard,
     "touch": _Judge._makes, "mkdir": _Judge._makes, "md": _Judge._makes,
     "rm": _Judge._rm, "rmdir": _Judge._rm, "unlink": _Judge._rm, "ln": _Judge._ln, "gln": _Judge._ln,
     "link": _Judge._ln,
