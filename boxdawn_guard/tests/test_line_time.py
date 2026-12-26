@@ -308,13 +308,24 @@ def test_the_entry_notes_the_hooks_start_before_anything_else():
 
 @pytest.fixture
 def stuck(monkeypatch):
-    """Judging that never ends of itself: the timer's exit lets it go, and the test sees what was printed."""
-    exited, release = threading.Event(), threading.Event()
+    """Judging that never ends of itself: the timer's exit lets it go, and the test sees what was printed.
+    The timer's time (0.05 s) counts from when that judging is entered, not from the hook's start: what a
+    hook does before it judges (its input, its settings, whether somebody is present) once took longer
+    than that on a busy machine, and the timer then gave the answer for a hook that does not know yet
+    (`test_the_timer_answers_before_the_hook_knows_who_is_there`), not the one these tests are about."""
+    exited, release, entered = threading.Event(), threading.Event(), threading.Event()
     monkeypatch.setattr(hook_time.os, "_exit", lambda code: (exited.set(), release.set()))
     monkeypatch.setattr(hook_time, "LINE_SECONDS", 0.05)
     monkeypatch.setattr(hook_time, "MARGIN_SECONDS", 0.0)
 
+    class FromTheJudging(threading.Timer):
+        def run(self):
+            entered.wait(10)
+            super().run()
+    monkeypatch.setattr(hook_time.threading, "Timer", FromTheJudging)
+
     def held(*_, **__):
+        entered.set()
         release.wait(10)
         return Verdict(None, ())
     monkeypatch.setattr(command_hook, "evaluate", held)
@@ -330,6 +341,26 @@ def stuck(monkeypatch):
 def test_the_timer_answers_once_for_a_hook_that_does_not_stop(stuck, monkeypatch, capsys, main, payload, expected):
     out = _main(monkeypatch, capsys, main, payload)  # one answer only: `json.loads` reads one
     assert stuck.is_set() and _decision(out) == expected
+
+
+def test_the_timer_answers_before_the_hook_knows_who_is_there(monkeypatch, capsys):
+    """Past its time before it has read its input, the hook does not know yet whether somebody is present
+    to be asked: the timer's answer is then a deny, in a mode where it would be an ask a moment later."""
+    exited = threading.Event()
+    monkeypatch.setattr(hook_time.os, "_exit", lambda code: exited.set())
+    monkeypatch.setattr(hook_time, "LINE_SECONDS", 0.05)
+    monkeypatch.setattr(hook_time, "MARGIN_SECONDS", 0.0)
+
+    class Late(io.BytesIO):
+        def read(self, *args):
+            assert exited.wait(10)  # the input comes only after the timer has answered
+            return super().read(*args)
+
+    payload = json.dumps(_claude("Bash", command="ls")).encode()
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(Late(payload), encoding="utf-8"))
+    assert command_hook.main() == 0
+    out = json.loads(capsys.readouterr().out)  # one answer only
+    assert _decision(out) == "deny" and TOO_LONG in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 @pytest.mark.parametrize("main,payload,key,expected", [
