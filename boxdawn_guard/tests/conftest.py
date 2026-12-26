@@ -54,7 +54,8 @@ def _judging_does_not_race_the_macos_automounter(monkeypatch):
         _homes_not_there_answer_at_once(monkeypatch, {"/home", os.path.realpath("/home")})
 
 
-_HOME_NOT_THERE: dict[str, bool] = {}  # "/home/u" -> the automounter said there is no such folder
+# "/home/u" -> the automounter said there is no such folder. Kept for the whole run: nothing makes a home there.
+_HOME_NOT_THERE: dict[str, bool] = {}
 
 
 def _homes_not_there_answer_at_once(monkeypatch, roots):
@@ -62,14 +63,17 @@ def _homes_not_there_answer_at_once(monkeypatch, roots):
     look up paths under them some 50,000 times in a run: on the macOS runners that was two thirds of
     the run's time. The automounter is asked about each home once; while it says there is none, a
     look-up of anything under it gets the same answer the system gives (no such file), without the
-    wait. A home that is there, and every other path, goes to the system as before."""
+    wait. A home that is there, and every other path, goes to the system as before; so does a path the
+    system refuses for its form (too long, a NUL in it), which gets another answer than "no such file".
+    With this a line of many paths is judged to its end on macOS, where it used to run into the line's
+    time: the times above (60, 30, 30) are from before, and are for the runners' numbers to lower."""
     def at_once(real):
         def look(path, *args, **kwargs):
             try:
                 p = os.fspath(path)
             except TypeError:  # an open file's number
                 return real(path, *args, **kwargs)
-            if isinstance(p, str):
+            if isinstance(p, str) and len(p) <= 1000 and "\0" not in p:
                 for root in roots:
                     if p.startswith(root + "/"):
                         name = p[len(root) + 1:].split("/", 1)[0]
