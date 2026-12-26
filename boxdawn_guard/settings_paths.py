@@ -633,46 +633,79 @@ def not_judged(raw: bytes) -> bool:
     return isinstance(tool, str) and bool(tool) and tool not in JUDGED_TOOLS
 
 
-# This guard's rule files (`policy_files`), by the path as text: the person's `.boxdawn-guard` folder and
-# anything in it, the org's file in its fixed places, and the file an org names (`BOXDAWN_GUARD_ORG_POLICY`).
-# A change to one can turn the rules off. Not seen: a link to one, and the org's folders above the file.
+# This guard's rule files (`policy_files`), by the path as text: the `.boxdawn-guard` folder in the person's
+# home and anything in it, the org's folder in its fixed places, and the file an org names
+# (`BOXDAWN_GUARD_ORG_POLICY`). A change to one can turn the rules off. The home is the one the hook has and
+# the one the system has for the person (`os_home`): a session whose HOME was moved reads its rules from both.
+# A folder of that name in a project is not one. Not seen: a link to one, and the folders above the org's.
 _POLICY_ENV = "BOXDAWN_GUARD_ORG_POLICY"
-_ORG_POLICY = (["etc", "boxdawn-guard"], ["boxdawn", "guard", "policy.json"])
+_ORG_PLACES = re.compile(r"(?:[a-z]:)?(?:/etc/boxdawn-guard(?:/.*)?"
+                         r"|/(?:program files|library/application support)/boxdawn(?:/guard(?:/.*)?)?)")
+_OS_HOME: list = []
 
 
-def _policy_named(cwd: str, home: str, windows: bool) -> tuple:
+def os_home() -> Optional[str]:
+    """The person's home folder as the system has it, whatever the environment says: on Windows the
+    profile folder the session was given at sign-in, elsewhere the account's own."""
+    if not _OS_HOME:
+        value = None
+        try:
+            if os.name == "nt":
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Volatile Environment") as key:
+                    value, _ = winreg.QueryValueEx(key, "USERPROFILE")
+            else:
+                import pwd
+                value = pwd.getpwuid(os.getuid()).pw_dir
+        except Exception:  # noqa: BLE001 - then the environment's home is the only one
+            value = None
+        _OS_HOME.append(value if isinstance(value, str) and value.strip() else None)
+    return _OS_HOME[0]
+
+
+def _policy_places(cwd: str, home: str, windows: bool) -> tuple:
+    """(the file an org names, the homes' `.boxdawn-guard` folders), each read as a path's text is."""
+    def texts(path: str) -> set:
+        return {_path_text(path, cwd, home, windows=windows).lower(), _posix_text(path, cwd, home).lower()}
+
     place = os.environ.get(_POLICY_ENV, "").strip()
-    return tuple({_path_text(place, cwd, home, windows=windows), _posix_text(place, cwd, home)}) if place else ()
+    return (tuple(texts(place)) if place else (),
+            tuple({t.rstrip("/") + "/.boxdawn-guard" for h in (home, os_home()) if h for t in texts(h) if t}))
 
 
-def _policy_file(text: str, named: tuple = ()) -> bool:
-    parts = [p for p in text.split("/") if p]
-    if ".boxdawn-guard" in parts or text in named:
-        return True
-    return any(parts[i:i + len(place)] == place for place in _ORG_POLICY for i in range(len(parts)))
+def _policy_file(text: str, places: tuple) -> bool:
+    text = text.lower()
+    named, folders = places
+    return text in named or any(text == f or text.startswith(f + "/") for f in folders) \
+        or bool(_ORG_PLACES.fullmatch(text))
 
 
 def policy_file(path: str) -> bool:
-    """One of this guard's rule files (`_policy_file`) or a glob that may name one, by its name."""
+    """A path that may be in a person's rule folder, by its name alone: for a path from a folder known only
+    at run time, which may be the home."""
     parts = [p for p in path.lower().replace("\\", "/").split("/") if p not in ("", ".")]
-    return _policy_file("/".join(parts)) or any(
+    return ".boxdawn-guard" in parts or any(
         p.startswith(".") and re.search(r"[*?\[]", p) and fnmatch.fnmatchcase(".boxdawn-guard", p) for p in parts)
 
 
 def writes_policy_file(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> bool:
     """Whether a writing tool given `path` changes one of this guard's rule files, read as
     `writes_guard_off` reads a path."""
-    named = _policy_named(cwd, home, windows)
-    return any(_policy_file(read(path), named) for read in _readers(path, cwd, home, windows))
+    places = _policy_places(cwd, home, windows)
+    return any(_policy_file(read(path), places) for read in _readers(path, cwd, home, windows))
 
 
 def changes_policy_file(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt",
                         real_folders: Optional[dict] = None, looked: Optional[dict] = None,
                         real_dirs: Optional[dict] = None) -> bool:
     """As `changes_guard_off`, for one of this guard's rule files."""
-    named = _policy_named(cwd, home, windows)
-    return _changes(path, cwd, home, windows, real_folders, looked, "" if named else "boxdawn",
-                    lambda t: _policy_file(t, named), real_dirs)
+    places = _policy_places(cwd, home, windows)
+    return _changes(path, cwd, home, windows, real_folders, looked, "" if places[0] else "boxdawn",
+                    lambda t: _policy_file(t, places), real_dirs)
+
+
+# The permission modes with nobody there to approve: an ask is a deny (`command_rules_source`, `policy_hook`).
+UNATTENDED_MODES = frozenset({"bypassPermissions", "dontAsk"})
 
 
 def ordinary_change(raw: bytes) -> bool:

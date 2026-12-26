@@ -10,17 +10,27 @@ What it answers:
 - no rule file anywhere: nothing, before anything else is loaded;
 - each file is asked by itself and the strongest answer stands (`tool_policy.strongest`);
 - a file that is there and cannot be used asks about every such call (`policy_files.BROKEN`);
-- with nobody present an ask is a deny; with `never_ask` on, the person's own ask is refused and an
-  org's ask is still asked ("an org's own rule that asks keeps asking");
+- a hook input this guard cannot read (not JSON, nested too deep, too large) asks, where there is a rule
+  file: it may be a call a file has a rule for;
+- with nobody present an ask is a deny (the modes of `settings_paths.UNATTENDED_MODES`, as for a
+  command); with `never_ask` on, the person's own ask is refused and an org's ask is still asked ("an
+  org's own rule that asks keeps asking");
 - the reason given to the model is a fixed sentence for the rule that was met. What the writer of a rule
   put in its `note`, and what was wrong with a file, go to the person only (`systemMessage`).
+
+The person's file is read from the home the hook has and from the home the system has for the person
+(`settings_paths.os_home`), each by itself: a session started with another HOME keeps the person's rules.
 
 A `WebSearch` is not asked about: it names no host. Not seen: where a fetch is sent on to, what a
 server's tool does, a call in another agent.
 
 As a hook from a settings file it gets none of the plugin's settings: `never_ask` and the language are
-read from the environment when they are there (a plugin's hook), else `never_ask` is off and the language
-follows the machine.
+read from the environment when they are there (a plugin's hook), else `never_ask` is off (where a rule
+asks, the person is asked) and the language follows the machine.
+
+The line `policy on` adds has a time limit and does not block when it fails: with the plugin removed the
+program is gone, and a line that blocked would stop every connected server and every fetch. An org that
+wants a failure to block writes that in its managed settings.
 
 Standard library, `tool_policy` and `policy_files` only, until there is a decision to record. Never
 raises: anything unexpected is no answer.
@@ -33,16 +43,16 @@ import re
 import sys
 
 from boxdawn_guard import policy_files
-from boxdawn_guard.settings_paths import NEVER_ASK_TOLD
+from boxdawn_guard.settings_paths import NEVER_ASK_TOLD, UNATTENDED_MODES, os_home
 from boxdawn_guard.tool_policy import Met, met_mcp_name, met_web
 
 HOOK_ARG = "policy-hook"
 MATCHER = "mcp__.*|WebFetch"
+TIMEOUT = 10  # seconds, in the line `policy on` adds
 FILE_UNREADABLE = "policy.file_unreadable"
-UNATTENDED_MODES = frozenset({"bypassPermissions"})
+INPUT_UNREADABLE = "policy.input_unreadable"
 NOBODY = "nobody is present to approve it"
 KOREAN = "한국어"
-_STRENGTH = {"ask": 1, "deny": 2}
 _UNSEEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]")
 
 # rule -> (English, Korean); `{0}`: whose file ("the organization's" / "your")
@@ -64,11 +74,25 @@ _SAID = {
                       "asked about until the file is mended or removed",
                       "{0} 규칙 파일을 쓸 수 없어, 파일을 고치거나 지울 때까지 연결된 서버의 도구와 가져오기를 "
                       "모두 묻습니다"),
+    INPUT_UNREADABLE: ("this guard cannot read what this call is, and there is {0} rule file: it may be a call "
+                       "the file has a rule for",
+                       "이 호출이 무엇인지 차단기가 읽을 수 없고 {0} 규칙 파일이 있습니다: 그 파일에 규칙이 있는 "
+                       "호출일 수 있습니다"),
 }
 _WHOSE = {"org": ("the organization's", "회사"), "person": ("your", "내")}
 _NOBODY_KO = "승인할 사람이 없습니다"
 _TOLD_KO = ("묻지 않기(`never_ask`)가 켜져 있어 거절했습니다. 다른 길로 돌아가지 말고, 무엇을 하려는지와 호출을 "
             "그대로 사용자에게 알리세요")
+
+
+class Unreadable:
+    """A hook input that is not a JSON object this guard can read. `raw`: its bytes, looked at only for the
+    two words that make the answer stronger (a mode with nobody present) or name the record's kind."""
+
+    def __init__(self, raw: bytes = b""):
+        modes = re.findall(rb'"permission_mode"\s*:\s*"([A-Za-z]+)"', raw)
+        self.unattended = any(m.decode("ascii") in UNATTENDED_MODES for m in modes)
+        self.kind = "web" if re.search(rb'"tool_name"\s*:\s*"WebFetch"', raw) else "mcp"
 
 
 def kind_of(tool_name) -> str | None:
@@ -77,11 +101,13 @@ def kind_of(tool_name) -> str | None:
     return "mcp" if tool_name.startswith("mcp__") else "web" if tool_name == "WebFetch" else None
 
 
-def _met(rules: policy_files.Rules, kind: str, payload: dict) -> Met | None:
+def _met(rules: policy_files.Rules, kind: str | None, payload) -> Met | None:
     if rules.state == policy_files.BROKEN:
         return Met("ask", FILE_UNREADABLE, rules.why)
     if rules.state != policy_files.READ or rules.policy is None:
         return None
+    if kind is None:
+        return Met("ask", INPUT_UNREADABLE)
     if kind == "mcp":
         given = payload.get("mcp_server")
         server = given.get("name") if isinstance(given, dict) and isinstance(given.get("name"), str) else None
@@ -108,11 +134,17 @@ def _plain(text: str, most: int = 300) -> str:
 
 def judge(payload, files: list, *, never_ask: bool = False, korean: bool = False):
     """(decision, reason for the model, text for the person only or None, findings as (rule, level) pairs,
-    escalated), or None when no file says anything about this call."""
-    kind = kind_of(payload.get("tool_name")) if isinstance(payload, dict) else None
-    if kind is None:
+    escalated), or None when no file says anything about this call. `payload`: the hook's input, or an
+    `Unreadable`."""
+    if isinstance(payload, Unreadable):
+        kind, unattended = None, payload.unattended
+    elif isinstance(payload, dict):
+        kind = kind_of(payload.get("tool_name"))
+        if kind is None:
+            return None
+        unattended = payload.get("permission_mode") in UNATTENDED_MODES
+    else:
         return None
-    unattended = payload.get("permission_mode") in UNATTENDED_MODES
     met = [(rules.whose, found) for rules in files for found in [_met(rules, kind, payload)] if found is not None]
     if not met:
         return None
@@ -156,13 +188,25 @@ def _record(env, kind: str, decision: str, findings, escalated: bool) -> None:
         pass
 
 
-def answer(payload, *, env=None, home: str | None = None, platform: str | None = None, record: bool = True):
-    """The hook's output for this input, or None for none."""
+def _homes(home: str | None, other_home: str | None) -> tuple[str, str | None]:
+    """The home the hook has and the one the system has. A caller that gives `home` (a test) gets only
+    what it gives."""
+    if home is not None:
+        return home, other_home
+    return os.path.expanduser("~"), os_home()
+
+
+def answer(payload, *, env=None, home: str | None = None, platform: str | None = None, record: bool = True,
+           other_home: str | None = None):
+    """The hook's output for this input, or None for none. `payload`: the input as read, or an `Unreadable`
+    (anything that is not an object is one)."""
     env = os.environ if env is None else env
-    if not isinstance(payload, dict) or kind_of(payload.get("tool_name")) is None:
+    if not isinstance(payload, (dict, Unreadable)):
+        payload = Unreadable()
+    if isinstance(payload, dict) and kind_of(payload.get("tool_name")) is None:
         return None
-    files = policy_files.found(env, home if home is not None else os.path.expanduser("~"),
-                               platform=platform or sys.platform)
+    home, other_home = _homes(home, other_home)
+    files = policy_files.found(env, home, platform=platform or sys.platform, other_home=other_home)
     if all(rules.state == policy_files.NONE for rules in files):
         return None
     never = (env.get("CLAUDE_PLUGIN_OPTION_NEVER_ASK") or "").lower() in ("true", "1", "yes")
@@ -171,7 +215,8 @@ def answer(payload, *, env=None, home: str | None = None, platform: str | None =
         return None
     decision, reason, for_person, findings, escalated = judged
     if record:
-        _record(env, kind_of(payload["tool_name"]), decision, findings, escalated)
+        kind = payload.kind if isinstance(payload, Unreadable) else kind_of(payload["tool_name"])
+        _record(env, kind, decision, findings, escalated)
     out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
                                   "permissionDecisionReason": reason}}
     if for_person:
@@ -179,10 +224,22 @@ def answer(payload, *, env=None, home: str | None = None, platform: str | None =
     return out
 
 
+def read_input(stream) -> object:
+    """The hook's input from `stream`: the object, or an `Unreadable`."""
+    try:
+        raw = stream.read()
+    except MemoryError:
+        return Unreadable()
+    try:
+        return json.loads(raw.decode("utf-8-sig"))
+    except (ValueError, RecursionError, MemoryError):
+        return Unreadable(raw)
+
+
 def main() -> int:
     """The hook: one JSON object when there is a decision, else nothing; exit 0 whatever happens."""
     try:
-        out = answer(json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}"))
+        out = answer(read_input(sys.stdin.buffer))
         if out:
             sys.stdout.buffer.write(json.dumps(out, ensure_ascii=True).encode("ascii"))
     except Exception:  # noqa: BLE001 - see the module docstring
@@ -192,43 +249,78 @@ def main() -> int:
 
 # ── `bdxguard policy [on|off]` ─────────────────────────────────────────────────
 
+_SHELL_FORM = re.compile(r"bdxguard(?:\.exe)?[\"']?\s+policy-hook\s*$", re.IGNORECASE)
+
+
 def settings_file(env, home: str) -> str:
     return os.path.join(env.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude"), "settings.json")
 
 
 def _ours(hook) -> bool:
-    return (isinstance(hook, dict) and hook.get("args") == [HOOK_ARG] and isinstance(hook.get("command"), str)
-            and os.path.basename(hook["command"].replace("\\", "/")).lower().startswith("bdxguard"))
+    """This guard's rule hook, as `policy on` writes it (a program and its one argument) or written by
+    hand as one shell line."""
+    if not isinstance(hook, dict) or not isinstance(hook.get("command"), str):
+        return False
+    if hook.get("args") == [HOOK_ARG]:
+        return os.path.basename(hook["command"].replace("\\", "/")).lower().startswith("bdxguard")
+    return not hook.get("args") and bool(_SHELL_FORM.search(hook["command"]))
 
 
 def _load_settings(path: str):
-    """(settings, None), or (None, what is wrong). No file is empty settings."""
+    """(settings, None, how the file was written), or (None, what is wrong, None). No file is empty settings.
+    How it was written: (whether a mark stood before the text, its line ends, whether there was a file)."""
     try:
         with open(path, "rb") as f:
             raw = f.read()
     except FileNotFoundError:
-        return {}, None
+        return {}, None, (False, "\n", False)
     except OSError as e:
-        return None, f"it could not be read ({type(e).__name__})"
+        return None, f"it could not be read ({type(e).__name__})", None
     try:
         value = json.loads(raw.decode("utf-8-sig"))
+    except RecursionError:
+        return None, "it is nested too deep for this guard to read", None
     except ValueError:
-        return None, "it is not JSON"
+        return None, "it is not JSON", None
     if not isinstance(value, dict):
-        return None, "it is not a JSON object"
+        return None, "it is not a JSON object", None
     hooks = value.get("hooks", {})
     if not isinstance(hooks, dict) or not isinstance(hooks.get("PreToolUse", []), list) or not all(
             isinstance(g, dict) and isinstance(g.get("hooks", []), list) for g in hooks.get("PreToolUse", [])):
-        return None, "its `hooks` are not in the form Claude Code reads"
-    return value, None
+        return None, "its `hooks` are not in the form Claude Code reads", None
+    return value, None, (raw.startswith(b"\xef\xbb\xbf"), "\r\n" if b"\r\n" in raw else "\n", True)
 
 
-def _save_settings(path: str, value: dict) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+def _save_settings(path: str, value: dict, form) -> str | None:
+    """Write `value` to `path`, with the mark and the line ends it had. What went wrong, or None; nothing is
+    left behind when it fails."""
+    mark, line_end, _ = form
     made = f"{path}.{os.getpid()}.tmp"
-    with open(made, "w", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
-    os.replace(made, path)
+    try:
+        text = json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(made, "w", encoding="utf-8-sig" if mark else "utf-8", newline=line_end) as f:
+            f.write(text)
+        os.replace(made, path)
+    except (OSError, ValueError, RecursionError) as e:
+        try:
+            os.remove(made)
+        except OSError:
+            pass
+        return f"it could not be written ({type(e).__name__})"
+    return None
+
+
+def covers(settings: dict) -> tuple[bool, bool]:
+    """Whether this guard's line is there for connected servers' tools, and for fetches."""
+    mcp = web = False
+    for group in settings.get("hooks", {}).get("PreToolUse", []):
+        if any(_ours(h) for h in group.get("hooks", [])):
+            matcher = group.get("matcher")
+            every = matcher in (None, "", "*")
+            mcp = mcp or every or isinstance(matcher, str) and "mcp__" in matcher
+            web = web or every or isinstance(matcher, str) and "WebFetch" in matcher
+    return mcp, web
 
 
 def is_on(settings: dict) -> bool:
@@ -240,7 +332,7 @@ def turn_on(settings: dict, exe: str) -> bool:
     if is_on(settings):
         return False
     settings.setdefault("hooks", {}).setdefault("PreToolUse", []).append(
-        {"matcher": MATCHER, "hooks": [{"type": "command", "command": exe, "args": [HOOK_ARG]}]})
+        {"matcher": MATCHER, "hooks": [{"type": "command", "command": exe, "args": [HOOK_ARG], "timeout": TIMEOUT}]})
     return True
 
 
@@ -264,36 +356,61 @@ def turn_off(settings: dict) -> bool:
     return True
 
 
+def _state(settings: dict | None) -> str:
+    if settings is None:
+        return "cannot be told"
+    mcp, web = covers(settings)
+    if not is_on(settings):
+        return "off"
+    if mcp and web:
+        return "on"
+    return "on in part (its matcher covers " + ("connected servers' tools only" if mcp else "fetches only" if web
+                                                else "neither a connected server's tool nor a fetch") + ")"
+
+
+_HOOKS_OFF = "hooks are turned off there (`disableAllHooks`): the line does nothing until they are on again"
+_REWRITTEN = "the file is written again, so its indentation and the way its numbers are written may change"
+
+
 def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | None = None,
-        exe: str | None = None, out=None) -> int:
+        exe: str | None = None, out=None, other_home: str | None = None) -> int:
     env = os.environ if env is None else env
-    home = os.path.expanduser("~") if home is None else home
+    home, other_home = _homes(home, other_home)
     out = sys.stdout if out is None else out
     if argv not in (["policy"], ["policy", "on"], ["policy", "off"]):
         print("usage: bdxguard policy [on|off]", file=sys.stderr)
         return 2
     path = settings_file(env, home)
-    settings, wrong = _load_settings(path)
+    settings, wrong, form = _load_settings(path)
+    hooks_off = settings is not None and settings.get("disableAllHooks") not in (None, False)
     if argv == ["policy"]:
-        state = "cannot be told" if settings is None else "on" if is_on(settings) else "off"
-        out.write(f"Boxdawn guard rules for connected servers' tools and fetched pages: {state} in {path}"
+        out.write(f"Boxdawn guard rules for connected servers' tools and fetched pages: {_state(settings)} in {path}"
                   + (f" ({wrong})" if wrong else "") + "\n")
-        for rules, (where, _) in zip(policy_files.found(env, home, platform=platform or sys.platform),
-                                     policy_files.org_paths(env, platform=platform or sys.platform)
-                                     + [(policy_files.person_path(home), False)]):
+        if settings is not None and is_on(settings):
+            if hooks_off:
+                out.write(f"  {_HOOKS_OFF}\n")
+            out.write(f"  If bdxguard.exe is not there or takes longer than {TIMEOUT} seconds, the call goes on.\n")
+        where = policy_files.places(env, home, platform=platform or sys.platform, other_home=other_home)
+        for rules, (place, _, _) in zip(policy_files.found(env, home, platform=platform or sys.platform,
+                                                           other_home=other_home), where):
             said = {policy_files.NONE: "no file", policy_files.READ: "read",
                     policy_files.BROKEN: f"cannot be used: {_plain(rules.why)}"}[rules.state]
-            out.write(f"  {_WHOSE[rules.whose][0]} file {where}: {said}\n")
+            out.write(f"  {_WHOSE[rules.whose][0]} file {place}: {said}\n")
+        out.write("  This hook does not get the plugin's `never_ask` setting: where a rule asks, you are asked.\n")
         return 0
     if settings is None:
         out.write(f"Boxdawn guard: {path} was not changed: {wrong}.\n")
         return 1
     if argv == ["policy", "off"]:
-        changed = turn_off(settings)
-        if changed:
-            _save_settings(path, settings)
-        out.write("Boxdawn guard: the rules' hook line was taken out of " + path + ". The rule file stays.\n"
-                  if changed else f"Boxdawn guard: there was no rules' hook line in {path}.\n")
+        if not turn_off(settings):
+            out.write(f"Boxdawn guard: there was no rules' hook line in {path}.\n")
+            return 0
+        out.write(f"Boxdawn guard: taking the rules' hook line out of {path} ({_REWRITTEN}).\n")
+        wrong = _save_settings(path, settings, form)
+        if wrong:
+            out.write(f"Boxdawn guard: {path} was not changed: {wrong}.\n")
+            return 1
+        out.write("Boxdawn guard: the rules' hook line was taken out of " + path + ". The rule file stays.\n")
         return 0
     exe = exe or (os.path.abspath(sys.executable) if getattr(sys, "frozen", False) else None)
     if not exe:
@@ -301,15 +418,29 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
         return 1
     changed = turn_on(settings, exe.replace("\\", "/"))
     if changed:
-        _save_settings(path, settings)
+        if form[2]:
+            out.write(f"Boxdawn guard: adding the rules' hook line to {path} ({_REWRITTEN}).\n")
+        wrong = _save_settings(path, settings, form)
+        if wrong:
+            out.write(f"Boxdawn guard: {path} was not changed: {wrong}.\n")
+            return 1
     person = policy_files.person_path(home)
     made = False
     if person and not os.path.exists(person):
-        os.makedirs(os.path.dirname(person), exist_ok=True)
-        with open(person, "x", encoding="utf-8", newline="\n") as f:
-            f.write('{"v": 1}\n')
-        made = True
-    out.write(f"Boxdawn guard: the rules' hook line {'was added to' if changed else 'is already in'} {path}.\n"
-              + (f"An empty rule file was made: {person}\n" if made else f"Your rule file: {person}\n")
+        try:
+            os.makedirs(os.path.dirname(person), exist_ok=True)
+            with open(person, "x", encoding="utf-8", newline="\n") as f:
+                f.write('{"v": 1}\n')
+            made = True
+        except OSError as e:
+            out.write(f"Boxdawn guard: the rule file {person} could not be made ({type(e).__name__}).\n")
+            return 1
+    out.write(f"Boxdawn guard: the rules' hook line {'was added to' if changed else 'is already in'} {path}.\n")
+    mcp, web = covers(settings)
+    if not (mcp and web):
+        out.write(f"It is {_state(settings)}: the line as `policy on` writes it has the matcher `{MATCHER}`.\n")
+    if hooks_off:
+        out.write(f"But {_HOOKS_OFF}.\n")
+    out.write((f"An empty rule file was made: {person}\n" if made else f"Your rule file: {person}\n")
               + "Sessions started from now on ask it before a connected server's tool or a fetch.\n")
     return 0

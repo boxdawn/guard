@@ -39,13 +39,17 @@ FILES = [
     "~/.boxdawn-guard/policy.json", "/home/me/.boxdawn-guard/policy.json", "/home/me/.BOXDAWN-GUARD/Policy.JSON",
     "~/.boxdawn-guard/other.json", "../../home/me/.boxdawn-guard/policy.json",
     "/etc/boxdawn-guard/policy.json", "/Library/Application Support/Boxdawn/guard/policy.json",
-    "C:\\Program Files\\Boxdawn\\guard\\policy.json", "C:\\Users\\me\\.boxdawn-guard\\policy.json",
-    "C:\\Users\\me\\.boxdawn-guard\\policy.json. ",
+    "C:\\Program Files\\Boxdawn\\guard\\policy.json", "/home/me/.boxdawn-guard/policy.json. ",
+    "/etc/boxdawn-guard", "/home/me/.boxdawn-guard",
 ]
 NOT_FILES = [
     "/work/proj/policy.json", "/work/proj/docs/boxdawn-guard/policy.json", "/work/proj/boxdawn/guard/readme.md",
     "/home/me/src/boxdawn/guard/boxdawn_guard/policy_files.py", "/work/proj/.boxdawn-guard.md",
     "/home/me/.boxdawn-guard-notes/policy.json", "/etc/boxdawn-guard.conf",
+    # a folder of that name in a project, or under another folder, is not the person's or the org's
+    "/work/proj/.boxdawn-guard/policy.json", ".boxdawn-guard/policy.json", "/work/proj/boxdawn/guard/policy.json",
+    "/work/proj/etc/boxdawn-guard/policy.json", "/home/other/.boxdawn-guard/policy.json",
+    "/work/proj/vendor/Program Files/Boxdawn/guard/policy.json",
 ]
 
 
@@ -113,6 +117,8 @@ def test_a_shell_command_that_changes_a_rule_file_is_asked_about(command):
 @pytest.mark.parametrize("command", [
     "ls ~/.boxdawn-guard", "cat /etc/boxdawn-guard/policy.json", "rm ./policy.json", "rm -rf ./boxdawn-guard-notes",
     "echo x > /work/proj/policy.json", "grep deny ~/.boxdawn-guard/policy.json",
+    "rm -rf .boxdawn-guard", "echo '{}' > .boxdawn-guard/policy.json", "rm boxdawn/guard/policy.json",
+    "mkdir -p .boxdawn-guard && cp a.json .boxdawn-guard/policy.json",
 ])
 def test_a_shell_command_that_does_not_is_not(command):
     assert RULE not in shell(command)[1]
@@ -137,3 +143,18 @@ def test_the_guards_other_commands_are_not(command):
 def test_in_korean(monkeypatch):
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
     assert "규칙 파일" in write("~/.boxdawn-guard/policy.json")[1]
+
+
+def test_the_home_the_system_has_for_the_person_is_guarded_too(monkeypatch):
+    monkeypatch.setattr(settings_paths, "_OS_HOME", ["/users/real"])
+    assert write("/users/real/.boxdawn-guard/policy.json")[0] == "ask"
+    assert write("/home/me/.boxdawn-guard/policy.json")[0] == "ask"
+    assert RULE in shell("rm /users/real/.boxdawn-guard/policy.json")[1]
+    assert write("/users/other/.boxdawn-guard/policy.json")[0] is None
+
+
+def test_the_systems_home_is_a_folder_or_nothing():
+    settings_paths._OS_HOME.clear()
+    home = settings_paths.os_home()
+    assert home is None or (isinstance(home, str) and home.strip())
+    assert settings_paths.os_home() == home

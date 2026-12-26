@@ -94,8 +94,18 @@ def read(path: Optional[str], whose: str, *, named: bool = False) -> Rules:
         return Rules(whose, BROKEN, why=str(e))
 
 
-def found(env: Mapping[str, str], home: str, *, platform: str) -> list[Rules]:
+def places(env: Mapping[str, str], home: str, *, platform: str, other_home: Optional[str] = None) -> list:
+    """Where the rule files are: (path, whose, whether something names it), the org's and then the
+    person's. `other_home`: the person's home as the system has it, when the hook's own home may have been
+    moved (a session started with another HOME must not lose the person's rules): both are read."""
+    homes = [home] + ([other_home] if other_home and os.path.normcase(os.path.normpath(other_home))
+                      != os.path.normcase(os.path.normpath(home or ".")) else [])
+    return [(path, "org", named) for path, named in org_paths(env, platform=platform)] + [
+        (person_path(h), "person", False) for h in homes if h]
+
+
+def found(env: Mapping[str, str], home: str, *, platform: str, other_home: Optional[str] = None) -> list[Rules]:
     """Every rule file as found: the org's, then the person's. Each is asked by itself
     (`tool_policy.strongest`)."""
-    return [read(path, "org", named=named) for path, named in org_paths(env, platform=platform)] + [
-        read(person_path(home), "person")]
+    return [read(path, whose, named=named)
+            for path, whose, named in places(env, home, platform=platform, other_home=other_home)]

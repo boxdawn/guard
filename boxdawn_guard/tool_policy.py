@@ -47,6 +47,12 @@ _NOTE_MOST = 300
 _BYTES_MOST = 512 * 1024
 # A name as a server, a tool or a host may be written, `*` too. No blank, no control character.
 _NAME = re.compile(r"[^\s\x00-\x1f\x7f]{1,%d}" % _NAME_MOST)
+# A server's own name may have blanks inside (`claude.ai Gmail`).
+_SERVER_NAME = re.compile(r"(?=\S)(?:[^\s\x00-\x1f\x7f]| ){1,%d}(?<=\S)" % _NAME_MOST)
+# What an agent keeps of a server's name in its tools' names: every other character is written `_`
+# (`bad.server` -> `mcp__bad_server__run`, `plugin:x:docs` -> `mcp__plugin_x_docs__get`).
+_NOT_IN_TOOL_NAME = re.compile(r"[^A-Za-z0-9_-]")
+_NOT_IN_TOOL_PATTERN = re.compile(r"[^A-Za-z0-9_*-]")
 _HOST_PATTERN = re.compile(r"[A-Za-z0-9._*-]{1,%d}" % _NAME_MOST)
 _TOOL_NAME_MOST = 300
 _CUTS_MOST = 8   # the ways one name is tried to be cut; each is asked of every rule
@@ -137,7 +143,7 @@ def _part(value: Any, what: str, name_key: str, *, tool: bool) -> Part:
     if not isinstance(rules, list) or len(rules) > _RULES_MOST:
         raise PolicyError(f"`{what}.rules` must be a list of at most {_RULES_MOST} rules")
     fold = _server_pattern if tool else _host_pattern
-    return Part(known=tuple(fold(_name(n, f"`{what}.known`")) for n in known), unlisted=unlisted,
+    return Part(known=tuple(fold(_name(n, f"`{what}.known`", blanks=tool)) for n in known), unlisted=unlisted,
                 rules=tuple(_rule(r, what, name_key, tool, fold) for r in rules))
 
 
@@ -149,13 +155,14 @@ def _rule(value: Any, what: str, name_key: str, tool: bool, fold) -> Rule:
     note = rule.get("note", "")
     if not isinstance(note, str) or len(note) > _NOTE_MOST or _CONTROL.search(note):
         raise PolicyError(f"`note` in {where} must be one line of at most {_NOTE_MOST} characters")
-    return Rule(level=rule["level"], name=fold(_name(rule.get(name_key), f"`{name_key}` in {where}")),
+    return Rule(level=rule["level"], name=fold(_name(rule.get(name_key), f"`{name_key}` in {where}", blanks=tool)),
                 tool=_name(rule.get("tool", "*"), f"`tool` in {where}") if tool else "*", note=note)
 
 
-def _name(value: Any, what: str) -> str:
-    if not isinstance(value, str) or not _NAME.fullmatch(value):
-        raise PolicyError(f"{what} must be a name of 1 to {_NAME_MOST} characters with no blank")
+def _name(value: Any, what: str, blanks: bool = False) -> str:
+    if not isinstance(value, str) or not (_SERVER_NAME if blanks else _NAME).fullmatch(value):
+        raise PolicyError(f"{what} must be a name of 1 to {_NAME_MOST} characters with no "
+                          + ("blank at an end, tab or line break" if blanks else "blank"))
     return value
 
 
@@ -196,6 +203,14 @@ def _fits(pattern: str, name: str) -> bool:
     return True
 
 
+def _server_fits(pattern: str, server: str) -> bool:
+    """A server named in a rule is the server of that name, written as it is or as an agent writes it in
+    its tools' names (`_NOT_IN_TOOL_NAME`): the name cut from a tool's name is the second, the name the
+    agent gives beside it the first, and a rule may have been written from either."""
+    return _fits(pattern, server) or _fits(_NOT_IN_TOOL_PATTERN.sub("_", pattern),
+                                           _NOT_IN_TOOL_NAME.sub("_", server))
+
+
 def _host_fits(pattern: str, host: str) -> bool:
     """A host named in a rule is that host and every host under it."""
     return _fits(pattern, host) or _fits("*." + pattern, host)
@@ -222,17 +237,19 @@ def met_mcp_name(policy: Policy, tool_name: Any, server: Optional[str] = None) -
         levels = [r.level for r in policy.mcp.rules] + ([policy.mcp.unlisted] if policy.mcp.unlisted else [])
         return Met(max(levels, key=_STRENGTH.__getitem__), "policy.mcp_unreadable") if levels else None
     if server:
-        prefix = f"mcp__{server}__"
-        if isinstance(tool_name, str) and tool_name.startswith(prefix) and len(tool_name) > len(prefix):
-            splits = [(server, tool_name[len(prefix):])]
+        for written in (server, _NOT_IN_TOOL_NAME.sub("_", server)):
+            prefix = f"mcp__{written}__"
+            if tool_name.startswith(prefix) and len(tool_name) > len(prefix):
+                splits = [(server, tool_name[len(prefix):])]
+                break
     return strongest(*(met_mcp(policy, s, t) for s, t in splits))
 
 
 def met_mcp(policy: Policy, server: str, tool: str) -> Optional[Met]:
     """What a call to `tool` of `server` meets in this file. None: the file says nothing about it."""
     found = [Met(r.level, "policy.mcp", r.note) for r in policy.mcp.rules
-             if _fits(r.name, server) and _fits(r.tool, tool)]
-    if policy.mcp.unlisted and not any(_fits(k, server) for k in policy.mcp.known):
+             if _server_fits(r.name, server) and _fits(r.tool, tool)]
+    if policy.mcp.unlisted and not any(_server_fits(k, server) for k in policy.mcp.known):
         found.append(Met(policy.mcp.unlisted, "policy.mcp_unlisted"))
     return strongest(*found)
 

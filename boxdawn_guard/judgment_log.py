@@ -38,6 +38,7 @@ POLICY_RULES = {
     "policy.web_unlisted": "a host that a rule file's known hosts do not name",
     "policy.web_unreadable": "an address whose host cannot be told for sure, with rules for hosts in a rule file",
     "policy.file_unreadable": "a rule file that is there and cannot be used",
+    "policy.input_unreadable": "a call this guard could not read, with a rule file there",
 }
 
 

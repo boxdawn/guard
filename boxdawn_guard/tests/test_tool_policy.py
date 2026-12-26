@@ -215,7 +215,9 @@ REFUSED = [
     '{"v": 1, "shell": {}}',                                               # a part this guard does not know
     '{"v": 1, "mcp": []}', '{"v": 1, "mcp": {"allow": ["x"]}}',
     '{"v": 1, "mcp": {"known": "github"}}', '{"v": 1, "mcp": {"known": [1]}}', '{"v": 1, "mcp": {"known": [""]}}',
-    '{"v": 1, "mcp": {"known": ["a b"]}}',
+    '{"v": 1, "mcp": {"known": [" a"]}}', '{"v": 1, "mcp": {"known": ["a "]}}', '{"v": 1, "mcp": {"known": ["a\\tb"]}}',
+    '{"v": 1, "mcp": {"rules": [{"server": "a", "tool": "b c", "level": "deny"}]}}',
+    '{"v": 1, "web": {"known": ["a b"]}}',
     '{"v": 1, "mcp": {"rules": {}}}', '{"v": 1, "mcp": {"rules": [[]]}}',
     '{"v": 1, "mcp": {"rules": [{"level": "deny"}]}}',                     # no server
     '{"v": 1, "mcp": {"rules": [{"server": "x"}]}}',                       # no level
@@ -268,3 +270,35 @@ def test_reading_the_rules_does_not_load_the_command_judge():
     code = "import sys; import boxdawn_guard.tool_policy; print('boxdawn_guard.command_guard' in sys.modules, 'tree_sitter' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
     assert out == ["False", "False"]
+
+
+# An agent writes a server's name into its tools' names with every character but letters, digits, `_` and
+# `-` as `_`; beside the tool's name it may give the server's own name.
+NAMES = [("bad.server", "mcp__bad_server__run"), ("bad server", "mcp__bad_server__run"),
+         ("claude.ai Gmail", "mcp__claude_ai_Gmail__send_message"), ("plugin:x:docs", "mcp__plugin_x_docs__get"),
+         ("bad", "mcp__bad__run")]
+
+
+@pytest.mark.parametrize("own,tool_name", NAMES)
+def test_a_rule_naming_a_server_by_its_own_name_or_as_its_tools_are_named_is_met(own, tool_name):
+    as_in_tools = tool_name[len("mcp__"):tool_name.rindex("__")]
+    for written in (own, as_in_tools):
+        rules = parse(json.dumps({"v": 1, "mcp": {"rules": [{"server": written, "tool": "*", "level": "deny"}]}}))
+        for given in (own, as_in_tools, None):
+            met = met_mcp_name(rules, tool_name, server=given)
+            assert met is not None and (met.level, met.rule) == ("deny", "policy.mcp"), (written, given)
+        known = parse(json.dumps({"v": 1, "mcp": {"known": [written], "unlisted": "deny"}}))
+        for given in (own, as_in_tools, None):
+            assert met_mcp_name(known, tool_name, server=given) is None, (written, given)
+
+
+def test_another_server_is_still_another():
+    rules = parse('{"v": 1, "mcp": {"known": ["bad.server"], "unlisted": "deny", '
+                  '"rules": [{"server": "good.one", "level": "deny"}, {"server": "a*.b", "level": "ask"}]}}')
+    assert met_mcp_name(rules, "mcp__bad_server__run", server="bad.server") is None
+    assert met_mcp_name(rules, "mcp__badXserver__run").rule == "policy.mcp_unlisted"
+    assert met_mcp_name(rules, "mcp__good_one__run", server="good.one").rule == "policy.mcp"
+    assert met_mcp_name(rules, "mcp__goodone__run").rule == "policy.mcp_unlisted"
+    assert met_mcp_name(rules, "mcp__axx_b__run").level == "deny"  # the pattern's `*` stays a `*`: asked, and unlisted
+    assert met_mcp(parse('{"v": 1, "mcp": {"rules": [{"server": "a*.b", "level": "ask"}]}}'), "axx_b", "run").level == "ask"
+    assert met_mcp(parse('{"v": 1, "mcp": {"rules": [{"server": "a*.b", "level": "ask"}]}}'), "a_b_c", "run") is None
