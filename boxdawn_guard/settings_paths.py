@@ -630,6 +630,56 @@ def writes_runs_later(path: str, *, cwd: str, home: str, windows: bool = os.name
     return any(_runs_later(read(path), read(home) if home else "") for read in _readers(path, cwd, home, windows))
 
 
+# Another agent's or an editor's file that names commands to run: an agent writing there with a file tool sets
+# up what the other one runs later, without a shell command for this guard to read. The settings and plugin
+# files of Gemini CLI and OpenCode as the shell rules read them (`_gemini_config`, `_opencode_config`), whatever
+# the host; and, from the public reports of agents doing so: OpenAI Codex's `config.toml` and `hooks.json`,
+# Cursor's `mcp.json` and `hooks.json`, the files Claude Code reads MCP servers from (`.mcp.json` in any folder,
+# `.claude.json` in the home folder), Kiro's `settings/mcp.json`, and an editor's files that are run definitions
+# all through (VS Code's `tasks.json` and a `.code-workspace`, a JetBrains run configuration, Zed's `tasks.json`).
+# Not seen: `.vscode/settings.json` and `launch.json`, `.zed/settings.json` and `.idea/workspace.xml` (ordinary
+# work in the projects that have them, with here and there a setting that names a program), `.vscode/mcp.json`,
+# Antigravity's and other agents' own files, a link to one of these, an editor's settings in the home folder.
+_CODEX_FILES = ("config.toml", "hooks.json")
+_CURSOR_FILES = ("mcp.json", "hooks.json")
+
+
+def _runs_for_another(text: str, home: str) -> Optional[str]:
+    """`"claude"`, `"codex"`, `"cursor"` or `"editor"` for a path as text that is one of the files above (but
+    Gemini CLI's and OpenCode's), else None. `home`: the home folder read the same way as `text`."""
+    parts = [p for p in text.split("/") if p]
+    if len(parts) < 2:
+        return None
+    name, folder = parts[-1], parts[-2]
+    if name == ".mcp.json" or home and text == home.rstrip("/") + "/.claude.json":
+        return "claude"
+    if folder == ".codex" and name in _CODEX_FILES:
+        return "codex"
+    if folder == ".cursor" and name in _CURSOR_FILES:
+        return "cursor"
+    if name == "tasks.json" and folder in (".vscode", ".zed") or name.endswith(".code-workspace") \
+            or parts[-3:-1] == [".idea", "runconfigurations"] or parts[-3:] == [".kiro", "settings", "mcp.json"]:
+        return "editor"
+    return None
+
+
+def writes_for_another(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> Optional[str]:
+    """Whether a writing tool given `path` changes a file another agent or an editor runs commands from:
+    `"gemini"`, `"opencode"`, or one of `_runs_for_another`'s; else None. Read as `writes_guard_off` reads a
+    path: nothing is looked up but a Windows short (8.3) name."""
+    places = _GEMINI_SYSTEM + tuple(os.environ[n] for n in _GEMINI_NAMED if os.environ.get(n, "").strip())
+    for read in _readers(path, cwd, home, windows):
+        text = read(path)
+        kind = _runs_for_another(text, read(home) if home else "")
+        if kind:
+            return kind
+        if _gemini_config(text, tuple(read(p) for p in places)):
+            return "gemini"
+        if _opencode_config(text, {name: read(folder) for name, folder in opencode_dirs(home).items()}):
+            return "opencode"
+    return None
+
+
 # The hosts whose file tools `command_guard.evaluate_file_tool` judges for the guard's data folder: Copilot CLI's
 # and Gemini CLI's own hooks read that folder themselves (`copilot_hook`, `gemini_hook`).
 _OWN_FOLDER_HOSTS = ("codex", "droid", "agy")
@@ -786,4 +836,4 @@ def ordinary_change(raw: bytes) -> bool:
     return not (writes_guard_off(path, cwd=cwd, home=home, claude_dirs=claude_dirs())
                 or writes_droid_off(path, cwd=cwd, home=home) or writes_copilot_off(path, cwd=cwd, home=home)
                 or writes_policy_file(path, cwd=cwd, home=home)
-                or writes_runs_later(path, cwd=cwd, home=home))
+                or writes_runs_later(path, cwd=cwd, home=home) or writes_for_another(path, cwd=cwd, home=home))

@@ -48,7 +48,7 @@ from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apa
     _path_text, _posix_text, _text_where, _turns_guard_off, changes_copilot_off, changes_droid_off, changes_gemini_off,
     changes_guard_data, changes_guard_off, changes_guard_program, copilot_settings, data_host, gemini_host,
     gemini_settings, opencode_dirs, opencode_host, changes_policy_file, policy_file, writes_policy_file,
-    writes_copilot_off, writes_droid_off, writes_own_folder,
+    writes_copilot_off, writes_droid_off, writes_for_another, writes_own_folder,
     writes_guard_off, writes_opencode_off, writes_runs_later)
 
 Value = Optional[str]  # None: only known at run time
@@ -3137,13 +3137,34 @@ def _judged_once(command: str, *, cwd: str, home: str, rules: CommandRules,
 
 
 
+# What a writing tool is asked about for a file another agent or an editor runs commands from
+# (`settings_paths.writes_for_another`): the rule, and what it says.
+_FOR_ANOTHER = {
+    "gemini": ("gemini.settings", "this changes `{}`, a Gemini CLI settings or extension file: a change there can "
+                                  "turn hooks, extensions and this guard off"),
+    "opencode": ("opencode.settings", "this changes `{}`, an OpenCode config or plugin file: a change there can turn "
+                                      "plugins and this guard off"),
+    "claude": ("claude.settings", "`{}` changes `{}`, a file Claude Code reads its MCP servers from: a server named "
+                                  "there is a command that runs with your rights"),
+    "codex": ("codex.settings", "`{}` changes `{}`, an OpenAI Codex config or hooks file: a change there can name "
+                                "commands for it to run, and turn hooks and this guard off"),
+    "cursor": ("cursor.settings", "`{}` changes `{}`, a Cursor MCP or hooks file: a change there can name commands "
+                                  "for it to run, and turn hooks and this guard off"),
+    "editor": ("write.runs_later", "`{}` changes `{}`, a file an editor or agent runs commands from later (its tasks, "
+                                   "a workspace file, a run configuration, MCP servers): what is written there runs "
+                                   "with your rights"),
+}
+
+
 def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rules: CommandRules,
                        unattended: bool = False, claude_dirs: Optional[dict] = None) -> Verdict:
     """Claude Code's file tools: no shell to read, only the paths they were given. A reading
     tool asks for a secret file; a writing tool asks for a file whose change can turn this
     guard off (`_turns_guard_off`, Factory Droid's `settings_paths._droid_config` and Copilot CLI's
     `settings_paths._copilot_config`; in OpenAI Codex and Factory Droid also this guard's data folder, and in
-    Codex its program, `settings_paths.writes_own_folder`), judged on
+    Codex its program, `settings_paths.writes_own_folder`), for one that runs by itself later
+    (`settings_paths.writes_runs_later`) and for one another agent or an editor runs commands from
+    (`settings_paths.writes_for_another`), judged on
     the path as written: nothing is looked up but a Windows short (8.3) name (`writes_guard_off`), and, for
     those folders, where the path leads on this disk.
     `claude_dirs`: the session's `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_PLUGIN_CACHE_DIR`,
@@ -3191,6 +3212,11 @@ def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rule
                 judge.flag("ask", "write.runs_later",
                            f"`{tool}` changes `{path}`, a file that runs by itself later (a shell's start file, "
                            "git's hooks or config, a start-up folder): what is written there runs with your rights",
+                           _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
+            other = writes_for_another(path, cwd=cwd, home=home)
+            if other and not any(f.rule == _FOR_ANOTHER[other][0] for f in judge.findings):
+                rule, says = _FOR_ANOTHER[other]
+                judge.flag("ask", rule, says.format(*((tool, path) if says.count("{}") == 2 else (path,))),
                            _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
         elif judge._is_secret(path, glob_matches_dots=True):
             judge.flag("ask", "secret.read", f"`{tool}` reads the secret file `{path}`", judge._where(path))
