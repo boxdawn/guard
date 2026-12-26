@@ -10,8 +10,10 @@ What it answers:
 - no rule file anywhere: nothing, before anything else is loaded;
 - each file is asked by itself and the strongest answer stands (`tool_policy.strongest`);
 - a file that is there and cannot be used asks about every such call (`policy_files.BROKEN`);
-- a hook input this guard cannot read (not JSON, nested too deep, too large) asks, where there is a rule
-  file: it may be a call a file has a rule for;
+- a hook input this guard cannot read (not JSON, nested too deep, a number too long, too large) meets
+  the strongest thing each file says about any server or host: it may be the call a rule is about, and
+  what makes it unreadable is in the call's arguments, which the model writes. Somebody is taken to be
+  present only where the input's bytes name one mode, once, and it is a mode with somebody present;
 - with nobody present an ask is a deny (the modes of `settings_paths.UNATTENDED_MODES`, as for a
   command); with `never_ask` on, the person's own ask is refused and an org's ask is still asked ("an
   org's own rule that asks keeps asking");
@@ -27,6 +29,10 @@ server's tool does, a call in another agent.
 As a hook from a settings file it gets none of the plugin's settings: `never_ask` and the language are
 read from the environment when they are there (a plugin's hook), else `never_ask` is off (where a rule
 asks, the person is asked) and the language follows the machine.
+
+`policy on` writes this guard's line as it should be: one that is there and differs (another matcher,
+another place for the program, no time limit, one shell line) is written again, and what differed is said.
+To ask about less, write the rule file so.
 
 The line `policy on` adds has a time limit and does not block when it fails: with the plugin removed the
 program is gone, and a line that blocked would stop every connected server and every fetch. An org that
@@ -52,6 +58,7 @@ TIMEOUT = 10  # seconds, in the line `policy on` adds
 FILE_UNREADABLE = "policy.file_unreadable"
 INPUT_UNREADABLE = "policy.input_unreadable"
 NOBODY = "nobody is present to approve it"
+PRESENT_MODES = frozenset({"default", "acceptEdits", "plan", "auto"})
 KOREAN = "한국어"
 _UNSEEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]")
 
@@ -74,9 +81,9 @@ _SAID = {
                       "asked about until the file is mended or removed",
                       "{0} 규칙 파일을 쓸 수 없어, 파일을 고치거나 지울 때까지 연결된 서버의 도구와 가져오기를 "
                       "모두 묻습니다"),
-    INPUT_UNREADABLE: ("this guard cannot read what this call is, and there is {0} rule file: it may be a call "
-                       "the file has a rule for",
-                       "이 호출이 무엇인지 차단기가 읽을 수 없고 {0} 규칙 파일이 있습니다: 그 파일에 규칙이 있는 "
+    INPUT_UNREADABLE: ("this guard cannot read what this call is, and {0} rule file has rules: it may be the "
+                       "call a rule is about",
+                       "이 호출이 무엇인지 차단기가 읽을 수 없고 {0} 규칙 파일에 규칙이 있습니다: 규칙이 말하는 그 "
                        "호출일 수 있습니다"),
 }
 _WHOSE = {"org": ("the organization's", "회사"), "person": ("your", "내")}
@@ -87,11 +94,13 @@ _TOLD_KO = ("묻지 않기(`never_ask`)가 켜져 있어 거절했습니다. 다
 
 class Unreadable:
     """A hook input that is not a JSON object this guard can read. `raw`: its bytes, looked at only for the
-    two words that make the answer stronger (a mode with nobody present) or name the record's kind."""
+    mode and for the record's kind. Somebody is present only where the bytes name the mode once, as plain
+    text, and it is one of `PRESENT_MODES`: a call that reads well never comes here."""
 
     def __init__(self, raw: bytes = b""):
-        modes = re.findall(rb'"permission_mode"\s*:\s*"([A-Za-z]+)"', raw)
-        self.unattended = any(m.decode("ascii") in UNATTENDED_MODES for m in modes)
+        modes = re.findall(rb'"permission_mode"\s*:\s*"([^"\\]*)"', raw)
+        self.unattended = not (raw.count(b"permission_mode") == 1 and len(modes) == 1
+                               and modes[0].decode("ascii", "replace") in PRESENT_MODES)
         self.kind = "web" if re.search(rb'"tool_name"\s*:\s*"WebFetch"', raw) else "mcp"
 
 
@@ -106,8 +115,10 @@ def _met(rules: policy_files.Rules, kind: str | None, payload) -> Met | None:
         return Met("ask", FILE_UNREADABLE, rules.why)
     if rules.state != policy_files.READ or rules.policy is None:
         return None
-    if kind is None:
-        return Met("ask", INPUT_UNREADABLE)
+    if kind is None:  # the strongest thing the file says about any server or host
+        levels = [rule.level for part in (rules.policy.mcp, rules.policy.web) for rule in part.rules] + [
+            part.unlisted for part in (rules.policy.mcp, rules.policy.web) if part.unlisted]
+        return Met("deny" if "deny" in levels else "ask", INPUT_UNREADABLE) if levels else None
     if kind == "mcp":
         given = payload.get("mcp_server")
         server = given.get("name") if isinstance(given, dict) and isinstance(given.get("name"), str) else None
@@ -311,16 +322,24 @@ def _save_settings(path: str, value: dict, form) -> str | None:
     return None
 
 
-def covers(settings: dict) -> tuple[bool, bool]:
-    """Whether this guard's line is there for connected servers' tools, and for fetches."""
-    mcp = web = False
-    for group in settings.get("hooks", {}).get("PreToolUse", []):
-        if any(_ours(h) for h in group.get("hooks", [])):
-            matcher = group.get("matcher")
-            every = matcher in (None, "", "*")
-            mcp = mcp or every or isinstance(matcher, str) and "mcp__" in matcher
-            web = web or every or isinstance(matcher, str) and "WebFetch" in matcher
-    return mcp, web
+def differs(settings: dict, exe: str | None) -> list[str]:
+    """How this guard's line in `settings` is not the line `policy on` writes; nothing when it is, or when
+    there is none. `exe`: the program `policy on` would name, where it is known."""
+    ours = [(group, hook) for group in settings.get("hooks", {}).get("PreToolUse", [])
+            for hook in group.get("hooks", []) if _ours(hook)]
+    if not ours:
+        return []
+    said = ["it is there more than once"] if len(ours) > 1 else []
+    group, hook = ours[0]
+    if group.get("matcher") != MATCHER:
+        said.append(f"its matcher is `{_plain(str(group.get('matcher')), 80)}`, not `{MATCHER}`")
+    if hook.get("args") != [HOOK_ARG]:
+        said.append("it is written as one shell line")
+    elif exe and hook["command"].replace("\\", "/").lower() != exe.replace("\\", "/").lower():
+        said.append("it names another place for the program")
+    if hook.get("timeout") != TIMEOUT:
+        said.append(f"its time limit is not {TIMEOUT} seconds")
+    return said
 
 
 def is_on(settings: dict) -> bool:
@@ -356,16 +375,13 @@ def turn_off(settings: dict) -> bool:
     return True
 
 
-def _state(settings: dict | None) -> str:
+def _state(settings: dict | None, exe: str | None) -> str:
     if settings is None:
         return "cannot be told"
-    mcp, web = covers(settings)
     if not is_on(settings):
         return "off"
-    if mcp and web:
-        return "on"
-    return "on in part (its matcher covers " + ("connected servers' tools only" if mcp else "fetches only" if web
-                                                else "neither a connected server's tool nor a fetch") + ")"
+    said = differs(settings, exe)
+    return "on, not as `policy on` writes it (" + "; ".join(said) + ")" if said else "on"
 
 
 _HOOKS_OFF = "hooks are turned off there (`disableAllHooks`): the line does nothing until they are on again"
@@ -383,8 +399,11 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
     path = settings_file(env, home)
     settings, wrong, form = _load_settings(path)
     hooks_off = settings is not None and settings.get("disableAllHooks") not in (None, False)
+    exe = exe or (os.path.abspath(sys.executable) if getattr(sys, "frozen", False) else None)
+    exe = exe.replace("\\", "/") if exe else None
     if argv == ["policy"]:
-        out.write(f"Boxdawn guard rules for connected servers' tools and fetched pages: {_state(settings)} in {path}"
+        out.write(f"Boxdawn guard rules for connected servers' tools and fetched pages: {_state(settings, exe)} in "
+                  f"{path}"
                   + (f" ({wrong})" if wrong else "") + "\n")
         if settings is not None and is_on(settings):
             if hooks_off:
@@ -412,14 +431,17 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
             return 1
         out.write("Boxdawn guard: the rules' hook line was taken out of " + path + ". The rule file stays.\n")
         return 0
-    exe = exe or (os.path.abspath(sys.executable) if getattr(sys, "frozen", False) else None)
     if not exe:
         out.write("Boxdawn guard: run this as bdxguard.exe from the plugin's data folder (`current`).\n")
         return 1
-    changed = turn_on(settings, exe.replace("\\", "/"))
+    mended = differs(settings, exe)
+    if mended:
+        turn_off(settings)
+    changed = turn_on(settings, exe)
     if changed:
         if form[2]:
-            out.write(f"Boxdawn guard: adding the rules' hook line to {path} ({_REWRITTEN}).\n")
+            out.write(f"Boxdawn guard: {'writing the rules\' hook line again in' if mended else 'adding the rules\' hook line to'} "
+                      f"{path} ({_REWRITTEN}).\n")
         wrong = _save_settings(path, settings, form)
         if wrong:
             out.write(f"Boxdawn guard: {path} was not changed: {wrong}.\n")
@@ -435,10 +457,11 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
         except OSError as e:
             out.write(f"Boxdawn guard: the rule file {person} could not be made ({type(e).__name__}).\n")
             return 1
-    out.write(f"Boxdawn guard: the rules' hook line {'was added to' if changed else 'is already in'} {path}.\n")
-    mcp, web = covers(settings)
-    if not (mcp and web):
-        out.write(f"It is {_state(settings)}: the line as `policy on` writes it has the matcher `{MATCHER}`.\n")
+    if mended:
+        out.write(f"Boxdawn guard: the rules' hook line in {path} was not as `policy on` writes it ("
+                  + "; ".join(mended) + "): it was written again.\n")
+    else:
+        out.write(f"Boxdawn guard: the rules' hook line {'was added to' if changed else 'is already in'} {path}.\n")
     if hooks_off:
         out.write(f"But {_HOOKS_OFF}.\n")
     out.write((f"An empty rule file was made: {person}\n" if made else f"Your rule file: {person}\n")

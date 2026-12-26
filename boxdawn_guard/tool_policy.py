@@ -206,7 +206,9 @@ def _fits(pattern: str, name: str) -> bool:
 def _server_fits(pattern: str, server: str) -> bool:
     """A server named in a rule is the server of that name, written as it is or as an agent writes it in
     its tools' names (`_NOT_IN_TOOL_NAME`): the name cut from a tool's name is the second, the name the
-    agent gives beside it the first, and a rule may have been written from either."""
+    agent gives beside it the first, and a rule may have been written from either. So `a.b` in a rule or
+    among the known servers is also the servers `a_b`, `a b`, `a:b`, `a/b` and `a@b`: their tools have the
+    same names."""
     return _fits(pattern, server) or _fits(_NOT_IN_TOOL_PATTERN.sub("_", pattern),
                                            _NOT_IN_TOOL_NAME.sub("_", server))
 

@@ -5160,7 +5160,8 @@ class _Judge:
                       f"`{named}` is a Copilot CLI settings or plugin file: a change there can turn hooks, plugins "
                       "and this guard off", where)
         if not any(f.rule == "policy.file" for f in self.findings) \
-                and (self._turns_off(named, glob, looked, changes_policy_file, policy_file)
+                and (glob and policy_file(named)  # a glob that may name the folder, wherever it is read from
+                     or self._turns_off(named, glob, looked, changes_policy_file, policy_file)
                      or written and self._from_one_folder(self._turns_off, named, False, looked,
                                                           changes_policy_file, policy_file)):
             self.flag("ask", "policy.file",

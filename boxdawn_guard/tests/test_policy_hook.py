@@ -397,34 +397,72 @@ def read(raw):
     return policy_hook.read_input(io.BytesIO(raw))
 
 
-@pytest.mark.parametrize("raw", [DEEP, b"not json", b"", b"[]", b'"x"', b"null", "{}".encode("utf-16")])
-def test_an_input_this_guard_cannot_read_asks_where_there_is_a_rule_file(place, raw):
+UNREADABLE = [DEEP, DEEP.replace(b"[" * 5000 + b"]" * 5000, b"9" * 5000), b"not json", b"", b"[]", b'"x"', b"null",
+              "{}".encode("utf-16")]
+ASKS = {"v": 1, "mcp": {"unlisted": "ask"}, "web": {"rules": [{"host": "pastebin.com", "level": "ask"}]}}
+DENIES = {"v": 1, "mcp": {"rules": [{"server": "prod-db", "level": "deny"}]}}
+
+
+@pytest.mark.parametrize("raw", UNREADABLE)
+def test_an_input_this_guard_cannot_read_meets_the_strongest_thing_a_file_says(place, raw):
     home, org = place
     assert ask(place, read(raw)) == (None, "", None)  # no rule file: nothing
-    put(person_file(home), {"v": 1, "mcp": {"rules": [{"server": "prod-db", "level": "deny"}]}})
+    put(person_file(home), {"v": 1})
+    assert ask(place, read(raw)) == (None, "", None)  # a file with no rule: nothing
+    put(person_file(home), DENIES)                    # a deny for some server: it may be this call
     decision, reason, _ = ask(place, read(raw))
-    assert decision == "ask" and "cannot read what this call is" in reason and "your rule file" in reason
-    assert ask(place, read(raw), env_for(CLAUDE_PLUGIN_OPTION_NEVER_ASK="true"))[0] == "deny"
-    put(org, {"v": 1})
-    assert ask(place, read(raw), env_for(org, CLAUDE_PLUGIN_OPTION_NEVER_ASK="true"))[0] == "ask"  # the org's
+    assert decision == "deny" and "cannot read what this call is" in reason and "your rule file" in reason
+    put(person_file(home), "{broken")                 # a file that cannot be used asks, as for any call
+    assert ask(place, read(raw))[0] in ("ask", "deny") and "cannot be used" in ask(place, read(raw))[1]
+
+
+def test_what_makes_an_input_unreadable_does_not_turn_a_deny_into_an_ask(place):
+    home, _ = place
+    put(person_file(home), DENIES)
+    assert ask(place, mcp())[0] == "deny"
+    for raw in UNREADABLE[:2]:  # the same call, with arguments this guard cannot read
+        assert b'"mcp__prod-db__query"' in raw and ask(place, read(raw))[0] == "deny"
+
+
+def test_an_unreadable_input_is_asked_about_only_where_the_files_ask_and_somebody_is_surely_present(place):
+    home, org = place
+    put(person_file(home), ASKS)
+    assert ask(place, read(DEEP))[0] == "ask"  # one mode, as plain text, with somebody present
+    assert ask(place, read(DEEP), env_for(CLAUDE_PLUGIN_OPTION_NEVER_ASK="true"))[0] == "deny"
+    put(org, ASKS)
+    assert ask(place, read(DEEP), env_for(org, CLAUDE_PLUGIN_OPTION_NEVER_ASK="true"))[0] == "ask"  # the org's
+    person_file(home).unlink()
+    org.unlink()
+    put(person_file(home), ASKS)
+    for raw in (DEEP.replace(b'"permission_mode": "default", ', b""),                       # no mode
+                DEEP.replace(b'"default"', b'"\\u0064efault"'),                             # written another way
+                DEEP.replace(b'"permission_mode"', b'"permission_\\u006dode"'),
+                DEEP.replace(b'"tool_input": ', b'"tool_input": {"permission_mode": "default"}, "x": '),  # twice
+                DEEP.replace(b'"default"', b'"somethingNew"'), DEEP.decode().encode("utf-16"), b"not json", b""):
+        decision, reason, _ = ask(place, read(raw))
+        assert decision == "deny" and policy_hook.NOBODY in reason, raw[:120]
 
 
 @pytest.mark.parametrize("mode", sorted(policy_hook.UNATTENDED_MODES))
 def test_an_unreadable_input_with_nobody_present_is_denied(place, mode):
     home, _ = place
-    put(person_file(home), {"v": 1})
+    put(person_file(home), ASKS)
     raw = DEEP.replace(b'"default"', b'"' + mode.encode() + b'"')
     decision, reason, _ = ask(place, read(raw))
     assert decision == "deny" and policy_hook.NOBODY in reason
+    assert not policy_hook.PRESENT_MODES & policy_hook.UNATTENDED_MODES
 
 
-def test_the_hook_asks_about_a_deeply_nested_input(place, tmp_path):
+def test_the_hook_answers_a_deeply_nested_input(place, tmp_path):
     home, _ = place
-    put(person_file(home), {"v": 1, "mcp": {"rules": [{"server": "prod-db", "level": "deny"}]}})
+    put(person_file(home), ASKS)
     code, out, _ = run(["policy-hook"], DEEP, home, {"CLAUDE_PLUGIN_DATA": str(tmp_path / "data")})
     assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "ask"
-    assert [line["findings"][0]["rule"] for line in judgment_log.read(str(tmp_path / "data"))] == [
-        "policy.input_unreadable"]
+    put(person_file(home), DENIES)
+    code, out, _ = run(["policy-hook"], DEEP, home, {"CLAUDE_PLUGIN_DATA": str(tmp_path / "data")})
+    assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert [(line["decision"], line["findings"][0]["rule"]) for line in judgment_log.read(str(tmp_path / "data"))] == [
+        ("ask", "policy.input_unreadable"), ("deny", "policy.input_unreadable")]
 
 
 def test_the_modes_with_nobody_present_are_the_command_hooks_own():
@@ -523,23 +561,65 @@ def test_a_line_written_by_hand_as_one_shell_line_is_this_guards_too(place):
     home, _ = place
     by_hand = {"type": "command", "command": '"C:/Users/me/.claude/plugins/data/x/current/bdxguard.exe" policy-hook'}
     put(settings(home), {"hooks": {"PreToolUse": [{"matcher": "mcp__.*|WebFetch", "hooks": [by_hand]}]}})
+    assert "on, not as `policy on` writes it (it is written as one shell line" in cli(place)[1]
     code, said = cli(place, "on")
-    assert code == 0 and "is already in" in said
-    assert len(json.loads(settings(home).read_text("utf-8"))["hooks"]["PreToolUse"]) == 1
-    assert ": on in " in cli(place)[1]
+    assert code == 0 and "it is written as one shell line" in said and "was written again" in said
+    assert json.loads(settings(home).read_text("utf-8")) == STANDARD
+    assert cli(place, "off")[0] == 0 and json.loads(settings(home).read_text("utf-8")) == {}
+    put(settings(home), {"hooks": {"PreToolUse": [{"matcher": "mcp__.*|WebFetch", "hooks": [by_hand]}]}})
     assert cli(place, "off")[0] == 0 and json.loads(settings(home).read_text("utf-8")) == {}
     for other in ("bdxguard.exe policy-hook --x", "echo bdxguard policy-hook done", "other.exe policy-hook"):
         assert not policy_hook._ours({"type": "command", "command": other})
 
 
-def test_hooks_turned_off_and_a_matcher_that_covers_a_part_are_said(place):
+def test_hooks_turned_off_are_said(place):
     home, _ = place
     put(settings(home), {"disableAllHooks": True})
     code, said = cli(place, "on")
     assert code == 0 and "was added" in said and "hooks are turned off there" in said
     assert "hooks are turned off there" in cli(place)[1]
-    put(settings(home), {"hooks": {"PreToolUse": [{"matcher": "WebFetch", "hooks": [
-        {"type": "command", "command": "bdxguard.exe", "args": ["policy-hook"], "timeout": 5}]}]}})
-    assert "on in part (its matcher covers fetches only)" in cli(place)[1]
+
+
+STANDARD = {"hooks": {"PreToolUse": [{"matcher": "mcp__.*|WebFetch", "hooks": [
+    {"type": "command", "command": "C:/data/current/bdxguard.exe", "args": ["policy-hook"], "timeout": 10}]}]}}
+
+
+@pytest.mark.parametrize("matcher,hook,what", [
+    ("WebFetch", {"args": ["policy-hook"], "timeout": 10}, "its matcher is `WebFetch`, not `mcp__.*|WebFetch`"),
+    ("mcp__good__.*", {"args": ["policy-hook"], "timeout": 10}, "its matcher is `mcp__good__.*`"),
+    ("mcp__.*|WebFetch", {"args": ["policy-hook"], "timeout": 10, "command": "C:/old/bdxguard.exe"},
+     "it names another place for the program"),
+    ("mcp__.*|WebFetch", {"args": ["policy-hook"]}, "its time limit is not 10 seconds"),
+    ("mcp__.*|WebFetch", {"args": ["policy-hook"], "timeout": 600}, "its time limit is not 10 seconds"),
+])
+def test_on_writes_a_line_that_differs_as_it_should_be_and_says_what_differed(place, matcher, hook, what):
+    home, _ = place
+    theirs = {"type": "command", "command": "their-check"}
+    line = {"type": "command", "command": "C:/data/current/bdxguard.exe", **hook}
+    put(settings(home), {"model": "x", "hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [theirs, line]}]}})
+    assert "on, not as `policy on` writes it" in cli(place)[1] and what in cli(place)[1]
     code, said = cli(place, "on")
-    assert code == 0 and "is already in" in said and "on in part" in said
+    assert code == 0 and what in said and "was written again" in said and "is already in" not in said
+    assert json.loads(settings(home).read_text("utf-8")) == {"model": "x", "hooks": {"PreToolUse": [
+        {"matcher": matcher, "hooks": [theirs]}, STANDARD["hooks"]["PreToolUse"][0]]}}
+    before = settings(home).read_bytes()
+    code, said = cli(place, "on")
+    assert code == 0 and "is already in" in said and settings(home).read_bytes() == before
+    assert ": on in " in cli(place)[1]
+
+
+def test_a_line_that_is_there_twice_becomes_one(place):
+    home, _ = place
+    group = STANDARD["hooks"]["PreToolUse"][0]
+    put(settings(home), {"hooks": {"PreToolUse": [group, group]}})
+    code, said = cli(place, "on")
+    assert code == 0 and "it is there more than once" in said
+    assert json.loads(settings(home).read_text("utf-8")) == STANDARD
+
+
+def test_the_view_does_not_fault_the_programs_place_where_it_cannot_know_it(place):
+    home, _ = place
+    put(settings(home), STANDARD)
+    out = io.StringIO()
+    assert policy_hook.cli(["policy"], env={}, home=str(home), platform="linux", exe=None, out=out) == 0
+    assert ": on in " in out.getvalue()

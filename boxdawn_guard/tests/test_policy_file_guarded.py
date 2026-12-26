@@ -158,3 +158,46 @@ def test_the_systems_home_is_a_folder_or_nothing():
     home = settings_paths.os_home()
     assert home is None or (isinstance(home, str) and home.strip())
     assert settings_paths.os_home() == home
+
+
+# The org's places written as another shell or system writes the start of a path.
+ORG_OTHER_WAYS = [
+    "/c/Program Files/Boxdawn/guard/policy.json", "/mnt/c/Program Files/Boxdawn/guard/policy.json",
+    "/cygdrive/c/Program Files/Boxdawn/guard/policy.json",
+    "\\\\localhost\\c$\\Program Files\\Boxdawn\\guard\\policy.json",
+    "\\\\?\\C:\\Program Files\\Boxdawn\\guard\\policy.json",
+    "/System/Volumes/Data/Library/Application Support/Boxdawn/guard/policy.json",
+    "/private/etc/boxdawn-guard/policy.json",
+]
+
+
+@pytest.mark.parametrize("path", ORG_OTHER_WAYS)
+def test_the_orgs_places_written_another_way(path):
+    assert write(path)[0] == "ask" and command_hook.last_rules() == {RULE}, path
+    quoted = "'" + path + "'"
+    if path.startswith("\\"):  # a name with backslashes is a Windows path only in a session on Windows
+        for line in ("echo x > " + quoted, "rm " + quoted):
+            verdict = evaluate(line, cwd="C:\\work\\proj", home="C:\\Users\\me", rules=default_command_rules())
+            assert RULE in {f.rule for f in verdict.findings}, line
+    else:
+        assert RULE in shell("echo x > " + quoted)[1] and RULE in shell("rm " + quoted)[1], path
+
+
+@pytest.mark.parametrize("path", ["/work/proj/c/Program Files/Boxdawn/guard/policy.json",
+                                  "/work/proj/private/etc/boxdawn-guard/policy.json",
+                                  "/work/proj/mnt/c/Program Files/Boxdawn/guard/policy.json"])
+def test_the_same_names_inside_a_project_are_still_not(path):
+    assert write(path) == (None, "")
+
+
+def test_the_program_files_folder_windows_has_is_guarded_whatever_it_is_called(monkeypatch):
+    monkeypatch.setattr(settings_paths, "_PROGRAM_FILES", ["D:\\Apps64"])
+    assert write("D:\\Apps64\\Boxdawn\\guard\\policy.json")[0] == "ask"
+    assert write("D:\\Apps64\\Other\\guard\\policy.json")[0] is None
+    from boxdawn_guard import policy_files
+    assert policy_files.org_paths({}, platform="win32")[0][0].startswith("D:\\Apps64")
+
+
+def test_a_glob_that_may_name_the_persons_folder():
+    for command in ("rm ~/.b*/policy.json", "rm -rf ~/.boxdawn-g*", "rm ~/.boxdawn-guard/*.json"):
+        assert RULE in shell(command)[1], command

@@ -780,9 +780,30 @@ def not_judged(raw: bytes) -> bool:
 # the one the system has for the person (`os_home`): a session whose HOME was moved reads its rules from both.
 # A folder of that name in a project is not one. Not seen: a link to one, and the folders above the org's.
 _POLICY_ENV = "BOXDAWN_GUARD_ORG_POLICY"
-_ORG_PLACES = re.compile(r"(?:[a-z]:)?(?:/etc/boxdawn-guard(?:/.*)?"
-                         r"|/(?:program files|library/application support)/boxdawn(?:/guard(?:/.*)?)?)")
+# The org's places are at the start of a path, after what a drive or a system's own folder may be written
+# as: `C:`, `/c`, `/mnt/c`, `/cygdrive/c`, `//localhost/c$`, `//?/C:`, macOS's `/private` and data volume.
+_ORG_PLACES = re.compile(
+    r"(?:[a-z]:)?(?:/[a-z]|/mnt/[a-z]|/cygdrive/[a-z]|//(?:localhost|127\.0\.0\.1)/[a-z]\$|//[?.]/[a-z]:"
+    r"|/private|/system/volumes/data)?"
+    r"(?:/etc/boxdawn-guard(?:/.*)?|/(?:program files|library/application support)/boxdawn(?:/guard(?:/.*)?)?)")
 _OS_HOME: list = []
+_PROGRAM_FILES: list = []
+
+
+def program_files() -> Optional[str]:
+    """The 64-bit Program Files folder as Windows itself has it; None elsewhere. The org's rule file is
+    read from there (`policy_files`), whatever the folder is called on this machine."""
+    if not _PROGRAM_FILES:
+        value = None
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion",
+                                0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                value, _ = winreg.QueryValueEx(key, "ProgramFilesDir")
+        except (ImportError, OSError):
+            value = None
+        _PROGRAM_FILES.append(value if isinstance(value, str) and value else None)
+    return _PROGRAM_FILES[0]
 
 
 def os_home() -> Optional[str]:
@@ -805,13 +826,17 @@ def os_home() -> Optional[str]:
 
 
 def _policy_places(cwd: str, home: str, windows: bool) -> tuple:
-    """(the file an org names, the homes' `.boxdawn-guard` folders), each read as a path's text is."""
+    """(the file an org names; the homes' `.boxdawn-guard` folders and the org's folder under the Program
+    Files folder Windows itself has), each read as a path's text is."""
     def texts(path: str) -> set:
         return {_path_text(path, cwd, home, windows=windows).lower(), _posix_text(path, cwd, home).lower()}
 
     place = os.environ.get(_POLICY_ENV, "").strip()
-    return (tuple(texts(place)) if place else (),
-            tuple({t.rstrip("/") + "/.boxdawn-guard" for h in (home, os_home()) if h for t in texts(h) if t}))
+    folders = {t.rstrip("/") + "/.boxdawn-guard" for h in (home, os_home()) if h for t in texts(h) if t}
+    root = program_files()
+    if root:
+        folders |= {t.rstrip("/") + "/boxdawn" for t in texts(root) if t}
+    return tuple(texts(place)) if place else (), tuple(folders)
 
 
 def _policy_file(text: str, places: tuple) -> bool:

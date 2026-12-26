@@ -28,6 +28,7 @@ import os
 from dataclasses import dataclass
 from typing import Mapping, Optional
 
+from boxdawn_guard.settings_paths import program_files
 from boxdawn_guard.tool_policy import Policy, PolicyError, parse
 
 ORG_ENV = "BOXDAWN_GUARD_ORG_POLICY"
@@ -46,15 +47,9 @@ class Rules:
 
 
 def _program_files() -> Optional[str]:
-    """The 64-bit Program Files folder as Windows itself has it."""
-    try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion",
-                            0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
-            value, _ = winreg.QueryValueEx(key, "ProgramFilesDir")
-    except (ImportError, OSError):
-        return None
-    return value if isinstance(value, str) and value else None
+    """The 64-bit Program Files folder as Windows itself has it: the same value the rule that guards the
+    org's file goes by (`settings_paths.program_files`)."""
+    return program_files()
 
 
 def org_paths(env: Mapping[str, str], *, platform: str) -> list[tuple[str, bool]]:
