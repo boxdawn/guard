@@ -572,6 +572,38 @@ def changes_guard_program(path: str, *, cwd: str, home: str, windows: bool = os.
                                      lambda t: _in_program(t, caches), real_dirs)
 
 
+# Files that run by themselves later, by their path as text (`_path_text`: lower case, `/`), wherever they
+# are: a shell reads its start file at the next shell, git runs a hook at the next commit, the system starts
+# what is in a start-up folder at the next sign-in. Not seen: a link to one of these, a hooks folder named by
+# `core.hooksPath`, a start file named by `ZDOTDIR` or `BASH_ENV`, PowerShell's profile for all users (beside
+# its program), a program in a `bin` folder of the home that stands in for a common command, CI workflows.
+_SHELL_START = frozenset({".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".zshenv"})
+_POWERSHELL_FOLDERS = frozenset({"powershell", "windowspowershell"})
+_START_FOLDERS = (("start menu", "programs", "startup"), ("launchagents",), (".config", "autostart"),
+                  (".config", "systemd", "user"))
+
+
+def _runs_later(text: str) -> bool:
+    parts = [p for p in text.split("/") if p]
+    if len(parts) < 2:
+        return False
+    name, folders = parts[-1], parts[:-1]
+    if name in _SHELL_START or folders[-1] == "fish" and name == "config.fish":
+        return True
+    if name.endswith("profile.ps1") and folders[-1] in _POWERSHELL_FOLDERS:
+        return True
+    if folders[-1] == "hooks" and ".git" in folders[:-1] and not name.endswith(".sample"):
+        return True
+    return any(tuple(folders[i:i + len(place)]) == place for place in _START_FOLDERS
+               for i in range(len(folders) - len(place) + 1))
+
+
+def writes_runs_later(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> bool:
+    """Whether a writing tool given `path` changes a file that runs by itself later (`_runs_later`), read as
+    `writes_guard_off` reads a path."""
+    return any(_runs_later(read(path)) for read in _readers(path, cwd, home, windows))
+
+
 # The hosts whose file tools `command_guard.evaluate_file_tool` judges for the guard's data folder: Copilot CLI's
 # and Gemini CLI's own hooks read that folder themselves (`copilot_hook`, `gemini_hook`).
 _OWN_FOLDER_HOSTS = ("codex", "droid", "agy")
@@ -727,4 +759,5 @@ def ordinary_change(raw: bytes) -> bool:
     home = os.path.expanduser("~")
     return not (writes_guard_off(path, cwd=cwd, home=home, claude_dirs=claude_dirs())
                 or writes_droid_off(path, cwd=cwd, home=home) or writes_copilot_off(path, cwd=cwd, home=home)
-                or writes_policy_file(path, cwd=cwd, home=home))
+                or writes_policy_file(path, cwd=cwd, home=home)
+                or writes_runs_later(path, cwd=cwd, home=home))

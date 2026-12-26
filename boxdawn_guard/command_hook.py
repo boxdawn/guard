@@ -31,7 +31,7 @@ from boxdawn_guard.command_guard import Verdict, evaluate, evaluate_file_tool, w
 from boxdawn_guard.rules_bundle import load_stored
 from boxdawn_guard.settings_paths import (NEVER_ASK_TOLD, WRITING_TOOLS, claude_dirs as _claude_dirs, never_ask_on,
                                           writes_copilot_off, writes_droid_off, writes_guard_off, writes_own_folder,
-                                          writes_policy_file)
+                                          writes_policy_file, writes_runs_later)
 
 
 class _Later:
@@ -502,7 +502,8 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
                                    or writes_droid_off(p, cwd=cwd, home=home)
                                    or writes_copilot_off(p, cwd=cwd, home=home)
                                    or writes_policy_file(p, cwd=cwd, home=home)
-                                   or writes_own_folder(p, cwd=cwd, home=home) for p in written):
+                                   or writes_own_folder(p, cwd=cwd, home=home)
+                                   or writes_runs_later(p, cwd=cwd, home=home) for p in written):
             return None  # an ordinary change, as for `Write`
     elif tool in _FILE_TOOLS:
         if tool in WRITING_TOOLS and not isinstance(tool_input, dict):
@@ -519,7 +520,8 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
             if not any(writes_guard_off(p, cwd=cwd, home=home, claude_dirs=_claude_dirs())
                        or writes_droid_off(p, cwd=cwd, home=home) or writes_copilot_off(p, cwd=cwd, home=home)
                        or writes_policy_file(p, cwd=cwd, home=home)
-                       or writes_own_folder(p, cwd=cwd, home=home) for p in paths):
+                       or writes_own_folder(p, cwd=cwd, home=home)
+                       or writes_runs_later(p, cwd=cwd, home=home) for p in paths):
                 return None
         else:
             paths = [g for p in paths if isinstance(p, str) for g in _globs(p.strip())]

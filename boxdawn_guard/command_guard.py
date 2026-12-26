@@ -49,7 +49,7 @@ from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apa
     changes_guard_data, changes_guard_off, changes_guard_program, copilot_settings, data_host, gemini_host,
     gemini_settings, opencode_dirs, opencode_host, changes_policy_file, policy_file, writes_policy_file,
     writes_copilot_off, writes_droid_off, writes_own_folder,
-    writes_guard_off, writes_opencode_off)
+    writes_guard_off, writes_opencode_off, writes_runs_later)
 
 Value = Optional[str]  # None: only known at run time
 
@@ -1517,7 +1517,7 @@ RULE_IDS = frozenset({
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused", "script.too_slow",
     "claude.plugin_off", "claude.settings", "droid.settings", "opencode.settings", "code.encoded", "disk.erase",
     "backup.delete", "cron.change", "gemini.settings", "ln.hard_outside", "copilot.settings", "codex.settings",
-    "agy.settings", "cursor.settings", "guard.own_state", "policy.file",
+    "agy.settings", "cursor.settings", "guard.own_state", "policy.file", "write.runs_later",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -3185,6 +3185,12 @@ def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rule
                 judge.flag("ask", "policy.file",
                            f"`{tool}` changes `{path}`, a rule file of this guard: a change there can turn the "
                            "rules for connected servers' tools and fetched pages off",
+                           _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
+            if writes_runs_later(path, cwd=cwd, home=home) and \
+                    not any(f.rule == "write.runs_later" for f in judge.findings):
+                judge.flag("ask", "write.runs_later",
+                           f"`{tool}` changes `{path}`, a file that runs by itself later (a shell's start file, "
+                           "a git hook or a start-up folder): what is written there runs with your rights",
                            _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
         elif judge._is_secret(path, glob_matches_dots=True):
             judge.flag("ask", "secret.read", f"`{tool}` reads the secret file `{path}`", judge._where(path))
