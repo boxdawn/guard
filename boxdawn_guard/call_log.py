@@ -15,7 +15,9 @@ Deny and ask decisions are in `judgment_log`, which this does not replace.
 Day files under `${CLAUDE_PLUGIN_DATA}/calls/`; files older than KEEP_DAYS go when a new day's file
 starts. Writing never raises. `bdxguard calls` prints a summary, and `bdxguard calls export` prints the
 lines themselves, as JSON lines or as a table (`export`): to its output only, and only what a line may
-hold (`EXPORT_COLUMNS`), so a key or a value added to a day file by hand does not come out. Standard library only: this hook
+hold (`EXPORT_COLUMNS`): a key added to a day file by hand does not come out, and of a value added by hand
+only one of the shape its column has here (a name, a number, a kind of hidden character, a build's id).
+Standard library only: this hook
 runs at every call and must not load the judging code.
 
 That the record is kept is said once for a data folder, at a session's start (`notice`, said by the
@@ -30,6 +32,7 @@ session's start and at each call) and the summary reads that.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -443,7 +446,9 @@ EXPORT_NAMES = ("agent_host", "phase", "kind", "tool", "effect", "where", "from"
 EXPORT_NUMBERS = ("v", "t", "took_ms", "chars")
 EXPORT_COLUMNS = ("v", "t", "agent_host", "phase", "kind", "tool", "effect", "where", "from", "server", "server_from",
                   "host", "session", "prompt", "call", "agent", "mode", "took_ms", "chars", "hidden", "build")
-_EXPORT_USAGE = "usage: bdxguard calls export [jsonl|csv] [--since YYYY-MM-DD]"
+_EXPORT_USAGE = ("usage: bdxguard calls export [jsonl|csv] [--since YYYY-MM-DD]\n"
+                 "    --since: the lines from that day on; the day is a day of UTC, as the day files are")
+_NO_DAY_FILE = "99999999"  # the first day to open when `--since` is later than a day can be told here
 
 
 def export_rows(data_dir: str | None, since: float | None = None):
@@ -451,7 +456,12 @@ def export_rows(data_dir: str | None, since: float | None = None):
     the shape the record gives it. `since`: only the lines at or after this time, and a day's file is the
     day of UTC its lines were written on, so the files of the days before are not opened."""
     kinds = {kind for kind, _ in _HIDDEN}
-    first_day = None if since is None else time.strftime("%Y%m%d", time.gmtime(max(since, 0)))
+    first_day = None
+    if since is not None:
+        try:
+            first_day = time.strftime("%Y%m%d", time.gmtime(max(since, 0)))
+        except (OverflowError, OSError, ValueError):  # Windows tells no day after the year 3000
+            first_day = _NO_DAY_FILE
     for line in each(data_dir, first_day):
         row = {}
         for key in EXPORT_COLUMNS:
@@ -464,6 +474,9 @@ def export_rows(data_dir: str | None, since: float | None = None):
                     held = [k for k in value if isinstance(k, str) and k in kinds]
                     if held:
                         row[key] = held
+            elif key == "build":
+                if isinstance(value, str) and _BUILD_ID.fullmatch(value):  # as it is written (`_build`)
+                    row[key] = value
             elif _name(value):
                 row[key] = value
         if since is not None and not row.get("t", -1) >= since:
@@ -521,10 +534,22 @@ def _export_cli(args: list[str]) -> int:
         return 2
     data_dir = _data_dir()
     rows = -1 if how == "csv" else 0  # the table's head row is not one
-    for text in export_texts(data_dir, how, since):
-        sys.stdout.buffer.write(text.encode("ascii", "backslashreplace"))
-        rows += 1
-    sys.stdout.buffer.flush()
+    try:
+        for text in export_texts(data_dir, how, since):
+            sys.stdout.buffer.write(text.encode("ascii", "backslashreplace"))
+            rows += 1
+        sys.stdout.buffer.flush()
+    except OSError as e:
+        # The reader has what it wanted and closed (`… | head`): nothing failed, so nothing is said and it
+        # ends with 0. Windows says "invalid argument" of a pipe that is closed. What is still held to be
+        # written goes nowhere, so that the end of the program does not try the pipe again.
+        if not (isinstance(e, BrokenPipeError) or os.name == "nt" and e.errno in (errno.EINVAL, errno.EPIPE)):
+            raise
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError):
+            pass
+        return 0
     if is_off(data_dir):
         print("The record is turned off (`call_log`): nothing new is written.", file=sys.stderr)
     if not rows:

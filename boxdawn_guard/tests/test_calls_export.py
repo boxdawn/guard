@@ -174,7 +174,57 @@ def test_with_nothing_recorded_it_says_so_and_ends_well(tmp_path, capfd, monkeyp
 ])
 def test_a_word_it_does_not_take_prints_nothing_and_ends_with_2(data, capfd, args):
     code, out, err = cli(capfd, *args)
-    assert (code, out) == (2, "") and err == "usage: bdxguard calls export [jsonl|csv] [--since YYYY-MM-DD]\n"
+    assert (code, out) == (2, "") and err == USAGE
+
+
+USAGE = ("usage: bdxguard calls export [jsonl|csv] [--since YYYY-MM-DD]\n"
+         "    --since: the lines from that day on; the day is a day of UTC, as the day files are\n")
+
+
+def test_the_usage_says_that_the_day_is_a_day_of_utc(data, capfd):
+    assert "day of UTC" in cli(capfd, "--help")[2]
+
+
+@pytest.mark.parametrize("day", ["3000-12-31", "3001-01-01", "9999-12-31"])
+def test_a_day_later_than_this_machine_can_tell_is_a_day_with_nothing(data, capfd, monkeypatch, day):
+    # Windows tells no day after the year 3000 (`time.gmtime`): here every machine is made to be so.
+    real = call_log.time.gmtime
+
+    def gmtime(seconds=None):
+        if seconds is not None and seconds > 32503680000:  # 3000-01-01
+            raise OSError(22, "Invalid argument")
+        return real(seconds)
+    monkeypatch.setattr(call_log.time, "gmtime", gmtime)
+    for how, head in (("jsonl", ""), ("csv", ",".join(call_log.EXPORT_COLUMNS) + "\n")):
+        assert cli(capfd, how, "--since", day) == (0, head, "Nothing recorded.\n")
+
+
+def test_a_build_that_is_not_a_builds_id_is_not_written_out(data, capfd):
+    line = {"v": 1, "t": NOW + 2, "phase": "post", "kind": "shell", "tool": "Bash"}
+    with (data / call_log.LOG_DIR / "20261227.jsonl").open("a", encoding="ascii") as f:
+        for build in ("0123abc", "a" * 40, "hunter2-PGPASSWORD", "sk-ant-api03-abc", "0123ABC", "a" * 41, "abc12"):
+            f.write(json.dumps(dict(line, build=build)) + "\n")
+    rows = [json.loads(row) for row in cli(capfd)[1].splitlines()[-7:]]
+    assert [row.get("build") for row in rows] == ["0123abc", "a" * 40, None, None, None, None, None]
+    table = list(csv.reader(io.StringIO(cli(capfd, "csv")[1])))[-7:]
+    assert [row[-1] for row in table] == ["0123abc", "a" * 40, "", "", "", "", ""]
+
+
+@pytest.mark.parametrize("how", ["jsonl", "csv"])
+def test_a_reader_that_closes_early_ends_it_with_0_and_nothing_said(data, how):
+    line = json.dumps({"v": 1, "t": NOW + 2, "phase": "post", "kind": "shell", "tool": "Bash"}) + "\n"
+    with (data / call_log.LOG_DIR / "20261227.jsonl").open("a", encoding="ascii") as f:
+        f.write(line * 40000)  # more than a pipe holds
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "BDX_"))}
+    env["PYTHONPATH"] = os.path.abspath(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    env["CLAUDE_PLUGIN_DATA"] = str(data)
+    run = subprocess.Popen([sys.executable, ENTRY, "calls", "export", how], cwd=ROOT, env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert run.stdout.readline()
+    run.stdout.close()
+    said = run.stderr.read()
+    run.stderr.close()
+    assert (run.wait(120), said) == (0, b"")
 
 
 def test_the_summary_is_as_it_was(data, capfd):
