@@ -6,6 +6,7 @@ the path as written: nothing is looked up, so a link to such a file is not seen.
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -188,18 +189,28 @@ def test_it_is_never_let_through_before_the_judging_code_loads():
             assert command_hook.decide(payload("Write", path)) is None, path
 
 
+_helper = os.environ.get("BDX_PSPARSE")
+needs_helper = pytest.mark.skipif(not (_helper and os.path.isfile(_helper)),
+                                  reason="BDX_PSPARSE (bdxpsparse.exe) not built")
+
+
+def _with_helper(cases):
+    """The PowerShell lines among `cases` are read by the PowerShell reader: skipped where it is not built."""
+    return [pytest.param(*case, marks=needs_helper) if case[0] == "PowerShell" else case for case in cases]
+
+
 def shell(tool, command, mode="default"):
     return {"tool_name": tool, "tool_input": {"command": command}, "cwd": CWD, "permission_mode": mode}
 
 
-@pytest.mark.parametrize("tool,command,rule", SHELL_ASKED)
+@pytest.mark.parametrize("tool,command,rule", _with_helper(SHELL_ASKED))
 def test_a_shell_command_that_changes_one_in_the_project_is_asked_about(tool, command, rule):
     decision, reason = seen(command_hook.decide(shell(tool, command)))
     assert decision == "ask", (command, decision, reason)
     assert rule in command_hook.last_rules(), (command, command_hook.last_rules())
 
 
-@pytest.mark.parametrize("tool,command", SHELL_NOT_ASKED)
+@pytest.mark.parametrize("tool,command", _with_helper(SHELL_NOT_ASKED))
 def test_a_shell_command_that_changes_none_gets_no_decision(tool, command):
     assert command_hook.decide(shell(tool, command)) is None, command
 
