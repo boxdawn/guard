@@ -361,6 +361,21 @@ def test_the_hook_prints_one_json_object_or_nothing_and_loads_no_judging_code(pl
     assert run(payload) == b"" and run(b"not json") == b"" and run(b"") == b""
 
 
+def test_the_hook_ends_by_itself_within_its_limit_and_says_nothing(place, tmp_path):
+    # The session-start line gives it no time limit (it also puts the program in place).
+    home, project, data = place
+    put(project / ".mcp.json", {"mcpServers": {"a": {"command": "x"}}})
+    code = ("import sys, time\nfrom boxdawn_guard import definitions_seen as d\nd.LIMIT_SECONDS = 0.3\n"
+            "d.answer = lambda *a, **k: time.sleep(30)\nd.main()\nsys.stdout.write('not reached')\n")
+    env = {**os.environ, "CLAUDE_PLUGIN_DATA": str(data), "HOME": str(home), "USERPROFILE": str(home)}
+    payload = json.dumps({"hook_event_name": "SessionStart", "cwd": str(project)}).encode()
+    began = time.time()
+    done = subprocess.run([sys.executable, "-c", code], input=payload, env=env, capture_output=True, cwd=ROOT, timeout=25)
+    assert (done.returncode, done.stdout, done.stderr) == (0, b"", b"") and time.time() - began < 20
+    assert seen.LIMIT_SECONDS < 10  # the `ConfigChange` line's own limit
+    assert not (data / "definitions").exists()  # nothing half written
+
+
 def test_the_plugin_runs_it_at_a_sessions_start_and_at_a_settings_change():
     with open(os.path.join(ROOT, "plugin", "hooks", "hooks.json"), encoding="utf-8") as f:
         hooks = json.load(f)["hooks"]

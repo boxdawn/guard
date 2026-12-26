@@ -32,7 +32,10 @@ Not seen: who made the change (the agent or something else), a change that was m
 two looks, a server whose program changed while its definition stayed the same, a script a hook's
 command names.
 
-Standard library only. Never raises: with anything it cannot do, it says nothing.
+Standard library only. Never raises: with anything it cannot do, it says nothing. It ends by itself
+within `LIMIT_SECONDS`, saying nothing: at a session's start the line that puts the program in place
+runs it afterwards, and that line has no time limit of its own (a first copy of the program may take
+long), so a file that will not open would hold the session's start.
 """
 from __future__ import annotations
 
@@ -40,12 +43,14 @@ import hashlib
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
 from boxdawn_guard.call_log import KEEP_DAYS, SALT_FILE, salt, salt_spoiled
 
 STATE_VERSION = 1
+LIMIT_SECONDS = 9.0  # under the 10 the `ConfigChange` line gives it
 STATE_DIR = "definitions"
 EVENTS = ("SessionStart", "ConfigChange")
 # What an item is: a server, a file's hooks, the setting that turns hooks off, the settings that say which
@@ -368,6 +373,10 @@ def answer(payload, data_dir: str | None, *, home: str | None = None) -> dict | 
 
 def main() -> int:
     """The hook: exit 0 whatever happens, and no output unless there is something to say."""
+    # What is kept is written whole or not at all (`_write_state`), so stopping at any point loses a look.
+    limit = threading.Timer(LIMIT_SECONDS, _give_up)
+    limit.daemon = True
+    limit.start()
     try:
         data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
         if not data_dir and getattr(sys, "frozen", False):  # <data>/current/bdxguard.exe
@@ -377,4 +386,9 @@ def main() -> int:
             sys.stdout.buffer.write(json.dumps(out, ensure_ascii=True).encode("ascii"))
     except Exception:  # noqa: BLE001 - see the module docstring (a value nested too deep among them)
         pass
+    limit.cancel()
     return 0
+
+
+def _give_up() -> None:
+    os._exit(0)  # from the timer's thread: `sys.exit` would end that thread only
