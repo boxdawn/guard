@@ -475,6 +475,7 @@ def test_the_call_record_is_said_once_at_a_sessions_start(untold):
     line = said(out)
     assert line.startswith("Boxdawn guard: a record of the agent's tool calls is kept on this machine")
     assert "not the command, path, address or result text" in line and "30 days" in line
+    assert "for a web fetch a salted hash of the host, for an MCP tool its server's and tool's name" in line
     assert "`/boxdawn-guard:log` shows it" in line and "`call_log` in /plugin turns it off" in line
     assert "hookSpecificOutput" not in out  # not the agent's to read
     assert (data / call_log.TOLD_FILE).exists()
@@ -506,6 +507,7 @@ def test_the_call_record_line_is_said_with_the_change_line_turned_off_and_in_kor
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
     out = start(untold)
     assert set(out) == {"systemMessage"} and "도구 호출을 이 PC 에 기록합니다" in said(out) and "30 일" in said(out)
+    assert "호스트의 소금 친 해시" in said(out) and "서버와 도구의 이름" in said(out)
     assert not (data / "definitions").exists() and start(untold) is None
 
 

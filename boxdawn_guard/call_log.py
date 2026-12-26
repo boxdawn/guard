@@ -19,6 +19,8 @@ runs at every call and must not load the judging code.
 That the record is kept is said once for a data folder, at a session's start (`notice`, said by the
 `definitions` hook): after an update that brings this record, or a first install, nothing else on the
 screen says so. `TOLD_FILE` in the data folder keeps that it was said, written after the line is out.
+Only Claude Code's manifest (`plugin/hooks/hooks.json`) has the line that says it, and the lines that
+record: the manifests the other agents read (Factory Droid's, Antigravity's, the desktop's) have neither.
 """
 from __future__ import annotations
 
@@ -68,11 +70,13 @@ def _name(value) -> str | None:
 
 _NOTICE = (
     "Boxdawn guard: a record of the agent's tool calls is kept on this machine: which tool, when, and a few facts "
-    "about the call (how long it took, whether it failed), not the command, path, address or result text. It stays "
-    f"in the plugin's data folder for {KEEP_DAYS} days and nothing sends it. `/boxdawn-guard:log` shows it; "
-    "`call_log` in /plugin turns it off. This is said once.",
+    "about the call (how long it took, whether it failed), not the command, path, address or result text; for a "
+    "web fetch a salted hash of the host, for an MCP tool its server's and tool's name. It stays in the plugin's "
+    f"data folder for {KEEP_DAYS} days and nothing sends it. `/boxdawn-guard:log` shows it; `call_log` in /plugin "
+    "turns it off. This is said once.",
     "Boxdawn guard: 에이전트의 도구 호출을 이 PC 에 기록합니다: 어떤 도구를 언제 불렀는지와 호출에 관한 몇 가지 사실 "
-    "(걸린 시간, 실패 여부) 만 적고, 명령·경로·주소·결과 글은 적지 않습니다. 플러그인 데이터 폴더에 "
+    "(걸린 시간, 실패 여부) 만 적고, 명령·경로·주소·결과 글은 적지 않습니다. 웹 가져오기는 호스트의 소금 친 해시를, "
+    "MCP 도구는 서버와 도구의 이름을 적습니다. 플러그인 데이터 폴더에 "
     f"{KEEP_DAYS} 일 동안 두며 어디에도 보내지 않습니다. `/boxdawn-guard:log` 로 볼 수 있고, /plugin 의 `call_log` 로 "
     "끕니다. 이 안내는 한 번만 나옵니다.")
 

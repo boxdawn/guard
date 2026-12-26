@@ -314,17 +314,42 @@ def test_a_word_the_program_does_not_know_judges_nothing_after_a_call_ran(tmp_pa
 
     def run(word, event):
         payload = call("Bash", {"command": "rm -rf ~"}, event=event)
+        if event is None:
+            del payload["hook_event_name"]
         done = subprocess.run([sys.executable, ENTRY] + word, input=json.dumps(payload).encode(), env=env,
                               capture_output=True, timeout=120)
         return done.returncode, done.stdout
 
-    for event in ("PostToolUse", "PostToolUseFailure", "ConfigChange", "SessionStart", "Stop"):
+    for event in ("PostToolUse", "PostToolUseFailure", "ConfigChange", "SessionStart", "Stop", "UserPromptSubmit",
+                  "SubagentStop", "SessionEnd", "Notification", "PreCompact"):
         assert run(["a-word-of-a-later-build"], event) == (0, b"")
     assert not (tmp_path / "judged").exists()
-    # A line that asks for a decision before a call is judged as ever, whatever its word; and so is the
-    # line with no word, whose event the judging hook reads for itself.
-    for word, event in ((["a-word-of-a-later-build"], "PreToolUse"), (["a-word-of-a-later-build"], "PreSkillShellCommand"),
-                        ([], "PreToolUse")):
+    # Only those names give no output. Any other event is judged as ever, whatever the word: Claude Code's
+    # before a call, another agent's name for it, a name in another case, an empty one, none at all. And so
+    # is the line with no word, whose event the judging hook reads for itself.
+    for word, event in [(["a-word-of-a-later-build"], e) for e in (
+            "PreToolUse", "PreSkillShellCommand", "BeforeTool", "beforeShellExecution", "preToolUse", "posttooluse",
+            "", None)] + [([], "PreToolUse")]:
         code, out = run(word, event)
-        assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny", event
+    done = subprocess.run([sys.executable, ENTRY, "a-word-of-a-later-build"], input=b"not json", env=env,
+                          capture_output=True, timeout=120)
+    assert done.stdout  # an input it cannot read: the judging hook's own answer, as with no word
 
+
+def test_only_a_manifest_that_records_says_that_the_record_is_kept():
+    # The line that says the record is kept is the `definitions` hook's: an agent whose manifest ran it
+    # without the lines that record would be told of a record that is not kept there.
+    top = os.path.abspath(ROOT)
+    plugins = sorted(name for name in os.listdir(top) if name == "plugin" or name.startswith("plugin-"))
+    assert {"plugin", "plugin-droid", "plugin-codex", "plugin-copilot"} <= set(plugins)
+    found = {}
+    for plugin in plugins:
+        for folder, folders, files in os.walk(os.path.join(top, plugin)):
+            folders[:] = [f for f in folders if f not in ("dist", "node_modules")]
+            for name in files:
+                if name.endswith(".json"):
+                    text = open(os.path.join(folder, name), encoding="utf-8", errors="replace").read()
+                    if "definitions" in text and "bdxguard" in text and '"hooks"' in text:
+                        found[os.path.relpath(os.path.join(folder, name), top).replace(os.sep, "/")] = '"record"' in text
+    assert found == {"plugin/hooks/hooks.json": True}
