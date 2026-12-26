@@ -20,8 +20,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     # The Intel Mac runner is the slowest of the five: the tests alone took it
     # 20 to 24 minutes in 0.4.49 to 0.4.51, and at 0.4.52 the job met the 30
-    # minutes every job here has. No test is left out or split for it.
-    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 60 || 30 }}
+    # minutes every job here has. No test is left out or split for it. The
+    # limit is a plain number for all five: a limit only counts when a job
+    # is stuck, and a number cannot be read another way than it is written.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
