@@ -35,7 +35,9 @@ command names.
 Standard library only. Never raises: with anything it cannot do, it says nothing. It ends by itself
 within `LIMIT_SECONDS`, saying nothing: at a session's start the line that puts the program in place
 runs it afterwards, and that line has no time limit of its own (a first copy of the program may take
-long), so a file that will not open would hold the session's start.
+long), so a file that will not open would hold the session's start. The hook says its line first and
+keeps what it saw afterwards: stopped in between (the limit, a session that ends), it says the same
+line at the next start, and never keeps a change it did not say.
 """
 from __future__ import annotations
 
@@ -217,8 +219,10 @@ def _differences(old: dict, new: dict) -> dict[tuple[str, str, str], dict[str, i
 
 
 def look(data_dir: str, project: str, config_dir: str, config_file: str, *,
-         keep: bool = True) -> tuple[dict, dict, bool] | None:
-    """Compare what is defined now with what was kept, and with `keep` keep what is defined now. Returns (what the
+         keep: bool = True, later: list | None = None) -> tuple[dict, dict, bool] | None:
+    """Compare what is defined now with what was kept, and with `keep` keep what is defined now: at once,
+    or, given a list as `later`, when the caller runs the one function put in it (the hook, after its line
+    is out). Returns (what the
     folder defines, seen here for the first time; what changed since the last look; whether what was kept
     was kept with another salt and so cannot be compared), the first two as `_differences` gives them;
     None when nothing can be kept (no salt)."""
@@ -231,6 +235,7 @@ def look(data_dir: str, project: str, config_dir: str, config_file: str, *,
     first: dict = {}
     changed: dict = {}
     resalted = False
+    seen: list[tuple[Path, dict, bool]] = []
     for name, scopes in (("user", ("user",)), (_hash(salted, "project", os.path.normcase(os.path.normpath(project))),
                                                ("project", "local"))):
         path = folder / f"{name}.json"
@@ -248,17 +253,23 @@ def look(data_dir: str, project: str, config_dir: str, config_file: str, *,
                 first = _differences({}, new)
         else:
             changed.update(_differences(old, new))
-        if not keep:
-            continue
-        if old != new:
-            _write_state(path, new, check)
-        else:
-            try:
-                os.utime(path)  # looked at today
-            except OSError:
-                pass
-    if keep:
+        seen.append((path, new, old != new))
+
+    def keep_it() -> None:
+        for path, new, differs in seen:
+            if differs:
+                _write_state(path, new, check)
+            else:
+                try:
+                    os.utime(path)  # looked at today
+                except OSError:
+                    pass
         _prune(folder, time.time())
+
+    if keep and later is not None:
+        later.append(keep_it)
+    elif keep:
+        keep_it()
     return first, changed, resalted
 
 
@@ -348,8 +359,8 @@ def _korean() -> bool:
     return choice == KOREAN
 
 
-def answer(payload, data_dir: str | None, *, home: str | None = None) -> dict | None:
-    """The hook's output for this input, or None for none."""
+def answer(payload, data_dir: str | None, *, home: str | None = None, later: list | None = None) -> dict | None:
+    """The hook's output for this input, or None for none. `later`: see `look`."""
     if not isinstance(payload, dict) or payload.get("hook_event_name") not in EVENTS or not data_dir or not enabled():
         return None
     project = os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd")
@@ -359,7 +370,8 @@ def answer(payload, data_dir: str | None, *, home: str | None = None) -> dict | 
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     config_file = os.path.join(config_dir or home, ".claude.json")
     in_session = payload["hook_event_name"] == "ConfigChange"
-    seen = look(data_dir, project, config_dir or os.path.join(home, ".claude"), config_file, keep=not in_session)
+    seen = look(data_dir, project, config_dir or os.path.join(home, ".claude"), config_file, keep=not in_session,
+                later=later)
     if seen is None:
         # To the person only, and at a session's start only: it is theirs to mend.
         return {"systemMessage": _SPOILED[_korean()]} if not in_session and salt_spoiled(data_dir) else None
@@ -381,9 +393,13 @@ def main() -> int:
         data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
         if not data_dir and getattr(sys, "frozen", False):  # <data>/current/bdxguard.exe
             data_dir = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))
-        out = answer(json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}"), data_dir)
+        later: list = []
+        out = answer(json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}"), data_dir, later=later)
         if out:
             sys.stdout.buffer.write(json.dumps(out, ensure_ascii=True).encode("ascii"))
+            sys.stdout.buffer.flush()  # out before anything is kept: `_give_up` does not flush
+        for keep_it in later:
+            keep_it()
     except Exception:  # noqa: BLE001 - see the module docstring (a value nested too deep among them)
         pass
     limit.cancel()

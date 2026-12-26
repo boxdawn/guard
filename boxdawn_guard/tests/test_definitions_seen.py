@@ -376,6 +376,33 @@ def test_the_hook_ends_by_itself_within_its_limit_and_says_nothing(place, tmp_pa
     assert not (data / "definitions").exists()  # nothing half written
 
 
+def test_what_was_seen_is_kept_only_after_the_line_is_out(place):
+    home, project, data = place
+    put(project / ".mcp.json", {"mcpServers": {"a": {"command": "x"}}})
+    payload = {"hook_event_name": "SessionStart", "cwd": str(project)}
+    later: list = []
+    out = seen.answer(payload, str(data), home=str(home), later=later)
+    assert "first session" in said(out) and len(later) == 1
+    assert not list((data / "definitions").glob("*.json"))  # nothing kept yet
+    # Stopped here, the next start says the same line.
+    assert said(seen.answer(payload, str(data), home=str(home), later=[])) == said(out)
+    later[0]()
+    assert list((data / "definitions").glob("*.json")) and start(place) is None
+    # The hook itself: stopped at the first write of what it saw, its line is already out, and the next
+    # start says it again.
+    put(project / ".mcp.json", {"mcpServers": {"a": {"command": "y"}}})
+    code = ("import os\nfrom boxdawn_guard import definitions_seen as d\n"
+            "d._write_state = lambda *a: os._exit(0)\nd.main()\n")
+    env = {**os.environ, "CLAUDE_PLUGIN_DATA": str(data), "HOME": str(home), "USERPROFILE": str(home),
+           "CLAUDE_PLUGIN_OPTION_LANGUAGE": "English"}
+    for name in ("CLAUDE_PROJECT_DIR", "CLAUDE_CONFIG_DIR"):
+        env.pop(name, None)
+    done = subprocess.run([sys.executable, "-c", code], input=json.dumps(payload).encode(), env=env,
+                          capture_output=True, cwd=ROOT, timeout=60)
+    assert "1 changed" in json.loads(done.stdout)["systemMessage"]
+    assert "1 changed" in said(start(place)) and start(place) is None
+
+
 def test_the_plugin_runs_it_at_a_sessions_start_and_at_a_settings_change():
     with open(os.path.join(ROOT, "plugin", "hooks", "hooks.json"), encoding="utf-8") as f:
         hooks = json.load(f)["hooks"]
