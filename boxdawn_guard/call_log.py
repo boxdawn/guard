@@ -13,7 +13,9 @@ opens a connection, and nothing reads this folder to send it.
 Deny and ask decisions are in `judgment_log`, which this does not replace.
 
 Day files under `${CLAUDE_PLUGIN_DATA}/calls/`; files older than KEEP_DAYS go when a new day's file
-starts. Writing never raises. `bdxguard calls` prints a summary. Standard library only: this hook
+starts. Writing never raises. `bdxguard calls` prints a summary, and `bdxguard calls export` prints the
+lines themselves, as JSON lines or as a table (`export`): to its output only, and only what a line may
+hold (`EXPORT_COLUMNS`), so a key or a value added to a day file by hand does not come out. Standard library only: this hook
 runs at every call and must not load the judging code.
 
 That the record is kept is said once for a data folder, at a session's start (`notice`, said by the
@@ -422,8 +424,93 @@ def _cli(argv: list[str]) -> int:
         except Exception:  # noqa: BLE001 - see the module docstring
             pass
         return 0
+    if argv[:2] == ["calls", "export"]:
+        return _export_cli(argv[2:])
     if argv != ["calls"]:
         print("usage: bdxguard calls", file=sys.stderr)
         return 2
     sys.stdout.write(show(_data_dir()))
+    return 0
+
+
+# What a line of the record may hold, in the order a row is written out: names (`_NAME`), numbers, and
+# the kinds of `_HIDDEN`. Anything else in a day file (a key or a value someone added) is not written out.
+EXPORT_NAMES = ("agent_host", "phase", "kind", "tool", "effect", "where", "from", "server", "server_from", "host",
+                "session", "prompt", "call", "agent", "mode", "build")
+EXPORT_NUMBERS = ("v", "t", "took_ms", "chars")
+EXPORT_COLUMNS = ("v", "t", "agent_host", "phase", "kind", "tool", "effect", "where", "from", "server", "server_from",
+                  "host", "session", "prompt", "call", "agent", "mode", "took_ms", "chars", "hidden", "build")
+_EXPORT_USAGE = "usage: bdxguard calls export [jsonl|csv] [--since YYYY-MM-DD]"
+
+
+def export_rows(data_dir: str | None, since: float | None = None) -> list[dict]:
+    """The record's lines as they may be written out: `EXPORT_COLUMNS` only, each value in the shape the
+    record gives it. `since`: only the lines at or after this time."""
+    kinds = {kind for kind, _ in _HIDDEN}
+    rows = []
+    for line in read(data_dir):
+        row = {}
+        for key in EXPORT_COLUMNS:
+            value = line.get(key)
+            if key in EXPORT_NUMBERS:
+                if type(value) in (int, float) and value == value and abs(value) < 2**53:
+                    row[key] = value
+            elif key == "hidden":
+                if isinstance(value, list):
+                    held = [k for k in value if isinstance(k, str) and k in kinds]
+                    if held:
+                        row[key] = held
+            elif _name(value):
+                row[key] = value
+        if since is not None and not row.get("t", -1) >= since:
+            continue
+        rows.append(row)
+    return rows
+
+
+def export(data_dir: str | None, how: str = "jsonl", since: float | None = None) -> str:
+    """The record as one text, `jsonl` or `csv`: for the caller to print. Nothing is written or sent here."""
+    rows = export_rows(data_dir, since)
+    if how == "jsonl":
+        return "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows)
+    import csv
+    import io
+    out = io.StringIO()
+    table = csv.writer(out, lineterminator="\n")
+    table.writerow(EXPORT_COLUMNS)
+    for row in rows:
+        cells = []
+        for key in EXPORT_COLUMNS:
+            value = row.get(key, "")
+            if isinstance(value, list):
+                value = ";".join(value)
+            elif isinstance(value, str) and value[:1] in ("=", "+", "-", "@"):
+                value = "'" + value  # a table program would read it as a formula
+            cells.append(value)
+        table.writerow(cells)
+    return out.getvalue()
+
+
+def _export_cli(args: list[str]) -> int:
+    how, since = "jsonl", None
+    try:
+        if args[:1] and args[0] in ("jsonl", "csv"):
+            how, args = args[0], args[1:]
+        if args:
+            flag, day = args
+            if flag != "--since" or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                raise ValueError(day)
+            import calendar
+            since = calendar.timegm(time.strptime(day, "%Y-%m-%d"))  # the day files are days of UTC
+    except ValueError:
+        print(_EXPORT_USAGE, file=sys.stderr)
+        return 2
+    data_dir = _data_dir()
+    text = export(data_dir, how, since)
+    if is_off(data_dir):
+        print("The record is turned off (`call_log`): nothing new is written.", file=sys.stderr)
+    if not text or (how == "csv" and text.count("\n") == 1):
+        print("Nothing recorded.", file=sys.stderr)
+    sys.stdout.buffer.write(text.encode("ascii", "backslashreplace"))
+    sys.stdout.buffer.flush()
     return 0
