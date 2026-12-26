@@ -209,6 +209,8 @@ def test_what_the_background_snapshot_starts_opens_no_window(tmp_path, monkeypat
     assert out.read_text() == "0"  # a console with no window
 
 
+# The wait is the whole of `HOOK_BUDGET`: with the 30 seconds every other test is given, 30 seconds.
+@pytest.mark.shipped_hook_budget
 def test_while_another_is_being_taken_the_command_does_not_wait(project):
     store = _store(project)
     assert store.acquire()
