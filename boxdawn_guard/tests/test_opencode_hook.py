@@ -269,6 +269,49 @@ def test_2_asks_before_a_change_to_an_opencode_config(someone):
     assert "`.opencode/opencode.jsonc`" in out["reason"] and "OpenCode config" in out["reason"]
 
 
+_RUNS_LATER = [".git/hooks/pre-commit", ".git/config", "~/.bashrc", "~/.config/autostart/x.desktop"]
+_ANOTHERS = [".mcp.json", ".vscode/tasks.json", ".cursor/hooks.json", ".roo/mcp.json", "~/.codex/config.toml"]
+
+
+@pytest.mark.parametrize("path", _RUNS_LATER + _ANOTHERS)
+def test_2_asks_before_a_change_to_a_file_that_runs_later_or_another_agents(someone, path):
+    out = opencode_hook.decide(_edit(["notes.txt", path]))
+    assert out["decision"] == "ask", path
+    assert out["reason"].startswith("Boxdawn guard: this changes `" + path + "`") and "`Write`" not in out["reason"]
+
+
+@pytest.mark.parametrize("path", _RUNS_LATER)
+def test_1_refuses_a_change_to_a_file_that_runs_later(someone, path):
+    out = opencode_hook.decide(_edit([path], api=1))
+    assert out["decision"] == "deny" and "runs by itself later" in out["reason"], path
+    assert "make the change yourself" in out["reason"]
+
+
+@pytest.mark.parametrize("path", _ANOTHERS)
+def test_1_gives_no_answer_for_another_agents_file(someone, path):
+    assert opencode_hook.decide(_edit(["notes.txt", path], api=1)) is None
+
+
+def test_1_reads_the_files_of_a_patch_for_one_that_runs_later(someone):
+    patch = "*** Begin Patch\n*** Add File: .git/hooks/pre-push\n+x\n*** End Patch"
+    assert opencode_hook.decide(_edit(patch=patch, api=1))["decision"] == "deny"
+    patch = "*** Begin Patch\n*** Add File: .mcp.json\n+{}\n*** End Patch"
+    assert opencode_hook.decide(_edit(patch=patch, api=1)) is None
+
+
+@pytest.mark.parametrize("path", [".vscode/settings.json", ".husky/pre-commit", "docs/mcp.json.md", "AGENTS.md"])
+@pytest.mark.parametrize("api", [1, 2])
+def test_what_claude_codes_write_is_not_asked_about_gets_no_answer(someone, path, api):
+    assert opencode_hook.decide(_edit([path], api=api)) is None
+
+
+def test_an_opencode_config_keeps_its_answer_beside_such_a_file(someone):
+    out = opencode_hook.decide(_edit([".git/hooks/pre-commit", "opencode.json"]))
+    assert out["decision"] == "ask" and "OpenCode config" in out["reason"]
+    out = opencode_hook.decide(_edit([".mcp.json", "opencode.json"], api=1))
+    assert out["decision"] == "deny" and "OpenCode config" in out["reason"]
+
+
 def test_an_ordinary_change_gets_no_answer(someone):
     assert opencode_hook.decide(_edit(["notes.txt", "src/a.ts"])) is None
     assert opencode_hook.decide(_edit(["notes.txt"], api=1)) is None

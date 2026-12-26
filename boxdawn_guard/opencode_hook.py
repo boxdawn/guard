@@ -40,6 +40,10 @@ measured with both on Windows and Linux against a stand-in model (12-07, 12-08):
   `apply_patch` (`patch`, its text). A shell command that writes one asks too (`command_guard`,
   for OpenCode only: `BDX_GUARD_HOST`). 1, which cannot ask and lets edits through by default,
   refuses such a change even with someone there, who is told to make it by hand (decided 12-08).
+- A change to a file that runs by itself later (a shell's start file, git's hooks and config, a start-up
+  folder) is judged as Claude Code's `Write` to it is: asked about in 2, refused in 1. A change to a file
+  another agent or an editor runs commands from is asked about in 2 only (`_decide_runs_later`): how often
+  such a change comes was not measured in OpenCode, and 1 has nobody to approve a refusal.
 
 Nothing in OpenCode lists or puts back snapshots, nor shows the judgment record, so neither is
 kept here (as for Copilot, Codex, Grok Build desktop and Antigravity).
@@ -137,8 +141,8 @@ def _edited(payload: dict) -> list[str] | None:
 
 
 def _decide_edit(payload: dict, api: int, cwd: str) -> dict | None:
-    """A change to files ("edit"): an ask when one of them is an OpenCode config or plugin file. The
-    judging code is not loaded for any other change, as most are."""
+    """A change to files ("edit"): an ask when one of them is an OpenCode config or plugin file, then
+    what `_decide_runs_later` says. The judging code is not loaded for any other change, as most are."""
     from boxdawn_guard import settings_paths
     files = _edited(payload)
     if files is None:
@@ -148,7 +152,7 @@ def _decide_edit(payload: dict, api: int, cwd: str) -> dict | None:
     hit = next((f for f in files if settings_paths.writes_opencode_off(f, cwd=cwd, home=home, opencode_dirs=dirs)),
                None)
     if hit is None:
-        return None
+        return _decide_runs_later(files, api, cwd, home)
     from boxdawn_guard import command_hook
     from boxdawn_guard.codex_hook import _NOBODY
     reason = (f"this changes `{hit}`, an OpenCode config or plugin file: a change there can turn plugins and "
@@ -157,6 +161,36 @@ def _decide_edit(payload: dict, api: int, cwd: str) -> dict | None:
         return _answer("ask", "Boxdawn guard: " + command_hook._said([reason], ()))
     why = _NOBODY if _nobody_there(_opencode_command_line()) else _BY_HAND
     return _deny("Boxdawn guard: " + command_hook._said([reason, why], ()))
+
+
+def _decide_runs_later(files: list[str], api: int, cwd: str, home: str) -> dict | None:
+    """A change to a file that runs by itself later (`settings_paths.writes_runs_later`) or, where OpenCode can
+    ask (2), to one another agent or an editor runs commands from (`writes_for_another`): judged as Claude
+    Code's `Write` to it is. In 1, which cannot ask, only the first is judged, and refused: a refusal nobody
+    can approve is kept to the files that run by themselves. The judging code is loaded only for such a file."""
+    from boxdawn_guard import settings_paths
+    hit = next((f for f in files if settings_paths.writes_runs_later(f, cwd=cwd, home=home)), None)
+    if hit is None and api == 2:
+        os.environ["BDX_GUARD_HOST"] = "opencode"
+        hit = next((f for f in files if settings_paths.writes_for_another(f, cwd=cwd, home=home)), None)
+    if hit is None:
+        return None
+    os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "false"
+    os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
+    os.environ["BDX_GUARD_HOST"] = "opencode"
+    from boxdawn_guard import command_hook
+    from boxdawn_guard.codex_hook import _NOBODY
+    said = _said(command_hook.decide({"tool_name": "Write", "tool_input": {"file_path": hit}, "cwd": cwd,
+                                      "permission_mode": "default"}))
+    if said.get("permissionDecision") not in ("ask", "deny"):
+        return None
+    reason = (said.get("permissionDecisionReason") or "Boxdawn guard").replace("`Write` changes", "this changes", 1)
+    if said["permissionDecision"] == "deny":
+        return _deny(reason)
+    if api == 2:
+        return _answer("ask", reason)
+    why = _NOBODY if _nobody_there(_opencode_command_line()) else _BY_HAND
+    return _deny(reason + "; " + command_hook._said([why], ()))
 
 
 def decide(payload: dict) -> dict | None:
