@@ -8,6 +8,29 @@
             "command": "echo `# <#` >/dev/null; case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/place.ps1\" ;; *) exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/place.sh\" ;; esac\n#> | Out-Null\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/place.ps1\""
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe",
+            "args": ["definitions"],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "ConfigChange": [
+      {
+        "matcher": "user_settings|project_settings|local_settings",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe",
+            "args": ["definitions"],
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PreToolUse": [

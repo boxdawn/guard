@@ -31,6 +31,11 @@ if sys.argv[1:2] in (["record"], ["calls"]):
     from boxdawn_guard.call_log import _cli
     sys.exit(_cli(sys.argv[1:]))
 
+if sys.argv[1:2] == ["definitions"]:
+    # SessionStart and ConfigChange: one line when the MCP servers or hooks defined here changed. No decision.
+    from boxdawn_guard.definitions_seen import main
+    sys.exit(main())
+
 if sys.argv[1:2] == ["log"]:
     from boxdawn_guard.judgment_log import _cli
     sys.exit(_cli(sys.argv[1:]))

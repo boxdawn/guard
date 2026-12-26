@@ -54,6 +54,12 @@
       "description": "On unless you turn it off. After each tool call that ran (shell, file tools, web, MCP tools, agents), one line is written in the background to the plugin's data folder on this machine: when, which kind of tool and its name, an MCP server's name, whether a file tool's path is inside the project, whether the call brought text in from outside the project, the size of the result and whether it held characters a reader does not see, the session, prompt and call ids, and a short hash of a fetched address's host, salted with a random value kept beside the record. The command, paths, addresses, arguments, prompts and result text are not kept, and nothing is sent anywhere. It gives no decision and the agent does not wait for it. `calls` given to bdxguard.exe in the plugin's data folder (`current`) prints a summary of the last 30 days. Each day's file is deleted once the day is more than 30 days past.",
       "default": true
     },
+    "change_notice": {
+      "type": "boolean",
+      "title": "Say when the MCP servers or hooks defined for a session changed",
+      "description": "On unless you turn it off. At the start of a session, and when a settings file changes during one, the guard compares the hooks in your settings and the project's, and the MCP servers in the project's `.mcp.json` and in Claude Code's config file, with what it saw the last time in this folder, and says in one line how many are new, changed or removed and in which file. The first session in a folder says once what the folder's own files define. It asks nothing and stops nothing. Plugins, instruction files and skills are not looked at. What it saw is kept in the plugin's data folder on this machine as salted hashes only: no name, path or definition is written, and nothing is sent anywhere.",
+      "default": true
+    },
     "ci_notice": {
       "type": "boolean",
       "title": "Tell the agent when its push newly breaks CI",
