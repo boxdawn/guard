@@ -238,6 +238,17 @@ def opencode_host() -> bool:
     return os.environ.get(_HOST) == "opencode"
 
 
+# The hosts whose hook cannot put a question to the person: Gemini CLI and Factory Droid refuse what would
+# be asked, OpenAI Codex drops it or, with nobody there, refuses it (`gemini_hook`, `command_hook._from_droid`,
+# `codex_hook`). Claude Code, Antigravity, Grok Build, Copilot CLI and OpenCode ask.
+_NO_ASK_HOSTS = ("gemini", "droid", "codex")
+
+
+def host_asks() -> bool:
+    """Whether an ask of this guard's reaches the person in the host it judges for."""
+    return os.environ.get(_HOST) not in _NO_ASK_HOSTS
+
+
 def opencode_dirs(home: str) -> dict:
     """OpenCode's global and system folders and its config file, as set for this session: the global
     folder (`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`, Windows too), the system folder
@@ -702,7 +713,12 @@ def _agent_file(parts: list, text: str, home: str) -> Optional[str]:
 def writes_for_another(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> Optional[str]:
     """Whether a writing tool given `path` changes a file another agent or an editor runs commands from:
     `"gemini"`, `"opencode"`, or one of `_runs_for_another`'s; else None. Read as `writes_guard_off` reads a
-    path: nothing is looked up but a Windows short (8.3) name."""
+    path: nothing is looked up but a Windows short (8.3) name. None in a host that takes no ask
+    (`host_asks`): there the answer would be a refusal nobody can approve, of a write that is ordinary in the
+    projects that have these files, and how often it comes was not measured in those hosts. A host's own
+    settings keep the answer its own rules give."""
+    if not host_asks():
+        return None
     places = _GEMINI_SYSTEM + tuple(os.environ[n] for n in _GEMINI_NAMED if os.environ.get(n, "").strip())
     for read in _readers(path, cwd, home, windows):
         text = read(path)

@@ -247,13 +247,58 @@ def test_a_patch_that_writes_one_is_asked_about():
     assert seen(out)[0] == "ask" and command_hook.last_rules() == {"codex.settings"}
 
 
-def test_grok_builds_and_droids_writing_tools_are_asked_too():
+def test_grok_builds_writing_tool_is_asked_too():
     grok = {"tool_name": "write", "tool_input": {"target_file": "/work/proj/.cursor/mcp.json"}, "cwd": CWD,
             "workspaceRoot": CWD}
     assert seen(command_hook.decide(grok))[0] == "ask"
-    droid = {"tool_name": "Create", "tool_input": {"file_path": "/work/proj/.mcp.json"}, "cwd": CWD,
-             "permission_mode": "auto-high"}
-    assert seen(command_hook.decide(droid))[0] == "deny"  # Droid: an ask reaches nobody
+
+
+# A host that takes no ask (`settings_paths.host_asks`) would refuse these, with nobody to approve.
+NO_ASK_HOSTS = ("gemini", "droid", "codex")
+ANOTHERS = ("/work/proj/.vscode/tasks.json", "/work/proj/.roo/mcp.json", "/work/proj/.cursor/hooks.json",
+            "/work/proj/.mcp.json")
+
+
+@pytest.mark.parametrize("host", NO_ASK_HOSTS)
+@pytest.mark.parametrize("path", ANOTHERS)
+def test_a_host_that_takes_no_ask_gets_no_decision(monkeypatch, host, path):
+    monkeypatch.setenv("BDX_GUARD_HOST", host)
+    for mode in ("default", "bypassPermissions"):
+        assert command_hook.decide({**payload("Write", path), "permission_mode": mode}) is None, mode
+    line = "echo x > " + path[len(CWD) + 1:]
+    assert command_hook.decide({"tool_name": "Bash", "tool_input": {"command": line}, "cwd": CWD,
+                                "permission_mode": "default"}) is None
+
+
+@pytest.mark.parametrize("host", NO_ASK_HOSTS)
+def test_there_a_file_that_runs_later_and_a_hosts_own_settings_keep_their_answers(monkeypatch, host):
+    monkeypatch.setenv("BDX_GUARD_HOST", host)
+    for path, rule in (("/work/proj/.git/hooks/pre-commit", "write.runs_later"), ("~/.bashrc", "write.runs_later"),
+                       ("/work/proj/.factory/settings.json", "droid.settings"),
+                       ("/work/proj/.claude/settings.json", "claude.settings")):
+        assert seen(command_hook.decide(payload("Write", path)))[0] == "ask", path
+        assert command_hook.last_rules() == {rule}, path
+
+
+def test_droids_own_tools_get_no_decision_for_anothers_file_and_a_refusal_for_one_that_runs_later():
+    def droid(tool, tool_input):
+        return seen(command_hook.decide({"tool_name": tool, "tool_input": tool_input, "cwd": CWD,
+                                         "permission_mode": "auto-high"}))[0]
+
+    patch = "*** Begin Patch\n*** Add File: {}\n+x\n*** End Patch\n"
+    for path in ANOTHERS:
+        assert droid("Create", {"file_path": path}) is None, path
+        assert droid("ApplyPatch", {"input": patch.format(path)}) is None, path
+    assert droid("Create", {"file_path": "/work/proj/.git/hooks/pre-commit"}) == "deny"  # an ask reaches nobody
+    assert droid("ApplyPatch", {"input": patch.format("/work/proj/.git/hooks/pre-commit")}) == "deny"
+
+
+@pytest.mark.parametrize("host", [None, "agy", "cursor", "copilot", "opencode"])
+def test_a_host_that_asks_is_asked(monkeypatch, host):
+    if host:
+        monkeypatch.setenv("BDX_GUARD_HOST", host)
+    for path in ANOTHERS:
+        assert seen(command_hook.decide(payload("Write", path)))[0] == "ask", path
 
 
 def test_the_older_rules_keep_their_answers():
