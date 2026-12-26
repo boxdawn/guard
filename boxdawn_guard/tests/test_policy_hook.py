@@ -1,0 +1,386 @@
+"""The rule files asked before a connected server's tool or a fetch, in Claude Code (`bdxguard policy-hook`),
+and `bdxguard policy [on|off]`, which puts the hook's line into a person's own settings and takes it out."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+from boxdawn_guard import call_log, judgment_log, policy_files, policy_hook, tool_policy
+from boxdawn_guard.settings_paths import NEVER_ASK_TOLD
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+NOTE = "ask the DBA first"
+
+
+@pytest.fixture
+def place(tmp_path):
+    home, org = tmp_path / "home", tmp_path / "org" / "policy.json"
+    (home / ".boxdawn-guard").mkdir(parents=True)
+    org.parent.mkdir()
+    return home, org
+
+
+def put(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(value if isinstance(value, str) else json.dumps(value), encoding="utf-8")
+
+
+def person_file(home):
+    return home / ".boxdawn-guard" / "policy.json"
+
+
+def env_for(org=None, **extra):
+    env = {"CLAUDE_PLUGIN_OPTION_LANGUAGE": "English", **extra}
+    if org is not None:
+        env[policy_files.ORG_ENV] = str(org)
+    return env
+
+
+def mcp(name="mcp__prod-db__query", server=None, mode="default", **extra):
+    payload = {"hook_event_name": "PreToolUse", "tool_name": name, "tool_input": {"sql": "select 1"},
+               "permission_mode": mode, **extra}
+    if server:
+        payload["mcp_server"] = {"name": server, "source": "user"}
+    return payload
+
+
+def fetch(url="https://pastebin.com/raw/x", mode="default"):
+    return {"hook_event_name": "PreToolUse", "tool_name": "WebFetch", "tool_input": {"url": url, "prompt": "x"},
+            "permission_mode": mode}
+
+
+def ask(place, payload, env=None):
+    home, _ = place
+    out = policy_hook.answer(payload, env=env_for() if env is None else env, home=str(home), platform="linux",
+                             record=False)
+    if out is None:
+        return None, "", None
+    hook = out["hookSpecificOutput"]
+    assert hook["hookEventName"] == "PreToolUse" and set(out) <= {"hookSpecificOutput", "systemMessage"}
+    return hook["permissionDecision"], hook["permissionDecisionReason"], out.get("systemMessage")
+
+
+ORG = {"v": 1, "mcp": {"rules": [{"server": "prod-db", "tool": "*", "level": "deny", "note": NOTE}]},
+       "web": {"rules": [{"host": "pastebin.com", "level": "deny"}]}}
+PERSON_KNOWN = {"v": 1, "mcp": {"known": ["prod-db", "github"], "unlisted": "ask"},
+                "web": {"known": ["pastebin.com"], "unlisted": "ask"}}
+
+
+def test_no_rule_file_is_no_answer(place):
+    assert ask(place, mcp()) == (None, "", None) and ask(place, fetch()) == (None, "", None)
+
+
+def test_a_file_that_says_nothing_about_the_call_is_no_answer(place):
+    home, _ = place
+    put(person_file(home), {"v": 1})
+    assert ask(place, mcp())[0] is None and ask(place, fetch())[0] is None
+    put(person_file(home), {"v": 1, "mcp": {"rules": [{"server": "other", "level": "deny"}]}})
+    assert ask(place, mcp())[0] is None
+
+
+def test_what_one_file_calls_known_does_not_excuse_a_call_from_the_other(place):
+    home, org = place
+    put(org, ORG)
+    put(person_file(home), PERSON_KNOWN)
+    decision, reason, for_person = ask(place, mcp(), env_for(org))
+    assert decision == "deny" and "the organization's rule file" in reason
+    assert NOTE not in reason and NOTE in for_person  # the writer's note goes to the person only
+    assert ask(place, fetch(), env_for(org))[0] == "deny"
+    assert ask(place, mcp("mcp__github__list"), env_for(org))[0] is None
+
+
+def test_a_persons_own_file_asks(place):
+    home, _ = place
+    put(person_file(home), PERSON_KNOWN)
+    decision, reason, for_person = ask(place, mcp("mcp__unknown__x"))
+    assert decision == "ask" and "not among the known servers in your rule file" in reason and for_person is None
+    decision, reason, _ = ask(place, fetch("https://example.org/"))
+    assert decision == "ask" and "not among the known hosts in your rule file" in reason
+    assert ask(place, fetch("https://www.pastebin.com/x"))[0] is None
+
+
+@pytest.mark.parametrize("text", ["{not json", '{"v": 2}', '{"v": 1, "mcp": {"allow": ["x"]}}', "[]", ""])
+def test_a_persons_file_that_cannot_be_used_asks_about_every_call(place, text):
+    home, _ = place
+    put(person_file(home), text)
+    for payload in (mcp(), mcp("mcp__github__list"), fetch(), fetch("https://example.org/")):
+        decision, reason, for_person = ask(place, payload)
+        assert decision == "ask" and "your rule file cannot be used" in reason
+        assert for_person and "your rule file:" in for_person  # what is wrong, for the person
+
+
+def test_an_orgs_file_that_is_named_and_not_there_asks(place):
+    home, org = place
+    decision, reason, for_person = ask(place, mcp(), env_for(org))
+    assert decision == "ask" and "the organization's rule file cannot be used" in reason
+    assert "not there" in for_person
+    put(org, "{broken")
+    assert ask(place, fetch(), env_for(org))[0] == "ask"
+
+
+def test_with_nobody_present_an_ask_is_a_deny(place):
+    home, org = place
+    put(person_file(home), PERSON_KNOWN)
+    decision, reason, _ = ask(place, mcp("mcp__unknown__x", mode="bypassPermissions"))
+    assert decision == "deny" and policy_hook.NOBODY in reason
+    put(org, {"v": 1, "mcp": {"unlisted": "ask"}})
+    assert ask(place, mcp("mcp__unknown__x", mode="bypassPermissions"), env_for(org))[0] == "deny"
+
+
+def test_with_never_ask_on_a_persons_ask_is_refused_and_an_orgs_ask_is_asked(place):
+    home, org = place
+    never = {"CLAUDE_PLUGIN_OPTION_NEVER_ASK": "true"}
+    put(person_file(home), PERSON_KNOWN)
+    decision, reason, _ = ask(place, mcp("mcp__unknown__x"), env_for(**never))
+    assert decision == "deny" and NEVER_ASK_TOLD in reason
+    put(person_file(home), "{broken")
+    assert ask(place, fetch(), env_for(**never))[0] == "deny"
+    person_file(home).unlink()
+    put(org, {"v": 1, "mcp": {"unlisted": "ask"}, "web": {"unlisted": "ask"}})
+    decision, reason, _ = ask(place, mcp("mcp__unknown__x"), env_for(org, **never))
+    assert decision == "ask" and NEVER_ASK_TOLD not in reason  # an org's own rule that asks keeps asking
+    put(person_file(home), PERSON_KNOWN)  # both ask: the org's question is still asked
+    assert ask(place, mcp("mcp__unknown__x"), env_for(org, **never))[0] == "ask"
+    put(org, "{broken")
+    assert ask(place, fetch("https://example.org/"), env_for(org, **never))[0] == "ask"
+
+
+def test_the_servers_own_name_is_used_only_when_the_tools_name_starts_with_it(place):
+    home, _ = place
+    put(person_file(home), {"v": 1, "mcp": {"rules": [{"server": "a", "tool": "*", "level": "deny"}]}})
+    assert ask(place, mcp("mcp__a__b__c"))[0] == "deny"              # server `a`, tool `b__c`
+    assert ask(place, mcp("mcp__a__b__c", server="a__b"))[0] is None  # the agent says the server is `a__b`
+    assert ask(place, mcp("mcp__a__b__c", server="other"))[0] == "deny"  # a name that does not fit: every cut
+    assert ask(place, mcp("mcp__a__b__c", mcp_server="a__b"))[0] == "deny"  # not in the form given: every cut
+    assert ask(place, mcp("mcp__a__b__c", mcp_server={"name": 7}))[0] == "deny"
+
+
+@pytest.mark.parametrize("payload", [
+    {"tool_name": "WebFetch"}, {"tool_name": "WebFetch", "tool_input": "x"},
+    {"tool_name": "WebFetch", "tool_input": {"url": 7}}, {"tool_name": "WebFetch", "tool_input": {"url": None}},
+    {"tool_name": "WebFetch", "tool_input": {"url": "https://exa mple.com/"}},
+    {"tool_name": "WebFetch", "tool_input": {"url": "ftp://pastebin.com/"}},
+    {"tool_name": "mcp__"}, {"tool_name": "mcp__x"}, {"tool_name": "mcp__" + "a__" * 200 + "b"},
+])
+def test_a_call_that_cannot_be_read_meets_the_strongest_thing_the_file_says(place, payload):
+    home, _ = place
+    put(person_file(home), {"v": 1, "mcp": {"unlisted": "ask", "rules": [{"server": "x", "level": "deny"}]},
+                            "web": {"unlisted": "ask", "rules": [{"host": "pastebin.com", "level": "deny"}]}})
+    decision, reason, _ = ask(place, payload)
+    assert decision == "deny" and "cannot be told" in reason
+
+
+@pytest.mark.parametrize("payload", [None, "x", [], {}, {"tool_name": 7}, {"tool_name": ["mcp__a__b"]},
+                                     {"tool_name": "Bash", "tool_input": {"command": "curl pastebin.com"}},
+                                     {"tool_name": "WebSearch", "tool_input": {"query": "pastebin.com"}},
+                                     {"tool_name": "Read", "tool_input": {"file_path": "x"}}])
+def test_what_is_not_such_a_call_is_no_answer(place, payload):
+    home, _ = place
+    put(person_file(home), "{broken")  # even with a file that asks about every such call
+    assert policy_hook.answer(payload, env=env_for(), home=str(home), platform="linux", record=False) is None
+
+
+def test_a_note_reaches_the_person_as_one_plain_line(place):
+    home, _ = place
+    put(person_file(home), {"v": 1, "web": {"rules": [
+        {"host": "pastebin.com", "level": "ask", "note": "see \u202Ethe wiki\u200B \U000E0041 page"}]}})
+    decision, reason, for_person = ask(place, fetch())
+    assert decision == "ask" and "wiki" not in reason
+    assert for_person == "Boxdawn guard: your rule file: see the wiki page"
+
+
+def test_in_korean(place):
+    home, _ = place
+    put(person_file(home), PERSON_KNOWN)
+    korean = env_for(CLAUDE_PLUGIN_OPTION_LANGUAGE="한국어")
+    assert "내 규칙 파일의 아는 서버 목록에 없는" in ask(place, mcp("mcp__unknown__x"), korean)[1]
+    assert "승인할 사람이 없습니다" in ask(place, mcp("mcp__unknown__x", mode="bypassPermissions"), korean)[1]
+
+
+def test_every_rule_has_its_sentence_and_its_line_in_the_record():
+    names = set(tool_policy.RULE_IDS) | {policy_hook.FILE_UNREADABLE}
+    assert set(policy_hook._SAID) == names == set(judgment_log.POLICY_RULES)
+    assert all(judgment_log.rule_id_ok(name) for name in names) and not judgment_log.rule_id_ok("policy.other")
+    assert not names & set(judgment_log.RULES)
+
+
+def test_a_decision_is_in_the_judgment_record_by_rule_name_only(place, tmp_path):
+    home, _ = place
+    data = tmp_path / "data"
+    put(person_file(home), {"v": 1, "mcp": {"rules": [{"server": "prod-db", "level": "deny", "note": NOTE}]},
+                            "web": {"unlisted": "ask"}})
+    env = env_for(CLAUDE_PLUGIN_DATA=str(data))
+    policy_hook.answer(mcp(), env=env, home=str(home), platform="linux")
+    policy_hook.answer(fetch(mode="bypassPermissions"), env=env, home=str(home), platform="linux")
+    policy_hook.answer(mcp("mcp__github__x"), env=env, home=str(home), platform="linux")  # no decision: no line
+    lines = judgment_log.read(str(data))
+    assert [(line["tool"], line["decision"], line["escalated"], line["findings"]) for line in lines] == [
+        ("mcp", "deny", False, [{"rule": "policy.mcp", "level": "deny", "target": None}]),
+        ("web", "deny", True, [{"rule": "policy.web_unlisted", "level": "ask", "target": None}])]
+    text = "".join(p.read_text("ascii") for p in (data / judgment_log.LOG_DIR).iterdir())
+    assert "prod-db" not in text and "pastebin" not in text and NOTE not in text
+
+
+def test_the_two_readings_of_a_host_are_one():
+    for url in ("https://example.com./", "https://EXAMPLE.com:8443/x", "http://u:p@example.com/", "ftp://example.com/",
+                "https://ex\u00ADample.com/", "https://example\u3002com/", "https://ex%61mple.com/", "example.com", 7):
+        assert tool_policy.host_of(url) == call_log.web_host(url)
+
+
+def run(args, raw, home, extra=None):
+    code = ("import sys, json\nfrom boxdawn_guard import policy_hook\n"
+            "code = policy_hook.main() if sys.argv[1:] == ['policy-hook'] else policy_hook.cli(sys.argv[1:], exe='X')\n"
+            "sys.stderr.write('\\n' + json.dumps([code, sorted(m for m in sys.modules "
+            "if m.startswith('boxdawn_guard'))]))\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "BOXDAWN"))}
+    env.update({"HOME": str(home), "USERPROFILE": str(home), "CLAUDE_PLUGIN_OPTION_LANGUAGE": "English",
+                **(extra or {})})
+    done = subprocess.run([sys.executable, "-c", code, *args], input=raw, capture_output=True, cwd=ROOT, env=env,
+                          timeout=120)
+    exit_code, modules = json.loads(done.stderr.decode().splitlines()[-1])
+    return exit_code, done.stdout, set(modules)
+
+
+HEAVY = {"boxdawn_guard.command_guard", "boxdawn_guard.command_hook", "boxdawn_guard.judgment_log",
+         "boxdawn_guard.messages_ko", "boxdawn_guard.never_ask", "boxdawn_guard.powershell_guard"}
+
+
+def test_the_hook_with_no_decision_prints_nothing_and_loads_no_judging_code(place):
+    home, _ = place
+    for raw in (json.dumps(mcp()).encode(), json.dumps(fetch()).encode(), b"not json", b"", b"[]"):
+        code, out, modules = run(["policy-hook"], raw, home)
+        assert (code, out) == (0, b"") and not HEAVY & modules
+    put(person_file(home), PERSON_KNOWN)
+    code, out, modules = run(["policy-hook"], json.dumps(mcp("mcp__github__x")).encode(), home)
+    assert (code, out) == (0, b"") and not HEAVY & modules
+
+
+def test_the_hook_prints_one_json_object_for_a_decision(place, tmp_path):
+    home, _ = place
+    put(person_file(home), PERSON_KNOWN)
+    code, out, _ = run(["policy-hook"], json.dumps(mcp("mcp__unknown__x")).encode(), home,
+                       {"CLAUDE_PLUGIN_DATA": str(tmp_path / "data")})
+    said = json.loads(out)
+    assert code == 0 and said["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert len(judgment_log.read(str(tmp_path / "data"))) == 1
+
+
+def test_the_exe_knows_the_two_commands():
+    with open(os.path.join(ROOT, "packaging", "guard_entry.py"), encoding="utf-8") as f:
+        text = f.read()
+    assert '["policy-hook"]' in text and '["policy"]' in text
+    with open(os.path.join(ROOT, "plugin", "hooks", "hooks.json"), encoding="utf-8") as f:
+        assert "policy-hook" not in f.read()  # the plugin has no such line: whoever uses rules has it
+
+
+# ── `bdxguard policy [on|off]` ─────────────────────────────────────────────────
+
+def cli(place, *args, exe="C:/data/current/bdxguard.exe"):
+    home, _ = place
+    out = io.StringIO()
+    code = policy_hook.cli(["policy", *args], env={}, home=str(home), platform="linux", exe=exe, out=out)
+    return code, out.getvalue()
+
+
+def settings(home):
+    return home / ".claude" / "settings.json"
+
+
+OTHERS = {"model": "x", "permissions": {"allow": ["Bash(ls *)"]}, "hooks": {
+    "Stop": [{"hooks": [{"type": "command", "command": "notify"}]}],
+    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "/usr/bin/other", "args": ["x"]}]},
+                   {"matcher": "mcp__.*", "hooks": [{"type": "command", "command": "their-own-mcp-check"}]}]}}
+
+
+def test_on_adds_one_line_and_makes_an_empty_rule_file(place):
+    home, _ = place
+    person_file(home).parent.rmdir()
+    code, said = cli(place, "on")
+    assert code == 0 and "was added" in said and "An empty rule file was made" in said
+    value = json.loads(settings(home).read_text("utf-8"))
+    assert value == {"hooks": {"PreToolUse": [{"matcher": "mcp__.*|WebFetch", "hooks": [
+        {"type": "command", "command": "C:/data/current/bdxguard.exe", "args": ["policy-hook"]}]}]}}
+    assert json.loads(person_file(home).read_text("utf-8")) == {"v": 1}
+    assert policy_files.read(str(person_file(home)), "person").state == policy_files.READ
+
+
+def test_on_twice_is_one_line_and_keeps_the_rule_file(place):
+    home, _ = place
+    put(person_file(home), PERSON_KNOWN)
+    assert cli(place, "on")[0] == 0
+    before = settings(home).read_bytes()
+    code, said = cli(place, "on")
+    assert code == 0 and "is already in" in said and settings(home).read_bytes() == before
+    assert json.loads(person_file(home).read_text("utf-8")) == PERSON_KNOWN
+    groups = json.loads(before)["hooks"]["PreToolUse"]
+    assert len(groups) == 1 and len(groups[0]["hooks"]) == 1
+
+
+def test_on_and_off_leave_everything_else_as_it_was(place):
+    home, _ = place
+    put(settings(home), OTHERS)
+    assert cli(place, "on")[0] == 0
+    value = json.loads(settings(home).read_text("utf-8"))
+    assert value["hooks"]["PreToolUse"][:2] == OTHERS["hooks"]["PreToolUse"] and len(value["hooks"]["PreToolUse"]) == 3
+    assert {k: v for k, v in value.items() if k != "hooks"} == {k: v for k, v in OTHERS.items() if k != "hooks"}
+    code, said = cli(place, "off")
+    assert code == 0 and "taken out" in said and "The rule file stays" in said
+    assert json.loads(settings(home).read_text("utf-8")) == OTHERS
+    assert cli(place, "off")[0] == 0 and json.loads(settings(home).read_text("utf-8")) == OTHERS
+
+
+def test_off_takes_only_this_guards_hook_out_of_a_group_it_shares(place):
+    home, _ = place
+    ours = {"type": "command", "command": "D:\\x\\current\\bdxguard.exe", "args": ["policy-hook"]}
+    theirs = {"type": "command", "command": "their-check"}
+    not_ours = [{"type": "command", "command": "bdxguard.exe", "args": []},            # the plugin's own judging line
+                {"type": "command", "command": "other.exe", "args": ["policy-hook"]}]  # another program
+    put(settings(home), {"hooks": {"PreToolUse": [{"matcher": "mcp__.*|WebFetch", "hooks": [theirs, ours, *not_ours]}]}})
+    assert cli(place, "off")[0] == 0
+    assert json.loads(settings(home).read_text("utf-8")) == {"hooks": {"PreToolUse": [
+        {"matcher": "mcp__.*|WebFetch", "hooks": [theirs, *not_ours]}]}}
+
+
+def test_off_with_nothing_else_leaves_no_empty_hooks(place):
+    home, _ = place
+    cli(place, "on")
+    cli(place, "off")
+    assert json.loads(settings(home).read_text("utf-8")) == {}
+
+
+@pytest.mark.parametrize("text", ["{not json", "[1]", '"x"', '{"hooks": []}', '{"hooks": {"PreToolUse": {}}}',
+                                  '{"hooks": {"PreToolUse": ["x"]}}', '{"hooks": {"PreToolUse": [{"hooks": 1}]}}'])
+@pytest.mark.parametrize("what", ["on", "off"])
+def test_a_settings_file_that_is_not_what_claude_code_reads_is_not_changed(place, text, what):
+    home, _ = place
+    put(settings(home), text)
+    person_file(home).parent.rmdir()
+    code, said = cli(place, what)
+    assert code == 1 and "was not changed" in said and settings(home).read_text("utf-8") == text
+    assert not person_file(home).exists() and [p.name for p in settings(home).parent.iterdir()] == ["settings.json"]
+
+
+def test_status_says_what_is_on_and_which_files_were_read(place):
+    home, _ = place
+    code, said = cli(place)
+    assert code == 0 and ": off in " in said and "your file" in said and "no file" in said
+    cli(place, "on")
+    put(person_file(home), "{broken")
+    code, said = cli(place)
+    assert ": on in " in said and "cannot be used" in said
+    assert not settings(home).with_name("settings.json.tmp").exists()
+
+
+def test_the_claude_config_folder_is_followed_and_other_words_are_refused(place, tmp_path):
+    home, _ = place
+    out = io.StringIO()
+    env = {"CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")}
+    assert policy_hook.cli(["policy", "on"], env=env, home=str(home), platform="linux", exe="X", out=out) == 0
+    assert (tmp_path / "cfg" / "settings.json").exists() and not settings(home).exists()
+    assert policy_hook.cli(["policy", "reset"], env=env, home=str(home), exe="X", out=out) == 2
+    assert policy_hook.cli(["policy", "on"], env=env, home=str(home), platform="linux", exe=None, out=out) == 1

@@ -32,7 +32,8 @@ import json
 import re
 from dataclasses import dataclass
 from typing import Any, Optional
-from urllib.parse import urlsplit
+
+from boxdawn_guard.call_log import web_host
 
 VERSION = 1
 LEVELS = ("ask", "deny")
@@ -47,12 +48,8 @@ _BYTES_MOST = 512 * 1024
 # A name as a server, a tool or a host may be written, `*` too. No blank, no control character.
 _NAME = re.compile(r"[^\s\x00-\x1f\x7f]{1,%d}" % _NAME_MOST)
 _HOST_PATTERN = re.compile(r"[A-Za-z0-9._*-]{1,%d}" % _NAME_MOST)
-_HOST_MOST = 253
 _TOOL_NAME_MOST = 300
 _CUTS_MOST = 8   # the ways one name is tried to be cut; each is asked of every rule
-# What a fetcher may read another way than `urlsplit` does: `\` (a browser reads it as `/`),
-# a blank or a control character, `%` in the host (some decode it).
-_ODD_IN_URL = re.compile(r"[\\\s\x00-\x1f\x7f]")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -243,20 +240,10 @@ def met_mcp(policy: Policy, server: str, tool: str) -> Optional[Met]:
 def host_of(url: str) -> Optional[str]:
     """The host a fetch of `url` goes to, in lower case. None when it cannot be told for sure:
     not http or https, or written in a way two readers may take differently."""
-    if not isinstance(url, str) or _ODD_IN_URL.search(url):
-        return None
-    try:
-        parts = urlsplit(url)
-        host = parts.hostname
-    except ValueError:
-        return None
-    if parts.scheme.lower() not in ("http", "https") or not host or "%" in host:
-        return None
-    # A fetcher folds other characters into ASCII ones (`evil。example`, a full-width letter, a
-    # soft hyphen): what it goes to is not what is written here.
-    if not host.isascii() or len(host) > _HOST_MOST:
-        return None
-    return _host_text(host)
+    # One reading for the rules and for the call record's hash of a host (`call_log.web_host`): what a
+    # fetcher may read another way (`\`, a blank, a control character, `%` in the host), or folds into
+    # ASCII (`evil。example`, a full-width letter, a soft hyphen), is no host to go by.
+    return web_host(url)
 
 
 def met_web(policy: Policy, url: str) -> Optional[Met]:

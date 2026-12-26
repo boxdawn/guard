@@ -23,8 +23,26 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from boxdawn_guard.block_log import _BUILD_ID, LEVELS, TOOLS, _build_id, _open_append
-from boxdawn_guard.command_guard import CUSTOM_RULE_ID, TARGETS, Verdict, rule_id_ok
+from boxdawn_guard import block_log
+from boxdawn_guard.block_log import _BUILD_ID, LEVELS, _build_id, _open_append
+from boxdawn_guard.command_guard import CUSTOM_RULE_ID, TARGETS, Verdict, rule_id_ok as _guard_rule_ok
+
+# Here, and not in what is sent (`block_log`): a connected server's tool and a fetch, judged by a rule file.
+TOOLS = block_log.TOOLS | {"mcp", "web"}
+# The rule files' own names (`tool_policy.RULE_IDS`), with what each says.
+POLICY_RULES = {
+    "policy.mcp": "a rule file's rule about a connected server's tool",
+    "policy.mcp_unlisted": "a connected server that a rule file's known servers do not name",
+    "policy.mcp_unreadable": "a tool whose server cannot be told from its name, with rules for servers in a rule file",
+    "policy.web": "a rule file's rule about a host fetched from",
+    "policy.web_unlisted": "a host that a rule file's known hosts do not name",
+    "policy.web_unreadable": "an address whose host cannot be told for sure, with rules for hosts in a rule file",
+    "policy.file_unreadable": "a rule file that is there and cannot be used",
+}
+
+
+def rule_id_ok(rule: str) -> bool:
+    return _guard_rule_ok(rule) or rule in POLICY_RULES
 
 LOG_VERSION = 1
 WENT_ON = "went_on"  # would have been asked about; went on, as `never_ask` is on
@@ -246,7 +264,7 @@ def _level(line: dict, finding: dict) -> str:
 def _about(rule: str) -> str:
     if CUSTOM_RULE_ID.fullmatch(rule):
         return "one of your own rules"
-    return RULES.get(rule, "")
+    return RULES.get(rule) or POLICY_RULES.get(rule, "")
 
 
 def _when(t: int) -> str:

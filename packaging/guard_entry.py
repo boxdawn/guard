@@ -36,6 +36,15 @@ if sys.argv[1:2] == ["definitions"]:
     from boxdawn_guard.definitions_seen import main
     sys.exit(main())
 
+if sys.argv[1:2] == ["policy-hook"]:
+    # PreToolUse for `mcp__.*|WebFetch`, from managed settings or a person's own (`policy on`): the rule files.
+    from boxdawn_guard.policy_hook import main
+    sys.exit(main())
+
+if sys.argv[1:2] == ["policy"]:
+    from boxdawn_guard.policy_hook import cli
+    sys.exit(cli(sys.argv[1:]))
+
 if sys.argv[1:2] == ["log"]:
     from boxdawn_guard.judgment_log import _cli
     sys.exit(_cli(sys.argv[1:]))
