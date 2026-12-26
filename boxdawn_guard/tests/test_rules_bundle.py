@@ -218,7 +218,7 @@ def test_fetch_removes_the_stored_bundle_when_the_key_is_refused(server, tmp_pat
 def test_fetch_keeps_the_stored_bundle_when_unreachable(tmp_path):
     _store(tmp_path, bundle(stricter()))
     result = fetch("bdk_test", str(tmp_path), url="http://127.0.0.1:9/guard/rules", now=NOW,
-                   public_keys=KEYS, timeout=2)
+                   public_keys=KEYS, timeout=0.3)
     assert result.startswith("unreachable")
     assert (tmp_path / "rules.json").exists()
 

@@ -174,7 +174,7 @@ def test_an_unreachable_server_keeps_the_record(tmp_path):
     v = Verdict("deny", (), (Finding("rm.outside", "deny", "outside"),))
     assert block_log.record(str(tmp_path), v, tool="Bash", exp=1, now=NOW)
     rules_bundle.fetch("bdk_test", str(tmp_path), url="http://127.0.0.1:9/guard/rules",
-                       timeout=2, public_keys=KEYS)
+                       timeout=0.3, public_keys=KEYS)
     assert len(_lines(tmp_path)) == 1
 
 
