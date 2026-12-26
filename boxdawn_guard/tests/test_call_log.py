@@ -205,6 +205,46 @@ def test_off_writes_nothing_and_no_folder_never_raises(tmp_path, monkeypatch):
     assert not call_log.record(str(tmp_path), call("Bash", {}), now=NOW) and not lines(tmp_path)
 
 
+def test_the_summary_says_that_the_record_is_off_where_no_setting_is_given(tmp_path, monkeypatch):
+    # A hook is given the plugin's settings; the summary, run from a shell, is not.
+    data = str(tmp_path)
+    assert call_log.record(data, call("Bash", {}), now=NOW) and not (tmp_path / call_log.CALLS_OFF).exists()
+    assert "turned off" not in call_log.show(data)
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_CALL_LOG", "false")
+    assert not call_log.record(data, call("Bash", {}), now=NOW)  # the hook, with the record turned off
+    assert (tmp_path / call_log.CALLS_OFF).read_bytes() == b""
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_CALL_LOG")  # the summary's shell
+    text = call_log.show(data)
+    assert "The record is turned off (`call_log`): nothing new is written" in text and "1 calls" in text
+    assert call_log.record(data, call("Bash", {}), now=NOW)  # the hook again, turned on
+    assert not (tmp_path / call_log.CALLS_OFF).exists() and "turned off" not in call_log.show(data)
+
+
+def test_a_session_started_with_the_record_off_says_so_before_any_call(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_CALL_LOG", "false")
+    assert call_log.notice(str(tmp_path), False) is None
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_CALL_LOG")
+    text = call_log.show(str(tmp_path))
+    assert "The record is turned off (`call_log`)." in text and "Nothing recorded yet" not in text
+    assert not (tmp_path / call_log.LOG_DIR).exists()
+    said, keep_it = call_log.notice(str(tmp_path), False)  # the next session, turned on
+    assert "a record of the agent's tool calls is kept" in said and not (tmp_path / call_log.CALLS_OFF).exists()
+    assert "Nothing recorded yet" in call_log.show(str(tmp_path))
+
+
+def test_marking_the_record_off_makes_no_folder_and_never_raises(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_CALL_LOG", "false")
+    for data in (None, str(tmp_path / "none"), str(tmp_path / "file" / "under")):
+        call_log.keep_off(data)
+        call_log.record(data, call("Bash", {}), now=NOW)
+    assert not (tmp_path / "none").exists() and "turned off" in call_log.show(None)
+    (tmp_path / call_log.CALLS_OFF).mkdir()  # something else has the name
+    call_log.keep_off(str(tmp_path))
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_CALL_LOG")
+    call_log.keep_off(str(tmp_path))  # cannot be taken away as a file: left, and nothing raises
+    assert call_log.record(str(tmp_path), call("Bash", {}), now=NOW)
+
+
 def test_old_day_files_go_when_a_new_day_starts(tmp_path):
     folder = tmp_path / call_log.LOG_DIR
     folder.mkdir()
@@ -267,6 +307,12 @@ def test_the_summary_command(tmp_path):
     call_log.record(str(tmp_path), call("Bash", {}), now=NOW)
     code, out, modules = run(["calls"], b"", tmp_path)
     assert code == 0 and b"1 calls" in out and "command_guard" not in modules
+    # Turned off: the hook is given the setting, the summary's shell is not.
+    code, out, _ = run(["record"], json.dumps(call("Bash", {})).encode(), tmp_path,
+                       {"CLAUDE_PLUGIN_OPTION_CALL_LOG": "false"})
+    assert (code, out) == (0, b"") and len(lines(tmp_path)) == 1
+    code, out, _ = run(["calls"], b"", tmp_path)
+    assert code == 0 and b"The record is turned off (`call_log`): nothing new is written" in out and b"1 calls" in out
 
 
 # Claude Code's built-in tools, from the names its hooks reference gives for a `PreToolUse` matcher

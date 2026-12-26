@@ -21,6 +21,10 @@ That the record is kept is said once for a data folder, at a session's start (`n
 screen says so. `TOLD_FILE` in the data folder keeps that it was said, written after the line is out.
 Only Claude Code's manifest (`plugin/hooks/hooks.json`) has the line that says it, and the lines that
 record: the manifests the other agents read (Factory Droid's, Antigravity's, the desktop's) have neither.
+
+Only a hook is given the plugin's settings: `bdxguard calls`, run from a shell, is not. So the hooks
+keep an empty `CALLS_OFF` file in the data folder while the record is turned off (`keep_off`: at a
+session's start and at each call) and the summary reads that.
 """
 from __future__ import annotations
 
@@ -36,6 +40,7 @@ LOG_VERSION = 1
 LOG_DIR = "calls"
 SALT_FILE, SALT_BYTES = "call_salt", 32
 TOLD_FILE = "call_log_told"  # empty: the line that says this record is kept was said
+CALLS_OFF = "calls-off"  # empty: the record was turned off when a hook last ran
 AGENT_HOST = "claude"  # the agent whose hook writes the line: this plugin's manifest is Claude Code's
 HOST_MOST = 253
 KEEP_DAYS = 30
@@ -64,6 +69,28 @@ def enabled() -> bool:
     return (os.environ.get("CLAUDE_PLUGIN_OPTION_CALL_LOG") or "").lower() not in ("false", "0", "no")
 
 
+def keep_off(data_dir: str | None) -> None:
+    """For the hooks: `CALLS_OFF` is in the data folder while the record is turned off, and is not
+    while it is on. Never raises."""
+    try:
+        mark = Path(data_dir) / CALLS_OFF
+        if enabled():
+            if mark.exists():
+                mark.unlink()
+        elif mark.parent.is_dir() and not mark.exists():
+            mark.write_bytes(b"")
+    except Exception:  # noqa: BLE001 - see the module docstring
+        pass
+
+
+def is_off(data_dir: str | None) -> bool:
+    """Whether the record is turned off, as far as can be told from here (see the module docstring)."""
+    try:
+        return not enabled() or (Path(data_dir) / CALLS_OFF).exists()
+    except Exception:  # noqa: BLE001
+        return not enabled()
+
+
 def _name(value) -> str | None:
     return value if isinstance(value, str) and _NAME.fullmatch(value) else None
 
@@ -85,7 +112,10 @@ def notice(data_dir: str | None, korean: bool):
     """The line that says this record is kept, and the function that keeps that it was said (to run once
     the line is out: stopped before, the next session's start says it again). None when it was said, when
     the record is turned off, or with no data folder. Never raises."""
-    if not data_dir or not enabled():
+    if not data_dir:
+        return None
+    keep_off(data_dir)
+    if not enabled():
         return None
     told = Path(data_dir) / TOLD_FILE
     try:
@@ -265,7 +295,10 @@ def _build_id(data_dir: str) -> str | None:
 def record(data_dir: str | None, payload, *, now: float | None = None) -> bool:
     """Append this call's line; True when one was written. Never raises."""
     try:
-        if not data_dir or not enabled():
+        if not data_dir:
+            return False
+        keep_off(data_dir)
+        if not enabled():
             return False
         now = time.time() if now is None else now
         if entry(payload, now=now) is None:
@@ -332,8 +365,11 @@ def show(data_dir: str | None) -> str:
     out = [f"Boxdawn guard: tool calls recorded on this machine, last {KEEP_DAYS} days.",
            "No command, path, address or result text is kept: only which tool, when, and a few facts about the call.",
            ""]
+    off = is_off(data_dir)
     if not lines:
-        return "\n".join(out + ["Nothing recorded yet." if enabled() else "The record is turned off (`call_log`).", ""])
+        return "\n".join(out + ["The record is turned off (`call_log`)." if off else "Nothing recorded yet.", ""])
+    if off:
+        out += ["The record is turned off (`call_log`): nothing new is written. These were recorded before.", ""]
     kinds = Counter(line["kind"] for line in lines)
     out.append(f"{len(lines)} calls")
     for kind, n in kinds.most_common():
