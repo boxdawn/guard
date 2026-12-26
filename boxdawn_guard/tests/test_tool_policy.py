@@ -8,7 +8,7 @@ import json
 import pytest
 
 from boxdawn_guard import tool_policy
-from boxdawn_guard.tool_policy import Met, PolicyError, host_of, mcp_names, met_mcp, met_web, parse, strongest
+from boxdawn_guard.tool_policy import Met, PolicyError, host_of, mcp_splits, met_mcp, met_mcp_name, met_web, parse, strongest
 
 FILE = {
     "v": 1,
@@ -60,13 +60,57 @@ def test_a_file_that_says_nothing_about_a_kind_of_call_meets_nothing():
 
 
 @pytest.mark.parametrize("name, want", [
-    ("mcp__github__create_issue", ("github", "create_issue")),
-    ("mcp__plugin_claude-platform_docs__get_doc", ("plugin_claude-platform_docs", "get_doc")),
-    ("mcp__a__b__c", ("a", "b__c")),
-    ("Bash", None), ("mcp__", None), ("mcp__server", None), ("mcp____x", None),
+    ("mcp__github__create_issue", [("github", "create_issue")]),
+    ("mcp__plugin_claude-platform_docs__get_doc", [("plugin_claude-platform_docs", "get_doc")]),
+    ("mcp__a__b__c", [("a", "b__c"), ("a__b", "c")]),
+    ("Bash", []), ("mcp__", []), ("mcp__server", []), ("mcp____x", []), ("mcp__x__", []), (None, []), (7, []),
 ])
-def test_the_server_and_the_tool_in_a_tools_name(name, want):
-    assert mcp_names(name) == want
+def test_every_server_and_tool_a_tools_name_may_stand_for(name, want):
+    assert mcp_splits(name) == want
+
+
+def test_a_name_that_can_be_cut_two_ways_meets_the_strongest_of_both():
+    # Server `github__evil` must not pass as the known server `github`.
+    assert met_mcp_name(policy(), "mcp__github__evil__run").rule == "policy.mcp_unlisted"
+    assert met_mcp_name(policy(), "mcp__github__create_issue") is None
+    one = parse('{"v": 1, "mcp": {"rules": [{"server": "a__b", "level": "deny"}]}}')
+    assert level(met_mcp_name(one, "mcp__a__b__c")) == "deny"
+    assert met_mcp_name(one, "Bash") is None and met_mcp_name(one, None) is None
+
+
+def test_with_the_servers_own_name_from_the_agent_the_name_is_cut_there():
+    assert met_mcp_name(policy(), "mcp__github__evil__run", server="github") is None
+    assert met_mcp_name(policy(), "mcp__github__evil__run", server="github__evil").rule == "policy.mcp_unlisted"
+    # A server name that is not the start of the tool's name is not believed.
+    assert met_mcp_name(policy(), "mcp__notion__search", server="github").rule == "policy.mcp_unlisted"
+
+
+def test_no_pattern_makes_matching_slow():
+    import time
+    slow = parse(json.dumps({"v": 1, "web": {"rules": [{"host": "*a" * 60 + "*b", "level": "ask"}]},
+                             "mcp": {"rules": [{"server": "*a" * 60 + "*b", "tool": "*a" * 60 + "*b", "level": "ask"}]}}))
+    start = time.perf_counter()
+    assert met_web(slow, "https://" + "a" * 240 + ".test/") is None
+    assert met_mcp(slow, "a" * 5000, "a" * 5000) is None
+    assert time.perf_counter() - start < 0.5
+
+
+@pytest.mark.parametrize("pattern, name, want", [
+    ("*", "", True), ("*", "x", True), ("a*", "a", True), ("*a", "ba", True), ("a*a", "a", False), ("a*a", "aa", True),
+    ("a*b*c", "abc", True), ("a*b*c", "axxbxxc", True), ("a*b*c", "acb", False), ("*ab*ab*", "abab", True),
+    ("*ab*ab*", "aba", False), ("a**b", "ab", True), ("x", "x", True), ("x", "X", False), ("a*b", "a\nb", True),
+])
+def test_the_star(pattern, name, want):
+    assert tool_policy._fits(pattern, name) is want
+
+
+def test_a_host_named_in_a_rule_is_also_every_host_under_it():
+    one = parse('{"v": 1, "web": {"known": ["good.example"], "unlisted": "ask", "rules": [{"host": "evil.example", "level": "deny"}]}}')
+    assert level(met_web(one, "https://www.evil.example/")) == "deny"
+    assert level(met_web(one, "https://a.b.evil.example/")) == "deny"
+    assert level(met_web(one, "https://notevil.example/")) == "ask"
+    assert met_web(one, "https://docs.good.example/") is None
+    assert level(met_web(one, "https://good.example.evil.org/")) == "ask"
 
 
 @pytest.mark.parametrize("name", ["a[1]", "a?b", "a.b", "a+b", "(x)"])
@@ -103,6 +147,10 @@ ODD_URLS = [
     "https://paste%62in.com/x", "https://pastebin.com /x", "https://pastebin.com\t/x", "https://pastebin.com\n.example.com/",
     "//pastebin.com/x", "pastebin.com/x", "ftp://pastebin.com/x", "file:///etc/passwd", "javascript:fetch('//pastebin.com')",
     "https:///x", "https://", "", "https://[::1/x",
+    # Characters a fetcher folds into ASCII ones: it goes to pastebin.com.
+    "https://pastebin\u3002com/x", "https://pastebin\uff0ecom/x", "https://\uff50astebin.com/x",
+    "https://paste\u00adbin.com/x", "https://paste\u200bbin.com/x", "https://b\u00fccher.de/",
+    "https://" + "a" * 254 + "/",
 ]
 
 
@@ -158,6 +206,15 @@ REFUSED = [
     '{"v": 1, "mcp": {"rules": [{"server": "x", "level": "deny", "note": "two\\nlines"}]}}',
     '{"v": 1, "web": {"rules": [{"host": "x.com", "level": "deny", "tool": "*"}]}}',
     '{"v": 1, "web": {"rules": [{"server": "x.com", "level": "deny"}]}}',
+    # A host that would be read and never met.
+    '{"v": 1, "web": {"rules": [{"host": "https://x.com", "level": "deny"}]}}',
+    '{"v": 1, "web": {"rules": [{"host": "x.com:443", "level": "deny"}]}}',
+    '{"v": 1, "web": {"rules": [{"host": "x.com/", "level": "deny"}]}}',
+    '{"v": 1, "web": {"rules": [{"host": "b\\u00fccher.de", "level": "deny"}]}}',
+    '{"v": 1, "web": {"known": ["x.com/path"]}}', '{"v": 1, "web": {"known": ["[::1]"]}}',
+    # A key written twice.
+    '{"v": 1, "v": 1}', '{"v": 1, "web": {}, "web": {}}',
+    '{"v": 1, "mcp": {"rules": [{"server": "x", "level": "deny", "level": "ask"}]}}',
 ]
 
 

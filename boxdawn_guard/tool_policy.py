@@ -20,9 +20,11 @@ The file, as JSON:
      "web": {"known": ["*.example.com"], "unlisted": "ask",
              "rules": [{"host": "pastebin.com", "level": "deny"}]}}
 
-`*` in a name stands for any run of characters; no other character is special. In a host, `*.x.com`
-is every host under `x.com` and not `x.com` itself. `unlisted` is what a server or a host gets that
-`known` does not name. Every part may be left out.
+`*` in a name stands for any run of characters; no other character is special. A host is the name
+alone, in ASCII, and stands for itself and every host under it (`x.com` is also `www.x.com`);
+`*.x.com` is only the hosts under it. A host written with other characters, or an address in
+brackets, is met by no rule by name: the first cannot be told for sure, the second is unlisted.
+`unlisted` is what a server or a host gets that `known` does not name. Every part may be left out.
 """
 from __future__ import annotations
 
@@ -44,7 +46,8 @@ _NOTE_MOST = 300
 _BYTES_MOST = 512 * 1024
 # A name as a server, a tool or a host may be written, `*` too. No blank, no control character.
 _NAME = re.compile(r"[^\s\x00-\x1f\x7f]{1,%d}" % _NAME_MOST)
-_MCP_TOOL = re.compile(r"mcp__(.+?)__(.+)", re.DOTALL)
+_HOST_PATTERN = re.compile(r"[A-Za-z0-9._*-]{1,%d}" % _NAME_MOST)
+_HOST_MOST = 253
 # What a fetcher may read another way than `urlsplit` does: `\` (a browser reads it as `/`),
 # a blank or a control character, `%` in the host (some decode it).
 _ODD_IN_URL = re.compile(r"[\\\s\x00-\x1f\x7f]")
@@ -91,7 +94,9 @@ def parse(text: str) -> Policy:
     if len(text.encode("utf-8", "surrogatepass")) > _BYTES_MOST:
         raise PolicyError("the rule file is too large")
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_no_key_twice)
+    except PolicyError:
+        raise
     except (ValueError, RecursionError) as e:
         raise PolicyError(f"the rule file is not JSON: {e}") from None
     top = _object(data, "the rule file", {"v", "mcp", "web"})
@@ -99,6 +104,15 @@ def parse(text: str) -> Policy:
         raise PolicyError(f"`v` must be {VERSION}")
     return Policy(mcp=_part(top.get("mcp"), "mcp", "server", tool=True),
                   web=_part(top.get("web"), "web", "host", tool=False))
+
+
+def _no_key_twice(pairs: list) -> dict:
+    """A key written twice (`"level": "deny", "level": "ask"`) reads as the last one, and the
+    person who wrote the file may have meant the first."""
+    made = dict(pairs)
+    if len(made) != len(pairs):
+        raise PolicyError("the rule file has a key written twice in one object")
+    return made
 
 
 def _object(value: Any, what: str, keys: set) -> dict:
@@ -123,7 +137,7 @@ def _part(value: Any, what: str, name_key: str, *, tool: bool) -> Part:
     rules = part.get("rules", [])
     if not isinstance(rules, list) or len(rules) > _RULES_MOST:
         raise PolicyError(f"`{what}.rules` must be a list of at most {_RULES_MOST} rules")
-    fold = (lambda s: s) if tool else _host_text
+    fold = (lambda s: s) if tool else _host_pattern
     return Part(known=tuple(fold(_name(n, f"`{what}.known`")) for n in known), unlisted=unlisted,
                 rules=tuple(_rule(r, what, name_key, tool, fold) for r in rules))
 
@@ -150,16 +164,55 @@ def _host_text(host: str) -> str:
     return host.lower().rstrip(".")
 
 
+def _host_pattern(host: str) -> str:
+    """A host as a rule may name it: the name alone, in ASCII (an IDN in its `xn--` spelling).
+    `https://x.com`, `x.com:443` and `x.com/` would be read and never met, so they are refused."""
+    if not _HOST_PATTERN.fullmatch(host):
+        raise PolicyError(f"a host in a rule must be a name alone (letters, digits, `.`, `-`, `_`, `*`): {host[:40]!r}")
+    return _host_text(host)
+
+
 def _fits(pattern: str, name: str) -> bool:
-    """`*` is any run of characters. Nothing else is special: a server may be named `a[1]`."""
-    return re.fullmatch(".*".join(map(re.escape, pattern.split("*"))), name, re.DOTALL) is not None
+    """`*` is any run of characters. Nothing else is special: a server may be named `a[1]`.
+    Each piece is looked for once, left to right: no pattern makes this slow."""
+    pieces = pattern.split("*")
+    if len(pieces) == 1:
+        return pattern == name
+    first, last = pieces[0], pieces[-1]
+    if len(name) < len(first) + len(last) or not name.startswith(first) or not name.endswith(last):
+        return False
+    at, end = len(first), len(name) - len(last)
+    for piece in pieces[1:-1]:
+        spot = name.find(piece, at, end)
+        if spot < 0:
+            return False
+        at = spot + len(piece)
+    return True
 
 
-def mcp_names(tool_name: str) -> Optional[tuple[str, str]]:
-    """The server and the tool in `mcp__<server>__<tool>`, the name an agent gives such a tool.
-    The first `__` after the server ends it; where the agent names the server by itself, use that."""
-    m = _MCP_TOOL.fullmatch(tool_name)
-    return (m.group(1), m.group(2)) if m else None
+def _host_fits(pattern: str, host: str) -> bool:
+    """A host named in a rule is that host and every host under it."""
+    return _fits(pattern, host) or _fits("*." + pattern, host)
+
+
+def mcp_splits(tool_name: Any) -> list[tuple[str, str]]:
+    """Every server and tool that `mcp__<server>__<tool>`, the name an agent gives such a tool, may
+    stand for: `mcp__a__b__c` is tool `b__c` of server `a` or tool `c` of server `a__b`."""
+    if not isinstance(tool_name, str) or not tool_name.startswith("mcp__"):
+        return []
+    rest = tool_name[len("mcp__"):]
+    return [(rest[:i], rest[i + 2:]) for i in range(1, len(rest) - 2) if rest.startswith("__", i)]
+
+
+def met_mcp_name(policy: Policy, tool_name: Any, server: Optional[str] = None) -> Optional[Met]:
+    """What a call to the tool named `tool_name` meets. With the server's own name from the agent
+    (`server`), that server; without, every way the name can be cut, and the strongest answer."""
+    splits = mcp_splits(tool_name)
+    if server:
+        prefix = f"mcp__{server}__"
+        if isinstance(tool_name, str) and tool_name.startswith(prefix) and len(tool_name) > len(prefix):
+            splits = [(server, tool_name[len(prefix):])]
+    return strongest(*(met_mcp(policy, s, t) for s, t in splits))
 
 
 def met_mcp(policy: Policy, server: str, tool: str) -> Optional[Met]:
@@ -183,6 +236,10 @@ def host_of(url: str) -> Optional[str]:
         return None
     if parts.scheme.lower() not in ("http", "https") or not host or "%" in host:
         return None
+    # A fetcher folds other characters into ASCII ones (`evil。example`, a full-width letter, a
+    # soft hyphen): what it goes to is not what is written here.
+    if not host.isascii() or len(host) > _HOST_MOST:
+        return None
     return _host_text(host)
 
 
@@ -194,8 +251,8 @@ def met_web(policy: Policy, url: str) -> Optional[Met]:
     if host is None:
         levels = [r.level for r in part.rules] + ([part.unlisted] if part.unlisted else [])
         return Met(max(levels, key=_STRENGTH.__getitem__), "policy.web_unreadable") if levels else None
-    found = [Met(r.level, "policy.web", r.note) for r in part.rules if _fits(r.name, host)]
-    if part.unlisted and not any(_fits(k, host) for k in part.known):
+    found = [Met(r.level, "policy.web", r.note) for r in part.rules if _host_fits(r.name, host)]
+    if part.unlisted and not any(_host_fits(k, host) for k in part.known):
         found.append(Met(part.unlisted, "policy.web_unlisted"))
     return strongest(*found)
 

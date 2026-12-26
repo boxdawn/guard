@@ -1,23 +1,26 @@
 """Where the rule files of `tool_policy` are, and reading them.
 
-Two files, the same shape. The org's sits where a person without administrator rights cannot
-write, so neither can an agent running as that person:
+The org's file sits where a person without administrator rights cannot write, so neither can an
+agent running as that person:
 
-    Windows   %ProgramFiles%\\Boxdawn\\guard\\policy.json
+    Windows   <Program Files>\\Boxdawn\\guard\\policy.json
     macOS     /Library/Application Support/Boxdawn/guard/policy.json
     Linux     /etc/boxdawn-guard/policy.json
 
-or wherever `BOXDAWN_GUARD_ORG_POLICY` names, for an org that sets it from settings its people
-cannot change (managed settings). The person's own is `~/.boxdawn-guard/policy.json`.
+An org may name one more with `BOXDAWN_GUARD_ORG_POLICY`, from settings its people cannot change
+(managed settings). The named file is read as well as the one in the fixed place, never in its
+stead: an agent that can set the hook's environment (a project's settings) can name a file, and a
+file of no rules must not stand for the org's. For the same reason the Program Files folder is read
+from the registry, not from the environment. The person's own file is `~/.boxdawn-guard/policy.json`.
 
 Nothing here checks who may write the org's file: the place is the org's to keep. That is safe to
 leave so because a rule can only ask or deny: a file an agent put there makes the guard ask more,
-never less. Taking the org's file away is what must show. So a file that is named and not there, or
-there and not readable as rules, is `BROKEN`, and the caller asks about every call the file could
-have had a rule for. No file in the fixed place, with nothing naming one, is a machine with no org
-rules: `NONE`.
+never less. Taking a file away is what must show. So a file that is named and not there, or any
+file that is there and not readable as rules, is `BROKEN`, and the caller asks about every call the
+file could have had a rule for. No file in a fixed place is a machine with no rules there: `NONE`.
 
-On WSL `/etc` belongs to the person at the keyboard: an org file there is only as kept as they keep it.
+Not seen: an environment that stops naming the org's file (managed settings are what keeps it
+named), and on WSL `/etc` belongs to the person at the keyboard.
 """
 from __future__ import annotations
 
@@ -42,17 +45,29 @@ class Rules:
     why: str = ""                     # with BROKEN: what was wrong, for the person asked
 
 
-def org_path(env: Mapping[str, str], *, platform: str) -> tuple[Optional[str], bool]:
-    """The org's file, and whether something names it (so that its absence is not ordinary)."""
-    named = env.get(ORG_ENV, "").strip()
-    if named:
-        return named, True
+def _program_files() -> Optional[str]:
+    """The 64-bit Program Files folder as Windows itself has it."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion",
+                            0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            value, _ = winreg.QueryValueEx(key, "ProgramFilesDir")
+    except (ImportError, OSError):
+        return None
+    return value if isinstance(value, str) and value else None
+
+
+def org_paths(env: Mapping[str, str], *, platform: str) -> list[tuple[str, bool]]:
+    """The org's files, and of each whether something names it (so that its absence is not ordinary)."""
     if platform == "win32":
-        root = env.get("ProgramW6432") or env.get("ProgramFiles")
-        return (os.path.join(root, "Boxdawn", "guard", FILE_NAME) if root else None), False
-    if platform == "darwin":
-        return f"/Library/Application Support/Boxdawn/guard/{FILE_NAME}", False
-    return f"/etc/boxdawn-guard/{FILE_NAME}", False
+        root = _program_files()
+        fixed = os.path.join(root, "Boxdawn", "guard", FILE_NAME) if root else None
+    elif platform == "darwin":
+        fixed = f"/Library/Application Support/Boxdawn/guard/{FILE_NAME}"
+    else:
+        fixed = f"/etc/boxdawn-guard/{FILE_NAME}"
+    named = env.get(ORG_ENV, "").strip()
+    return ([(fixed, False)] if fixed else []) + ([(named, True)] if named else [])
 
 
 def person_path(home: str) -> Optional[str]:
@@ -71,14 +86,16 @@ def read(path: Optional[str], whose: str, *, named: bool = False) -> Rules:
     except OSError as e:
         return Rules(whose, BROKEN, why=f"the rule file could not be read ({type(e).__name__})")
     try:
-        return Rules(whose, READ, policy=parse(raw.decode("utf-8")))
+        # Notepad and Windows PowerShell write a mark before the text (a BOM).
+        return Rules(whose, READ, policy=parse(raw.decode("utf-8-sig")))
     except UnicodeDecodeError:
         return Rules(whose, BROKEN, why="the rule file is not UTF-8")
     except PolicyError as e:
         return Rules(whose, BROKEN, why=str(e))
 
 
-def found(env: Mapping[str, str], home: str, *, platform: str) -> tuple[Rules, Rules]:
-    """The org's rules and the person's, each as found. Each is asked by itself (`tool_policy.strongest`)."""
-    path, named = org_path(env, platform=platform)
-    return read(path, "org", named=named), read(person_path(home), "person")
+def found(env: Mapping[str, str], home: str, *, platform: str) -> list[Rules]:
+    """Every rule file as found: the org's, then the person's. Each is asked by itself
+    (`tool_policy.strongest`)."""
+    return [read(path, "org", named=named) for path, named in org_paths(env, platform=platform)] + [
+        read(person_path(home), "person")]
