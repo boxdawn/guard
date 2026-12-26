@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import http.server
 import json
+import socketserver
 import threading
 
 import pytest
@@ -176,7 +177,14 @@ class _Server:
             def log_message(self, *a):
                 pass
 
-        self.httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        class Unnamed(http.server.HTTPServer):
+            def server_bind(self):
+                # HTTPServer's own asks the resolver for the name of 127.0.0.1: the first test to start
+                # one waited 35 seconds for that on both macOS runners. Nothing reads the name.
+                socketserver.TCPServer.server_bind(self)
+                self.server_name, self.server_port = self.server_address[:2]
+
+        self.httpd = Unnamed(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.httpd.server_port}/guard/rules"
         # `shutdown` waits for the loop to look for it: every half second unless told, at each test's end.
         threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
