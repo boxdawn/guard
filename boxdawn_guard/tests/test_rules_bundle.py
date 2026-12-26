@@ -178,7 +178,8 @@ class _Server:
 
         self.httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.httpd.server_port}/guard/rules"
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        # `shutdown` waits for the loop to look for it: every half second unless told, at each test's end.
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
 
 @pytest.fixture
