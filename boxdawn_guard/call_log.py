@@ -340,10 +340,14 @@ def read(data_dir: str | None) -> list[dict]:
     """The lines kept, by day and then as written: within a day that is not the order the calls ran in
     (their hooks run in the background), so nothing here reads an order from it or from `t`. A line
     that is not one of this record's is left out."""
-    lines: list[dict] = []
+    return list(each(data_dir))
+
+
+def each(data_dir: str | None):
+    """The lines `read` gives, one at a time and in its order: a day's file is in memory, not the record."""
     folder = Path(data_dir) / LOG_DIR if data_dir else None
     if folder is None or not folder.is_dir():
-        return lines
+        return
     for p in sorted(p for p in folder.iterdir() if DAY_FILE.fullmatch(p.name)):
         try:
             rows = p.read_text(encoding="ascii", errors="replace").splitlines()
@@ -356,39 +360,49 @@ def read(data_dir: str | None) -> list[dict]:
                 continue
             if isinstance(line, dict) and line.get("v") == LOG_VERSION and line.get("phase") in PHASES.values() \
                     and isinstance(line.get("kind"), str) and isinstance(line.get("tool"), str):
-                lines.append(line)
-    return lines
+                yield line
 
 
 def show(data_dir: str | None) -> str:
-    lines = [line for line in read(data_dir) if line["phase"] != "pre"]
+    # Counted as the lines are read: the record of thirty days is not held at once.
+    calls = with_hidden = 0
+    kinds, failed, brought, held, servers, tools = (Counter() for _ in range(6))
+    for line in each(data_dir):
+        if line["phase"] == "pre":
+            continue
+        calls += 1
+        kinds[line["kind"]] += 1
+        if line["phase"] == "post_failed":
+            failed[line["kind"]] += 1
+        if isinstance(line.get("from"), str):
+            brought[line["from"]] += 1
+        if isinstance(line.get("hidden"), list):
+            held.update(kind for kind in line["hidden"] if isinstance(kind, str))
+        if line.get("hidden"):
+            with_hidden += 1
+        if isinstance(line.get("server"), str):
+            servers[line["server"]] += 1
+        tools[line["tool"]] += 1
     out = [f"Boxdawn guard: tool calls recorded on this machine, last {KEEP_DAYS} days.",
            "No command, path, address or result text is kept: only which tool, when, and a few facts about the call.",
            ""]
     off = is_off(data_dir)
-    if not lines:
+    if not calls:
         return "\n".join(out + ["The record is turned off (`call_log`)." if off else "Nothing recorded yet.", ""])
     if off:
         out += ["The record is turned off (`call_log`): nothing new is written. These were recorded before.", ""]
-    kinds = Counter(line["kind"] for line in lines)
-    out.append(f"{len(lines)} calls")
+    out.append(f"{calls} calls")
     for kind, n in kinds.most_common():
-        failed = sum(1 for line in lines if line["kind"] == kind and line["phase"] == "post_failed")
-        out.append(f"  {n:>7}  {kind:<10}" + (f"  ({failed} failed)" if failed else ""))
-    brought = Counter(line["from"] for line in lines if isinstance(line.get("from"), str))
+        out.append(f"  {n:>7}  {kind:<10}" + (f"  ({failed[kind]} failed)" if failed[kind] else ""))
     out += ["", f"{sum(brought.values())} brought text in from outside the project"
                 + "".join(f", {brought[k]} {k}" for k in ("web", "mcp", "file_outside") if brought[k])]
-    held = Counter(kind for line in lines if isinstance(line.get("hidden"), list) for kind in line["hidden"]
-                   if isinstance(kind, str))
-    out.append(f"{sum(1 for line in lines if line.get('hidden'))} results held characters a reader does not see"
+    out.append(f"{with_hidden} results held characters a reader does not see"
                + "".join(f", {held[k]} {k}" for k, _ in _HIDDEN if held[k]))
     if salt_spoiled(data_dir):
         out += ["", f"The salt file (`{SALT_FILE}` in the data folder) is not whole: it is left as it is, and no "
                     "host hash is kept."]
-    servers = Counter(line["server"] for line in lines if isinstance(line.get("server"), str))
     if servers:
         out += ["", "MCP servers"] + [f"  {n:>7}  {name}" for name, n in servers.most_common(20)]
-    tools = Counter(line["tool"] for line in lines)
     out += ["", "Tools"] + [f"  {n:>7}  {name}" for name, n in tools.most_common(20)]
     return "\n".join(out + [""])
 

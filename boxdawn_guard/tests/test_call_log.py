@@ -268,6 +268,33 @@ def test_the_summary_counts_by_kind_and_says_what_is_not_kept(tmp_path):
     assert "Nothing recorded yet" in call_log.show(str(tmp_path / "none"))
 
 
+def test_the_summary_counts_as_it_reads_and_does_not_hold_the_record(tmp_path, monkeypatch):
+    for day in range(3):
+        for payload in (call("Bash", {}), call("Read", {"file_path": "a"}, event="PostToolUseFailure"),
+                        call("mcp__tiny__echo", {}, tool_response="a\u202Eb")):
+            call_log.record(str(tmp_path), payload, now=NOW - day * 86400)
+    (tmp_path / call_log.LOG_DIR / "20261226.jsonl").open("a").write("not json\n{\"v\": 99}\n")
+    kept = call_log.read(str(tmp_path))
+    assert isinstance(kept, list) and len(kept) == 9 and list(call_log.each(str(tmp_path))) == kept
+    assert list(call_log.each(None)) == [] and list(call_log.each(str(tmp_path / "none"))) == []
+    text = call_log.show(str(tmp_path))
+    assert "9 calls" in text and "(3 failed)" in text and "3 results held characters" in text
+    most = []
+    whole = call_log.each
+
+    def counted(data_dir):
+        import gc
+        for line in whole(data_dir):
+            most.append(sum(1 for o in gc.get_objects() if isinstance(o, dict) and o.get("v") == call_log.LOG_VERSION
+                            and "tool" in o))
+            yield line
+
+    monkeypatch.setattr(call_log, "each", counted)
+    monkeypatch.setattr(call_log, "read", lambda data_dir: pytest.fail("the summary read the whole record"))
+    del kept
+    assert call_log.show(str(tmp_path)) == text and len(most) == 9 and max(most) <= 2, most
+
+
 def run(argv, payload, data_dir, extra=None):
     """The entry point, with which of the guard's modules it loaded."""
     code = ("import json, runpy, sys\n"
