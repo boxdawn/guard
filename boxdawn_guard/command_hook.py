@@ -26,13 +26,52 @@ import shutil
 import subprocess
 import sys
 
-from boxdawn_guard import (block_log, commit_secrets, copilot_hook, hook_time, judgment_log, messages_ko, never_ask,
-                           secret_files, undo)
+from boxdawn_guard import block_log, copilot_hook, hook_time, judgment_log, secret_files, undo
 from boxdawn_guard.command_guard import Verdict, evaluate, evaluate_file_tool, wider_last
 from boxdawn_guard.rules_bundle import load_stored
-from boxdawn_guard.powershell_guard import evaluate_powershell
-from boxdawn_guard.settings_paths import (WRITING_TOOLS, claude_dirs as _claude_dirs, writes_copilot_off,
+from boxdawn_guard.settings_paths import (WRITING_TOOLS, claude_dirs as _claude_dirs, never_ask_on, writes_copilot_off,
                                           writes_droid_off, writes_guard_off, writes_own_folder)
+
+
+class _Later:
+    """One of the guard's modules, loaded when something of it is first read or set: most calls need
+    few of these, and loading them is most of what is left of the hook's time."""
+
+    def __init__(self, load):
+        object.__setattr__(self, "_load", load)
+
+    def __getattr__(self, name):
+        return getattr(self._load(), name)
+
+    def __setattr__(self, name, value):
+        setattr(self._load(), name, value)
+
+    def __delattr__(self, name):
+        delattr(self._load(), name)
+
+
+def _commit_secrets():
+    from boxdawn_guard import commit_secrets as module
+    return module
+
+
+def _messages_ko():
+    from boxdawn_guard import messages_ko as module
+    return module
+
+
+def _never_ask():
+    from boxdawn_guard import never_ask as module
+    return module
+
+
+commit_secrets, messages_ko, never_ask = map(_Later, (_commit_secrets, _messages_ko, _never_ask))
+
+
+def evaluate_powershell(*args, **kwargs):
+    """`powershell_guard.evaluate_powershell`, loaded at the first PowerShell line."""
+    from boxdawn_guard.powershell_guard import evaluate_powershell as judge
+    return judge(*args, **kwargs)
 
 
 # Reading with these is no less a read, but they get no `onFailure: block`: a
@@ -972,7 +1011,7 @@ def main() -> int:
             answer.stop()
         if isinstance(payload, dict):
             # Not Droid nor Grok Build, which run this hook too: what a call with no decision meets there is theirs.
-            payload[_NEVER_ASK] = never_ask.on() and not _from_droid(payload) and payload.get(_GROK_CUT) is None
+            payload[_NEVER_ASK] = never_ask_on() and not _from_droid(payload) and payload.get(_GROK_CUT) is None
             payload[_OPENED_IN] = None if _from_droid(payload) or payload.get(_GROK_CUT) is not None \
                 or os.environ.get("BDX_GUARD_HOST") else os.environ.get("CLAUDE_PROJECT_DIR")
         out = decide(payload)

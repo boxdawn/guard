@@ -32,6 +32,7 @@ from dataclasses import replace
 from typing import Callable, Optional
 
 from boxdawn_guard import hook_time, secret_files
+from boxdawn_guard.settings_paths import never_ask_on
 from boxdawn_guard.command_guard import (
     _FLOOR, _LEVEL, _RARE_FLOOR, _REMOTE_CWD, _SECOND_LOOK, CUSTOM_RULE_ID, Value, Verdict, _ContainerJudge, _late,
     _parse, _value, _walk,
@@ -165,8 +166,7 @@ STASH, _IGNORED_TOO = re.compile(r"\bstash\b"), re.compile(r"\s(?:--all|-(?=[a-z
 _WRITTEN_TO = re.compile(r"(?i)>[>|]?\s*[\"']?[^\s\"';&|<>()]+|\b(?:tee|tee-object|out-file|set-content|add-content|sc|ac)\b[^;&|\n]*")
 
 
-def on() -> bool:
-    return (os.environ.get("CLAUDE_PLUGIN_OPTION_NEVER_ASK") or "").lower() in ("true", "1", "yes")
+on = never_ask_on  # the setting, read where the hook can read it without loading this module
 
 
 def settled(verdict: Verdict, command: str, judge: Callable[[str], Optional[Verdict]], *, home: str, cwd: str,

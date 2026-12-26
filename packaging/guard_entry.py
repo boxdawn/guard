@@ -76,9 +76,9 @@ else:
     except Exception:  # noqa: BLE001 - no stdin to read: `command_hook` says what to do
         raw = None
     if raw is not None:
-        from boxdawn_guard.settings_paths import ordinary_change
+        from boxdawn_guard.settings_paths import not_judged, ordinary_change
         try:
-            fast = ordinary_change(raw)
+            fast = ordinary_change(raw) or not_judged(raw)  # a tool that is not judged: no decision either
         except Exception:  # noqa: BLE001 - unsure: the judging code decides
             fast = False
         if fast:

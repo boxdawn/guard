@@ -15,6 +15,12 @@ import re
 from typing import Optional
 
 WRITING_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
+# Every tool name `command_hook.decide` judges, under Claude Code's names and Grok Build's and Factory
+# Droid's for them (a test holds this to `command_hook`'s own tables). A call of any other tool gets no
+# decision there, so the hook need not load the judging code for it (`not_judged`).
+JUDGED_TOOLS = frozenset({"Bash", "PowerShell", "Read", "Grep", *WRITING_TOOLS, "ApplyPatch", "apply_patch",
+                          "run_terminal_command", "read_file", "grep", "search_replace", "write", "hashline_read",
+                          "hashline_grep", "Shell", "Execute", "Create"})
 _CLAUDE_SETTINGS = ("settings.json", "settings.local.json")
 _CLAUDE_DIRS = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA")
 
@@ -603,6 +609,22 @@ def _text_where(text: str, cwd_text: str) -> str:
     if text == cwd_text:
         return "cwd"
     return "inside" if text.startswith(cwd_text.rstrip("/") + "/") else "outside"
+
+
+def never_ask_on() -> bool:
+    """The plugin's `never_ask` setting (`never_ask.on`): here so that reading it loads nothing more."""
+    return (os.environ.get("CLAUDE_PLUGIN_OPTION_NEVER_ASK") or "").lower() in ("true", "1", "yes")
+
+
+def not_judged(raw: bytes) -> bool:
+    """A hook input for a tool `command_hook.decide` does not judge (an MCP tool, `WebFetch`, …): the hook
+    gives it no decision and need not load the judging code. Anything else, or anything unsure, is False."""
+    try:
+        payload = json.loads(raw.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, ValueError):
+        return False
+    tool = payload.get("tool_name") if isinstance(payload, dict) else None
+    return isinstance(tool, str) and bool(tool) and tool not in JUDGED_TOOLS
 
 
 def ordinary_change(raw: bytes) -> bool:
