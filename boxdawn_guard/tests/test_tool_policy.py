@@ -78,7 +78,8 @@ def test_a_name_that_can_be_cut_two_ways_meets_the_strongest_of_both():
     assert met_mcp_name(one, "Bash") is None and met_mcp_name(one, None) is None
 
 
-@pytest.mark.parametrize("name", ["mcp__other", "mcp__other__", "mcp__", "mcp____x", "mcp__s__" + "_" * 5000, "mcp__" + "a__" * 200 + "t"])
+@pytest.mark.parametrize("name", ["mcp__other", "mcp__other__", "mcp__", "mcp____x", "mcp__s__" + "_" * 5000, "mcp__" + "a__" * 200 + "t",
+                                  "mcp__" + "_" * 290, "mcp__" + "a__" * 9 + "t", "mcp__s__" + "_" * 20000])
 def test_a_servers_tool_whose_server_cannot_be_told_meets_the_strongest_thing_the_file_says(name):
     import time
     start = time.perf_counter()

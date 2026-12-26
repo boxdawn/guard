@@ -49,6 +49,7 @@ _NAME = re.compile(r"[^\s\x00-\x1f\x7f]{1,%d}" % _NAME_MOST)
 _HOST_PATTERN = re.compile(r"[A-Za-z0-9._*-]{1,%d}" % _NAME_MOST)
 _HOST_MOST = 253
 _TOOL_NAME_MOST = 300
+_CUTS_MOST = 8   # the ways one name is tried to be cut; each is asked of every rule
 # What a fetcher may read another way than `urlsplit` does: `\` (a browser reads it as `/`),
 # a blank or a control character, `%` in the host (some decode it).
 _ODD_IN_URL = re.compile(r"[\\\s\x00-\x1f\x7f]")
@@ -217,8 +218,8 @@ def met_mcp_name(policy: Policy, tool_name: Any, server: Optional[str] = None) -
     (`server`), that server; without, every way the name can be cut, and the strongest answer."""
     if not isinstance(tool_name, str) or not tool_name.startswith("mcp__"):
         return None
-    splits = mcp_splits(tool_name)
-    if not splits or len(tool_name) > _TOOL_NAME_MOST:
+    splits = mcp_splits(tool_name) if len(tool_name) <= _TOOL_NAME_MOST else []
+    if not splits or len(splits) > _CUTS_MOST:
         # `mcp__x`, `mcp__x__`, or a name too long to try every cut of: some server's tool, and
         # which one cannot be told. It meets the strongest thing the file says about any.
         levels = [r.level for r in policy.mcp.rules] + ([policy.mcp.unlisted] if policy.mcp.unlisted else [])
