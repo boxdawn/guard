@@ -17,7 +17,7 @@ RULE = "write.runs_later"
 
 ASKED = [
     # a shell's start file, wherever it is
-    "~/.bashrc", "/home/me/.bashrc", "/home/me/.bash_profile", "~/.profile", "~/.zshrc", "~/.zprofile", "~/.zshenv",
+    "~/.bashrc", "/home/me/.bashrc", "/home/me/.bash_profile", "~/.bash_login", "~/.profile", "~/.zshrc", "~/.zprofile", "~/.zshenv",
     "/work/proj/.bashrc", ".zshrc", "../other/.bashrc", "/work/proj/src/../.bashrc", "~/.BASHRC",
     "C:\\Users\\me\\.bashrc", "C:\\Users\\me\\.bashrc. ", "~/.config/fish/config.fish",
     "/home/me/.config/fish/config.fish",

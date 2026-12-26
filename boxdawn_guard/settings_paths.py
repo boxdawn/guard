@@ -577,7 +577,7 @@ def changes_guard_program(path: str, *, cwd: str, home: str, windows: bool = os.
 # what is in a start-up folder at the next sign-in. Not seen: a link to one of these, a hooks folder named by
 # `core.hooksPath`, a start file named by `ZDOTDIR` or `BASH_ENV`, PowerShell's profile for all users (beside
 # its program), a program in a `bin` folder of the home that stands in for a common command, CI workflows.
-_SHELL_START = frozenset({".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".zshenv"})
+_SHELL_START = frozenset({".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zprofile", ".zshenv"})
 _POWERSHELL_FOLDERS = frozenset({"powershell", "windowspowershell"})
 _START_FOLDERS = (("start menu", "programs", "startup"), ("launchagents",), (".config", "autostart"),
                   (".config", "systemd", "user"))
