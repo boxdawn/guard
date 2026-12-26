@@ -40,18 +40,32 @@ def _git(root, *args):
                           capture_output=True, text=True).stdout
 
 
+_COMMITTED = []  # the folder of the repository every `project` is a copy of, once it is made
+
+
+def _committed(tmp_path_factory) -> str:
+    """The repository as it is after its first commit, made once for the run. Not a fixture: the other
+    files take `project` from here by name, and a fixture it asked for would not come with it."""
+    if not _COMMITTED:
+        root = str(tmp_path_factory.mktemp("undo-project") / "proj")
+        _write(root, ".gitignore", b".env\ndata/\nnode_modules/\n")
+        _write(root, "src/app.py", b"print('v1')\n")
+        _write(root, "mixed.txt", b"unix\nwindows\r\nlast")
+        _write(root, ".gitattributes", b"*.txt text eol=crlf\n")
+        _git(root, "init", "-q")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", "first")
+        _COMMITTED.append(root)
+    return _COMMITTED[0]
+
+
 @pytest.fixture
-def project(tmp_path, monkeypatch):
+def project(tmp_path, tmp_path_factory, monkeypatch):
     """A repository with a committed file, an uncommitted change, an untracked file,
     ignored files and a heavy folder; `undo` on, the data folder next to it."""
     root = str(tmp_path / "proj")
-    _write(root, ".gitignore", b".env\ndata/\nnode_modules/\n")
-    _write(root, "src/app.py", b"print('v1')\n")
-    _write(root, "mixed.txt", b"unix\nwindows\r\nlast")
-    _write(root, ".gitattributes", b"*.txt text eol=crlf\n")
-    _git(root, "init", "-q")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-q", "-m", "first")
+    # A copy of every file, `.git` too: a test's repository shares nothing with another's (no link).
+    shutil.copytree(_committed(tmp_path_factory), root)
     _write(root, "src/app.py", b"print('v2, not committed')\n")
     _write(root, "notes.txt", b"untracked\n")
     _write(root, ".env", b"KEY=not-a-real-key\n")
