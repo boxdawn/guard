@@ -715,10 +715,16 @@ def writes_for_another(path: str, *, cwd: str, home: str, windows: bool = os.nam
     `"gemini"`, `"opencode"`, or one of `_runs_for_another`'s; else None. Read as `writes_guard_off` reads a
     path: nothing is looked up but a Windows short (8.3) name. None in a host that takes no ask
     (`host_asks`): there the answer would be a refusal nobody can approve, of a write that is ordinary in the
-    projects that have these files, and how often it comes was not measured in those hosts. A host's own
-    settings keep the answer its own rules give."""
+    projects that have these files, and how often it comes was not measured in those hosts. Only the host's
+    own file is one there (`"codex"` in Codex, `"gemini"` in Gemini CLI, `"droid"` in Droid)."""
     if not host_asks():
-        return None
+        # The host's own file is still one: a write there is the nearest way to turn its hooks off.
+        kind = _for_another(path, cwd, home, windows)
+        return kind if kind == os.environ.get(_HOST) else None
+    return _for_another(path, cwd, home, windows)
+
+
+def _for_another(path: str, cwd: str, home: str, windows: bool) -> Optional[str]:
     places = _GEMINI_SYSTEM + tuple(os.environ[n] for n in _GEMINI_NAMED if os.environ.get(n, "").strip())
     for read in _readers(path, cwd, home, windows):
         text = read(path)

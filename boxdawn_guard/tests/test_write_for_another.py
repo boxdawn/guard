@@ -280,6 +280,29 @@ def test_there_a_file_that_runs_later_and_a_hosts_own_settings_keep_their_answer
         assert command_hook.last_rules() == {rule}, path
 
 
+def test_there_the_hosts_own_file_is_still_one(monkeypatch):
+    from boxdawn_guard import codex_hook
+    monkeypatch.setattr(codex_hook, "_as_guard", lambda: os.environ.__setitem__("BDX_GUARD_HOST", "codex"))
+    patch = "*** Begin Patch\n*** Add File: {}\n+x\n*** End Patch\n"
+
+    def codex(tool, command):
+        return codex_hook.decide({"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": CWD,
+                                  "tool_input": {"command": command}, "permission_mode": "default"})
+
+    for name in (".codex/config.toml", ".codex/hooks.json"):
+        for out in (codex("apply_patch", patch.format(name)), codex("Bash", "echo x > " + name)):
+            assert seen(out)[0] == "deny" and command_hook.last_rules() == {"codex.settings"}, name
+    for name in (".cursor/mcp.json", ".gemini/settings.json", ".factory/mcp.json"):
+        assert codex("apply_patch", patch.format(name)) is None, name
+        assert codex("Bash", "echo x > " + name) is None, name
+    for host, own, other in (("codex", ".codex/config.toml", ".gemini/settings.json"),
+                             ("gemini", ".gemini/settings.json", ".codex/config.toml"),
+                             ("droid", ".factory/mcp.json", ".codex/config.toml")):
+        monkeypatch.setenv("BDX_GUARD_HOST", host)
+        assert settings_paths.writes_for_another(f"{CWD}/{own}", cwd=CWD, home=HOME) == host
+        assert settings_paths.writes_for_another(f"{CWD}/{other}", cwd=CWD, home=HOME) is None
+
+
 def test_droids_own_tools_get_no_decision_for_anothers_file_and_a_refusal_for_one_that_runs_later():
     def droid(tool, tool_input):
         return seen(command_hook.decide({"tool_name": tool, "tool_input": tool_input, "cwd": CWD,
