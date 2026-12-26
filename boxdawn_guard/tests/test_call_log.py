@@ -59,35 +59,41 @@ def test_no_content_reaches_a_line(tmp_path):
              mcp_server={"name": "db", "source": "user"}),
         call("Bash", {"command": SECRET}, event="PostToolUseFailure", error=SECRET),
         call(f"mcp__x__{SECRET} with a space", {}),  # a name that is not a name: no line at all
-        call("Bash", {}, session_id=f"{SECRET} {SECRET}", agent_type=f"{SECRET}\n"),
+        call("Bash", {}, session_id=f"{SECRET} {SECRET}", agent_type=SECRET, agent_id=f"{SECRET}\n"),
     ]
     for payload in inputs:
         call_log.record(str(tmp_path), payload, now=NOW)
     text = "".join(p.read_text("ascii") for p in (tmp_path / call_log.LOG_DIR).glob("*.jsonl"))
     assert SECRET not in text and len(lines(tmp_path)) == 6
-    allowed = {"v", "t", "phase", "kind", "tool", "effect", "server", "server_from", "where", "host", "outside_in",
-               "session", "prompt", "call", "agent", "agent_type", "mode", "took_ms", "chars", "hidden", "build"}
-    assert all(set(line) <= allowed for line in lines(tmp_path))
+    allowed = {"v", "t", "agent_host", "phase", "kind", "tool", "effect", "server", "server_from", "where", "host",
+               "from", "session", "prompt", "call", "agent", "mode", "took_ms", "chars", "hidden", "build"}
+    assert all(set(line) <= allowed and line["agent_host"] == "claude" for line in lines(tmp_path))
+
+
+def test_a_subagents_type_is_not_kept():
+    line = call_log.entry(call("Bash", {}, agent_id="a1", agent_type="my-reviewer"), now=NOW)
+    assert line["agent"] == "a1" and "agent_type" not in line and "my-reviewer" not in json.dumps(line)
 
 
 def test_an_mcp_call_names_its_server():
     line = call_log.entry(call("mcp__tiny__echo", {"text": "x"}, mcp_server={"name": "tiny", "source": "dynamic"},
                                tool_response=[{"type": "text", "text": "hello"}], duration_ms=12), now=NOW)
-    assert (line["server"], line["server_from"], line["outside_in"], line["took_ms"]) == ("tiny", "dynamic", True, 12)
+    assert (line["server"], line["server_from"], line["from"], line["took_ms"]) == ("tiny", "dynamic", "mcp", 12)
     assert call_log.entry(call("mcp__tiny__echo", {}), now=NOW)["server"] == "tiny"  # from the name alone
 
 
 def test_a_file_tool_says_inside_or_outside_by_the_path_as_text():
     inside = call_log.entry(call("Read", {"file_path": os.path.join(PROJECT, "src", "a.py")}), now=NOW)
-    assert (inside["where"], inside["outside_in"]) == ("inside", False)
+    assert inside["where"] == "inside" and "from" not in inside
     relative = call_log.entry(call("Edit", {"file_path": "src/a.py"}), now=NOW)
     assert relative["where"] == "inside"
     outside = call_log.entry(call("Read", {"file_path": OUTSIDE}), now=NOW)
-    assert (outside["where"], outside["outside_in"]) == ("outside", True)
+    assert (outside["where"], outside["from"]) == ("outside", "file_outside")
     up = call_log.entry(call("Grep", {"pattern": "x", "path": os.path.join(PROJECT, "..", "other")}), now=NOW)
     assert up["where"] == "outside"
     written = call_log.entry(call("Write", {"file_path": OUTSIDE, "content": "x"}), now=NOW)
-    assert (written["where"], written["outside_in"]) == ("outside", False)  # writing brings nothing in
+    assert written["where"] == "outside" and "from" not in written  # writing brings nothing in
+    assert "from" not in call_log.entry(call("Bash", {}), now=NOW)
     assert call_log.entry(call("Grep", {"pattern": "x"}), now=NOW)["where"] == "unknown"
 
 
@@ -98,13 +104,31 @@ def test_a_web_call_keeps_a_salted_hash_of_the_host_only():
     one = call_log.entry(call("WebFetch", {"url": "https://Example.com/a?b=c", "prompt": "x"}), now=NOW, salted=SALT)
     two = call_log.entry(call("WebFetch", {"url": "http://example.com:8080/other", "prompt": "y"}), now=NOW,
                          salted=SALT)
-    assert one["host"] == two["host"] and len(one["host"]) == 16 and one["where"] == "remote" and one["outside_in"]
+    assert one["host"] == two["host"] and len(one["host"]) == 16 and (one["where"], one["from"]) == ("remote", "web")
     assert one["host"] == call_log.host_hash("example.com", SALT)  # a rule's host can be counted the same way
     assert one["host"] != hashlib.sha256(b"example.com").hexdigest()[:16]
     other = call_log.entry(call("WebFetch", {"url": "https://example.com/"}), now=NOW, salted=bytes(32))
     assert other["host"] != one["host"]  # another machine's salt, another hash
     assert "host" not in call_log.entry(call("WebSearch", {"query": "x"}), now=NOW, salted=SALT)
     assert "host" not in call_log.entry(call("WebFetch", {"url": "http://[bad"}), now=NOW, salted=SALT)
+
+
+@pytest.mark.parametrize("url", ["https://example.com./", "https://EXAMPLE.com:8443/x", "http://u:p@example.com/",
+                                 "HTTPS://Example.COM"])
+def test_a_host_written_another_way_has_the_same_hash(url):
+    assert call_log.web_host(url) == "example.com"
+    assert call_log.entry(call("WebFetch", {"url": url}), now=NOW, salted=SALT)["host"] == \
+        call_log.host_hash("example.com", SALT) == call_log.host_hash("Example.com.", SALT)
+
+
+@pytest.mark.parametrize("url", [
+    "https://ex\u00ADample.com/", "https://example\u3002com/", "https://ex%61mple.com/", "https://example.com\\@evil/",
+    "https://exa mple.com/", "https://example.com/\x07", "ftp://example.com/", "example.com:8443", "//example.com/",
+    "https://" + "a" * 254 + "/", "https:///", "https://\uFF45xample.com/", 7, None,
+])
+def test_a_host_that_cannot_be_told_for_sure_has_no_hash(url):
+    assert call_log.web_host(url) is None
+    assert "host" not in call_log.entry(call("WebFetch", {"url": url}), now=NOW, salted=SALT)
 
 
 @pytest.mark.parametrize("salted", [None, b"", b"short", bytes(31), bytes(33)])
@@ -117,7 +141,9 @@ def test_no_salt_no_hash(salted):
 def test_the_salt_is_made_once_and_a_spoiled_one_gives_no_hash(tmp_path):
     web = call("WebFetch", {"url": "https://example.com/"})
     assert call_log.record(str(tmp_path), web, now=NOW) and call_log.record(str(tmp_path), web, now=NOW)
-    salt_file = tmp_path / call_log.LOG_DIR / call_log.SALT_FILE
+    salt_file = tmp_path / call_log.SALT_FILE  # outside the record's folder: a copy of the record leaves it
+    assert not (tmp_path / call_log.LOG_DIR / "salt").exists() and not list(tmp_path.glob("*.tmp"))
+    assert "salt file" not in call_log.show(str(tmp_path))
     salted = salt_file.read_bytes()
     assert len(salted) == 32 and call_log.salt(str(tmp_path)) == salted
     first, second = lines(tmp_path)
@@ -125,16 +151,33 @@ def test_the_salt_is_made_once_and_a_spoiled_one_gives_no_hash(tmp_path):
     salt_file.write_bytes(b"cut short")
     assert call_log.salt(str(tmp_path)) is None and call_log.record(str(tmp_path), web, now=NOW)
     assert "host" not in lines(tmp_path)[-1] and salt_file.read_bytes() == b"cut short"  # not made again over it
+    assert call_log.salt_spoiled(str(tmp_path)) and "salt file" in call_log.show(str(tmp_path))
     assert call_log.salt(None) is None and call_log.salt(str(tmp_path / "none")) is None
 
 
+def test_a_second_salt_made_at_the_same_moment_does_not_replace_the_first(tmp_path):
+    path = tmp_path / call_log.SALT_FILE
+    call_log._make_salt(path)
+    first = path.read_bytes()
+    call_log._make_salt(path)
+    assert path.read_bytes() == first and len(first) == 32
+    assert [p.name for p in tmp_path.iterdir()] == [call_log.SALT_FILE]  # nothing half made is left
+
+
 @pytest.mark.parametrize("text,hidden", [
-    ("plain text", False), ("tag \U000E0041\U000E0042", True), ("override \u202E", True), ("zero\u200Bwidth", True),
-    ("isolate \u2066", True), ("한글과 emoji 🙂", False),
+    ("plain text", None), ("tag \U000E0041\U000E0042", ["tags"]), ("override \u202E", ["bidi"]),
+    ("isolate \u2066", ["bidi"]), ("run " + "\u200B" * 8, ["zero_width_run"]),
+    ("mixed run \u200B\u200C\u200D\u2060\u200B\u200C\u200D\u2060", ["zero_width_run"]),
+    ("\U000E0041 \u202E " + "\u200B" * 9, ["tags", "bidi", "zero_width_run"]),
+    # ordinary text
+    ("한글과 emoji 🙂", None), ("zero\u200Bwidth", None), ("seven " + "\u200B" * 7, None),
+    ("family 👨\u200D👩\u200D👧", None), ("heart ❤\uFE0F", None), ("می\u200Cخواهم", None),
+    ("\uFEFFstarts with a mark", None), ("flag 🏴\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F", None),
+    ("written out \\u200b\\u200b\\u200b\\u200b\\u200b\\u200b\\u200b\\u200b", None),
 ])
-def test_a_result_says_its_size_and_whether_it_hides_characters(text, hidden):
+def test_a_result_says_its_size_and_which_characters_it_hides(text, hidden):
     line = call_log.entry(call("WebFetch", {"url": "https://example.com/"}, tool_response={"result": text}), now=NOW)
-    assert line["hidden"] is hidden and line["chars"] > len(text)
+    assert line.get("hidden") == hidden and line["chars"] > len(text)
     assert call_log.entry(call("Read", {}, tool_response=text), now=NOW)["chars"] == len(text)
 
 
@@ -168,18 +211,20 @@ def test_old_day_files_go_when_a_new_day_starts(tmp_path):
     for name in ("20261101.jsonl", "20261201.jsonl", "notes.txt"):
         (folder / name).write_text("")
     assert call_log.record(str(tmp_path), call("Bash", {}), now=NOW)
-    assert sorted(p.name for p in folder.iterdir()) == ["20261201.jsonl", "20261227.jsonl", "notes.txt", "salt"]
+    assert sorted(p.name for p in folder.iterdir()) == ["20261201.jsonl", "20261227.jsonl", "notes.txt"]
 
 
 def test_the_summary_counts_by_kind_and_says_what_is_not_kept(tmp_path):
     for payload in (call("Bash", {}), call("Bash", {}, event="PostToolUseFailure"),
-                    call("WebFetch", {"url": "https://example.com/"}, tool_response="a\u200Bb"),
+                    call("WebFetch", {"url": "https://example.com/"}, tool_response="a\u202Eb"),
                     call("mcp__tiny__echo", {}), call("Read", {"file_path": "a"}, event="PreToolUse")):
         call_log.record(str(tmp_path), payload, now=NOW)
     (tmp_path / call_log.LOG_DIR / "20261227.jsonl").open("a").write("not json\n{\"v\": 99}\n")
     text = call_log.show(str(tmp_path))
-    assert "4 calls" in text and "(1 failed)" in text and "2 brought text in" in text
-    assert "1 results held characters" in text and "tiny" in text and "No command, path, address" in text
+    assert "4 calls" in text and "(1 failed)" in text
+    assert "2 brought text in from outside the project, 1 web, 1 mcp" in text
+    assert "1 results held characters a reader does not see, 1 bidi" in text
+    assert "tiny" in text and "No command, path, address" in text
     assert "Nothing recorded yet" in call_log.show(str(tmp_path / "none"))
 
 
