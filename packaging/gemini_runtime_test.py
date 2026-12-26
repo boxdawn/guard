@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socketserver
 import subprocess
 import sys
 import tarfile
@@ -58,6 +59,15 @@ STEPS = [
     ("gone", "run_shell_command", {"command": "rm keep.txt", "description": "remove"}),
 ]
 KEPT = "kept by the snapshot\n"
+
+
+class _Unnamed(ThreadingHTTPServer):
+    """`http.server`'s asks the resolver for the name of the address it is bound to when it starts: on
+    the macOS runners that was a wait of about 35 seconds before the first session. Nothing reads the name."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class Model:
@@ -106,7 +116,7 @@ class Model:
                     return self.reply(("data: " + out + "\r\n\r\n").encode(), "text/event-stream")
                 return self.reply(out.encode())
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = _Unnamed(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 

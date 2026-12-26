@@ -44,6 +44,7 @@ import pathlib
 import platform
 import shutil
 import re
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -78,6 +79,15 @@ SESSION_ENV: dict[str, str] = {}  # the stand-in's address, when it is used
 
 # The model stand-in. Each answer is read from the request alone: the prompt names the tool
 # and the command; once a tool result is in the conversation, the answer is DONE.
+class _Unnamed(ThreadingHTTPServer):
+    """`http.server`'s asks the resolver for the name of the address it is bound to when it starts: on
+    the macOS runners that was a wait of about 35 seconds before the first session. Nothing reads the name."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def _prompt(body: dict) -> str:
     for m in body.get("messages") or []:
         if m.get("role") != "user":
@@ -169,7 +179,7 @@ class _StandIn(BaseHTTPRequestHandler):
 
 
 def start_stand_in() -> ThreadingHTTPServer:
-    class Quiet(ThreadingHTTPServer):
+    class Quiet(_Unnamed):
         def handle_error(self, request, client_address):  # a connection Claude Code drops is not news
             pass
 

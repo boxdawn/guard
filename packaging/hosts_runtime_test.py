@@ -52,6 +52,7 @@ import pathlib
 import platform
 import re
 import shutil
+import socketserver
 import subprocess
 import sys
 import tarfile
@@ -105,6 +106,15 @@ GIVEN: list[str] = []
 # Codex only: a file in every snapshot, removed before the model sends the restore line. It ran if
 # the file is back.
 KEPT = "keep.txt"
+
+
+class _Unnamed(ThreadingHTTPServer):
+    """`http.server`'s asks the resolver for the name of the address it is bound to when it starts: on
+    the macOS runners that was a wait of about 35 seconds before the first session. Nothing reads the name."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def _texts(value) -> list[str]:
@@ -240,7 +250,7 @@ class _StandIn(BaseHTTPRequestHandler):
 
 
 def start_stand_in() -> int:
-    class Quiet(ThreadingHTTPServer):
+    class Quiet(_Unnamed):
         def handle_error(self, request, client_address):  # a connection a host drops is not news
             pass
 
