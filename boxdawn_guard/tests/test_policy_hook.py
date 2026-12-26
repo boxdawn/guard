@@ -706,3 +706,16 @@ def test_how_deep_an_input_may_be_is_counted_here_and_is_the_same_on_every_syste
         assert isinstance(read(raw), policy_hook.Unreadable), depth
         assert ask(place, read(raw))[0] == "deny", depth                              # the strongest thing said
     assert not policy_hook.too_deep({"a": [{"b": 1}] * 1000}) and policy_hook.too_deep([[[]]] * 3) is False
+
+
+def test_the_answer_for_what_the_files_said_knows_nothing_of_the_agent():
+    """`decided`: what `judge` answers once it has read the call, given only what each file said."""
+    ask_, deny = tool_policy.Met("ask", "policy.mcp_unlisted"), tool_policy.Met("deny", "policy.mcp", NOTE)
+    assert policy_hook.decided([], unattended=False) is None and policy_hook.decided([], unattended=True) is None
+    assert policy_hook.decided([("person", ask_)], unattended=False)[0] == "ask"
+    assert policy_hook.decided([("person", ask_)], unattended=True)[::4] == ("deny", True)
+    assert policy_hook.decided([("person", ask_)], unattended=False, never_ask=True)[::4] == ("deny", True)
+    assert policy_hook.decided([("org", ask_)], unattended=False, never_ask=True)[::4] == ("ask", False)
+    decision, reason, for_person, findings, escalated = policy_hook.decided([("person", ask_), ("org", deny)], unattended=False)
+    assert (decision, escalated) == ("deny", False) and NOTE in for_person and NOTE not in reason
+    assert findings == (("policy.mcp_unlisted", "ask"), ("policy.mcp", "deny"))

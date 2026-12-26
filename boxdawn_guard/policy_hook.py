@@ -173,7 +173,13 @@ def judge(payload, files: list, *, never_ask: bool = False, korean: bool = False
         unattended = payload.get("permission_mode") in UNATTENDED_MODES
     else:
         return None
-    met = [(rules.whose, found) for rules in files for found in [_met(rules, kind, payload)] if found is not None]
+    return decided([(rules.whose, found) for rules in files for found in [_met(rules, kind, payload)]
+                    if found is not None], unattended=unattended, never_ask=never_ask, korean=korean)
+
+
+def decided(met: list, *, unattended: bool, never_ask: bool = False, korean: bool = False):
+    """`judge`'s answer for what each file said of a call (`met`: whose file, the `Met`), or None when no
+    file said anything. Nothing here knows which agent is asking or how the call was written."""
     if not met:
         return None
     asks_stay = any(whose == "org" and found.level == "ask" for whose, found in met)
