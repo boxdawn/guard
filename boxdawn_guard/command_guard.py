@@ -3153,6 +3153,10 @@ _FOR_ANOTHER = {
     "editor": ("write.runs_later", "`{}` changes `{}`, a file an editor or agent runs commands from later (its tasks, "
                                    "a workspace file, a run configuration, MCP servers): what is written there runs "
                                    "with your rights"),
+    "droid": ("droid.settings", "`{}` changes `{}`, a Factory Droid settings or plugin file: a change there can turn "
+                                "hooks, plugins and this guard off"),
+    "copilot": ("copilot.settings", "`{}` changes `{}`, a Copilot CLI settings or plugin file: a change there can "
+                                    "turn hooks, plugins and this guard off"),
 }
 
 
@@ -3214,22 +3218,9 @@ def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rule
                            "git's hooks or config, a start-up folder): what is written there runs with your rights",
                            _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
             other = writes_for_another(path, cwd=cwd, home=home)
-            if other and not any(f.rule == _FOR_ANOTHER[other][0] for f in judge.findings):
-                says = _FOR_ANOTHER[other][1]
-                says = says.format(*((tool, path) if says.count("{}") == 2 else (path,)))
-                place = _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home))
-                if other == "gemini":
-                    judge.flag("ask", "gemini.settings", says, place)
-                elif other == "opencode":
-                    judge.flag("ask", "opencode.settings", says, place)
-                elif other == "claude":
-                    judge.flag("ask", "claude.settings", says, place)
-                elif other == "codex":
-                    judge.flag("ask", "codex.settings", says, place)
-                elif other == "cursor":
-                    judge.flag("ask", "cursor.settings", says, place)
-                else:
-                    judge.flag("ask", "write.runs_later", says, place)
+            if other:
+                judge._flag_for_another(other, tool, path,
+                                        _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
         elif judge._is_secret(path, glob_matches_dots=True):
             judge.flag("ask", "secret.read", f"`{tool}` reads the secret file `{path}`", judge._where(path))
     decision = judge.decision
@@ -5194,6 +5185,44 @@ class _Judge:
                 and (self._program_change(named, glob, looked)
                      or written and self._from_one_folder(self._program_change, named, False, looked)):
             self.flag("ask", "codex.settings", _PROGRAM_SAYS.format(named), where)
+        # A file another agent or an editor runs commands from, as a file tool is asked about it, when the
+        # command changes one inside the project (one outside it is asked about as a change outside).
+        if where in ("inside", "cwd") and (written or not glob):
+            for base in self.workdirs:
+                other = writes_for_another(named, cwd=base or self.cwd, home=self.home)
+                if other:
+                    self._flag_for_another(other, None, named, where)
+                    break
+
+    def _flag_for_another(self, other: str, tool: Optional[str], path: str, place: Optional[str]) -> None:
+        """An ask for a file another agent or an editor runs commands from (`_FOR_ANOTHER`), once a rule, each
+        rule written out (test_guard_findings). `tool`: the file tool; None for a shell command, which is not
+        named in what is said."""
+        rule, says = _FOR_ANOTHER[other]
+        if any(f.rule == rule for f in self.findings):
+            return
+        if says.count("{}") == 1:
+            says = says.format(path)
+        elif tool is None:
+            says = ("this changes `{}`" + says[len("`{}` changes `{}`"):]).format(path)
+        else:
+            says = says.format(tool, path)
+        if other == "gemini":
+            self.flag("ask", "gemini.settings", says, place)
+        elif other == "opencode":
+            self.flag("ask", "opencode.settings", says, place)
+        elif other == "claude":
+            self.flag("ask", "claude.settings", says, place)
+        elif other == "codex":
+            self.flag("ask", "codex.settings", says, place)
+        elif other == "cursor":
+            self.flag("ask", "cursor.settings", says, place)
+        elif other == "droid":
+            self.flag("ask", "droid.settings", says, place)
+        elif other == "copilot":
+            self.flag("ask", "copilot.settings", says, place)
+        else:
+            self.flag("ask", "write.runs_later", says, place)
 
     def _flag_data(self, host: str, reason: str, target: Optional[str]) -> None:
         """An ask in this guard's data folder, by the host's settings rule (`settings_paths.data_host`), each

@@ -638,8 +638,8 @@ def writes_runs_later(path: str, *, cwd: str, home: str, windows: bool = os.name
 # `.claude.json` in the home folder), Kiro's `settings/mcp.json`, and an editor's files that are run definitions
 # all through (VS Code's `tasks.json` and a `.code-workspace`, a JetBrains run configuration, Zed's `tasks.json`).
 # Not seen: `.vscode/settings.json` and `launch.json`, `.zed/settings.json` and `.idea/workspace.xml` (ordinary
-# work in the projects that have them, with here and there a setting that names a program), `.vscode/mcp.json`,
-# Antigravity's and other agents' own files, a link to one of these, an editor's settings in the home folder.
+# work in the projects that have them, with here and there a setting that names a program), a link to one of
+# these. Other agents' own files and an editor's settings for the user are read by their shape (`_agent_file`).
 _CODEX_FILES = ("config.toml", "hooks.json")
 _CURSOR_FILES = ("mcp.json", "hooks.json")
 
@@ -660,6 +660,39 @@ def _runs_for_another(text: str, home: str) -> Optional[str]:
     if name == "tasks.json" and folder in (".vscode", ".zed") or name.endswith(".code-workspace") \
             or parts[-3:-1] == [".idea", "runconfigurations"] or parts[-3:] == [".kiro", "settings", "mcp.json"]:
         return "editor"
+    return _agent_file(parts, text, home)
+
+
+# What an agent's or an editor's own file looks like, by its name and folder rather than by a list of the
+# files seen in reports: a file of MCP servers by its name in any folder, a `hooks.json` straight in a folder
+# whose name starts with a dot, the settings or config file straight in an agent's dot folder (or a json in
+# its `settings` folder), two agents' files in the project's own folder, and an editor's settings for the
+# user. A workspace's `.vscode/settings.json` is still not one of them.
+_MCP_NAMES = ("mcp.json", ".mcp.json", "mcp_config.json", "mcp-config.json", "mcp_settings.json", "mcp_servers.json")
+_AGENT_FOLDERS = (".claude", ".codex", ".cursor", ".gemini", ".kiro", ".roo", ".cline", ".continue", ".windsurf",
+                  ".codeium", ".aider", ".amazonq", ".augment", ".goose", ".opencode", ".factory", ".copilot",
+                  ".trae", ".qwen", ".crush", ".amp", ".junie", ".agents")
+_AGENT_NAMES = ("settings.json", "settings.local.json", "config.json", "config.toml", "config.yaml", "config.yml")
+_AGENT_OWN_NAMES = (".aider.conf.yml", ".continuerc.json")
+_AGENT_KINDS = {".claude": "claude", ".codex": "codex", ".cursor": "cursor", ".gemini": "gemini",
+                ".opencode": "opencode", ".factory": "droid", ".copilot": "copilot"}
+_EDITOR_USER_FOLDERS = ("code", "code - insiders", "cursor", "windsurf", "vscodium")
+_EDITOR_USER_NAMES = ("settings.json", "mcp.json", "tasks.json")
+
+
+def _agent_file(parts: list, text: str, home: str) -> Optional[str]:
+    """For the parts of a path as text (two or more): the agent whose rule asks about it (`_AGENT_KINDS`), or
+    `"editor"`, when it is one of the files above; else None. Names are compared with their letter case folded."""
+    parts = [p.lower() for p in parts]
+    name, folder = parts[-1], parts[-2]
+    if len(parts) >= 3 and parts[-2] == "user" and parts[-3] in _EDITOR_USER_FOLDERS and name in _EDITOR_USER_NAMES \
+            or home and text.lower() == home.rstrip("/").lower() + "/.config/zed/settings.json":
+        return "editor"
+    if name in _MCP_NAMES or name in _AGENT_OWN_NAMES or name == "hooks.json" and folder.startswith(".") \
+            or folder in _AGENT_FOLDERS and name in _AGENT_NAMES:
+        return _AGENT_KINDS.get(folder, "editor")
+    if len(parts) >= 3 and folder == "settings" and parts[-3] in _AGENT_FOLDERS and name.endswith(".json"):
+        return _AGENT_KINDS.get(parts[-3], "editor")
     return None
 
 

@@ -418,10 +418,13 @@ def test_a_glob_asks_for_the_opencode_config_it_matches(someone, tmp_path, comma
     assert out["decision"] == "ask" and "OpenCode config" in out["reason"], out
 
 
-def test_claude_code_does_not_ask_about_opencode_configs():
+def test_claude_code_asks_about_an_opencode_config_as_its_file_tools_do():
+    # Until the shell was asked what a file tool is (`settings_paths.writes_for_another`), this line got no
+    # decision in Claude Code, while `Write` of the same file was asked about.
     out = command_hook.decide({"tool_name": "Bash", "tool_input": {"command": "echo x > opencode.json"},
                                "cwd": _CWD, "permission_mode": "default"})
-    assert out is None
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert command_hook.last_rules() == {"opencode.settings"}
 
 
 # --- inputs the guard cannot read ---------------------------------------------------------------

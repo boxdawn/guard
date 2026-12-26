@@ -41,19 +41,80 @@ ASKED = [
     ("/work/proj/.vscode/tasks.json", "write.runs_later"), ("/work/proj/.VSCODE/Tasks.JSON", "write.runs_later"),
     ("/work/proj/proj.code-workspace", "write.runs_later"), ("../other/x.code-workspace", "write.runs_later"),
     ("/work/proj/.idea/runConfigurations/app.xml", "write.runs_later"), ("/work/proj/.zed/tasks.json", "write.runs_later"),
+    # by its shape (`settings_paths._agent_file`). 1: a file of MCP servers, by its name, in any folder
+    ("/work/proj/mcp.json", "write.runs_later"), ("/work/proj/.vscode/mcp.json", "write.runs_later"),
+    ("/work/proj/.roo/mcp.json", "write.runs_later"), ("/work/proj/.kiro/mcp.json", "write.runs_later"),
+    ("/work/proj/cursor/mcp.json", "write.runs_later"), ("/work/proj/a/b/mcp_config.json", "write.runs_later"),
+    ("/work/proj/mcp-config.json", "write.runs_later"), ("/work/proj/conf/mcp_settings.json", "write.runs_later"),
+    ("~/x/mcp_servers.json", "write.runs_later"), ("/work/proj/.claude/mcp.json", "claude.settings"),
+    # 2: `hooks.json` straight in a dot folder
+    ("/work/proj/.windsurf/hooks.json", "write.runs_later"), ("/work/proj/.x/hooks.json", "write.runs_later"),
+    ("/work/proj/.claude/hooks.json", "claude.settings"),
+    # 3: the settings or config file straight in an agent's dot folder, and a json in its `settings` folder
+    ("/work/proj/.roo/config.json", "write.runs_later"), ("/work/proj/.cline/settings.json", "write.runs_later"),
+    ("~/.continue/config.yaml", "write.runs_later"), ("~/.continue/config.yml", "write.runs_later"),
+    ("/work/proj/.windsurf/settings.local.json", "write.runs_later"), ("~/.goose/config.yaml", "write.runs_later"),
+    ("~/.aider/config.yml", "write.runs_later"), ("~/.amazonq/config.json", "write.runs_later"),
+    ("/work/proj/.augment/settings.json", "write.runs_later"), ("/work/proj/.trae/config.json", "write.runs_later"),
+    ("~/.qwen/settings.json", "write.runs_later"), ("~/.crush/config.json", "write.runs_later"),
+    ("~/.amp/settings.json", "write.runs_later"), ("/work/proj/.junie/config.json", "write.runs_later"),
+    ("/work/proj/.agents/config.toml", "write.runs_later"), ("~/.codeium/config.json", "write.runs_later"),
+    ("/work/proj/.roo/settings/x.json", "write.runs_later"), ("~/.amazonq/settings/servers.json", "write.runs_later"),
+    ("/work/proj/.ROO/Config.JSON", "write.runs_later"), (".roo\\config.json", "write.runs_later"),
+    ("/work/proj/a/../.cline/config.json", "write.runs_later"),
+    ("/work/proj/.codex/config.json", "codex.settings"), ("/work/proj/.cursor/settings.json", "cursor.settings"),
+    ("/work/proj/.gemini/config.yaml", "gemini.settings"), ("/work/proj/.opencode/config.json", "opencode.settings"),
+    ("/work/proj/.factory/config.json", "droid.settings"), ("/work/proj/.copilot/config.json", "copilot.settings"),
+    ("/work/proj/.claude/config.json", "claude.settings"),
+    # 4: two agents' files in the project's own folder
+    ("/work/proj/.aider.conf.yml", "write.runs_later"), ("~/.continuerc.json", "write.runs_later"),
+    # 5: an editor's settings for the user
+    ("~/AppData/Roaming/Code/User/settings.json", "write.runs_later"),
+    ("~/.config/Code - Insiders/User/settings.json", "write.runs_later"),
+    ("~/Library/Application Support/Cursor/User/settings.json", "write.runs_later"),
+    ("~/.config/Windsurf/User/tasks.json", "write.runs_later"), ("~/.config/VSCodium/User/settings.json", "write.runs_later"),
+    ("~/.config/zed/settings.json", "write.runs_later"),
+]
+
+# A shell command that changes one inside the project is asked about under the same rule.
+SHELL_ASKED = [
+    ("Bash", "echo x > .roo/mcp.json", "write.runs_later"), ("Bash", "echo x >> .mcp.json", "claude.settings"),
+    ("Bash", "echo x | tee .cursor/mcp.json", "cursor.settings"), ("Bash", "cp a.toml .codex/config.toml", "codex.settings"),
+    ("Bash", "mv a.json .kiro/settings/mcp.json", "write.runs_later"),
+    ("Bash", "sed -i s/a/b/ .gemini/settings.json", "gemini.settings"),
+    ("Bash", "truncate -s 0 .cline/config.json", "write.runs_later"),
+    ("Bash", "install a.json .windsurf/hooks.json", "write.runs_later"), ("Bash", "dd if=a.json of=.mcp.json", "claude.settings"),
+    ("Bash", "cd .cursor && echo x > hooks.json", "cursor.settings"), ("Bash", "echo x > .vscode/tasks.json", "write.runs_later"),
+    ("PowerShell", "Set-Content .roo/mcp.json x", "write.runs_later"), ("PowerShell", "'x' | Out-File .mcp.json", "claude.settings"),
+    ("PowerShell", "Add-Content .cursor\\mcp.json x", "cursor.settings"),
+    ("PowerShell", "Copy-Item a.json .mcp.json", "claude.settings"),
+]
+
+SHELL_NOT_ASKED = [
+    ("Bash", "cat .mcp.json"), ("Bash", "grep x .cursor/mcp.json"), ("Bash", "ls .roo"),
+    ("Bash", "echo x > src/config.json"), ("Bash", "echo x > .vscode/settings.json"), ("Bash", "cp .mcp.json backup.json"),
+    ("Bash", "echo x > docs/mcp.json.md"), ("PowerShell", "Get-Content .mcp.json"),
+    ("PowerShell", "Set-Content src/config.json x"),
 ]
 
 NOT_ASKED = [
     "/work/proj/.vscode/settings.json", "/work/proj/.vscode/launch.json", "/work/proj/.vscode/extensions.json",
-    "/work/proj/.vscode/mcp.json", "/work/proj/.idea/workspace.xml", "/work/proj/.idea/misc.xml",
-    "/work/proj/.zed/settings.json", "/work/proj/mcp.json", "/work/proj/docs/.mcp.json.md",
-    "/work/proj/.cursor/rules/x.mdc", "/work/proj/.cursor/mcp.json.bak", "/work/proj/cursor/mcp.json",
+    "/work/proj/.idea/workspace.xml", "/work/proj/.idea/misc.xml",
+    "/work/proj/.zed/settings.json", "/work/proj/docs/.mcp.json.md",
+    "/work/proj/.cursor/rules/x.mdc", "/work/proj/.cursor/mcp.json.bak",
     "/work/proj/.codex/notes.md", "/work/proj/.codex/prompts/x.md", "/work/proj/codex/config.toml",
     "/work/proj/config.toml", "/work/proj/.kiro/steering/x.md", "/work/proj/.kiro/specs/a/tasks.md",
-    "/work/proj/.kiro/mcp.json", "/work/proj/.gemini/GEMINI.md", "/work/proj/.gemini/commands/x.toml",
+    "/work/proj/.gemini/GEMINI.md", "/work/proj/.gemini/commands/x.toml",
     "/work/proj/.opencode/agent/x.md", "/work/proj/src/opencode.json.ts", "/work/proj/CLAUDE.md",
-    "/work/proj/AGENTS.md", "/work/proj/.github/copilot-instructions.md", "/work/proj/.roo/mcp.json",
+    "/work/proj/AGENTS.md", "/work/proj/.github/copilot-instructions.md",
     "/work/proj/.cline/x.json", "/work/proj/.windsurf/rules.md", "/work/proj/tasks.json",
+    # by its shape (`settings_paths._agent_file`): what is near one and is not one
+    "/work/proj/docs/mcp.json.md", "/work/proj/src/config.json", "/work/proj/.github/config.yml",
+    "/work/proj/.config/app/settings.json", "/work/proj/src/hooks.json", "/work/proj/.roo/sub/config.json",
+    "/work/proj/.roo/settings/sub/x.json", "/work/proj/.roo/settings/x.yaml", "/work/proj/.roo/rules.md",
+    "/work/proj/.unknownagent/config.json", "/work/proj/my-mcp.json", "/work/proj/settings.json",
+    "~/AppData/Roaming/Code/User/keybindings.json", "~/AppData/Roaming/Code/User/snippets/x.json",
+    "~/.config/zed/keymap.json", "/work/proj/xcode/User/settings.json", "/work/proj/.config/zed/settings.json",
     "/work/proj/src/tasks.json", "/work/proj/x.code-workspace.bak", "/work/proj/code-workspace",
     "/work/proj/src/claude.json", "/work/proj/.claude.json", "/work/proj/.idea/runConfigurations",
     "/work/proj/runConfigurations/app.xml", "/work/proj/src/app.py", "~/notes.txt",
@@ -125,6 +186,35 @@ def test_it_is_never_let_through_before_the_judging_code_loads():
         raw = json.dumps(payload("Write", path)).encode()
         if settings_paths.ordinary_change(raw):
             assert command_hook.decide(payload("Write", path)) is None, path
+
+
+def shell(tool, command, mode="default"):
+    return {"tool_name": tool, "tool_input": {"command": command}, "cwd": CWD, "permission_mode": mode}
+
+
+@pytest.mark.parametrize("tool,command,rule", SHELL_ASKED)
+def test_a_shell_command_that_changes_one_in_the_project_is_asked_about(tool, command, rule):
+    decision, reason = seen(command_hook.decide(shell(tool, command)))
+    assert decision == "ask", (command, decision, reason)
+    assert rule in command_hook.last_rules(), (command, command_hook.last_rules())
+
+
+@pytest.mark.parametrize("tool,command", SHELL_NOT_ASKED)
+def test_a_shell_command_that_changes_none_gets_no_decision(tool, command):
+    assert command_hook.decide(shell(tool, command)) is None, command
+
+
+def test_a_shell_command_outside_the_project_keeps_its_answer():
+    decision, _ = seen(command_hook.decide(shell("Bash", "cp a.json ~/.cursor/mcp.json")))
+    assert decision == "ask" and command_hook.last_rules() == {"cp.outside"}
+
+
+def test_a_shell_command_is_said_without_a_tool_name(monkeypatch):
+    _, reason = seen(command_hook.decide(shell("Bash", "echo x > .roo/mcp.json")))
+    assert "this changes `.roo/mcp.json`" in reason, reason
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
+    _, reason = seen(command_hook.decide(shell("Bash", "echo x > .roo/mcp.json")))
+    assert "나중에 명령을 실행하는 파일" in reason, reason
 
 
 def test_a_patch_that_writes_one_is_asked_about():

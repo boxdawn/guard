@@ -257,6 +257,27 @@ _TABLE = (
      "configuration, MCP servers): what is written there runs with your rights",
      "`{0}`: 편집기나 에이전트가 나중에 명령을 실행하는 파일을 바꿉니다: `{1}` (작업 정의·작업 폴더 파일·실행 설정·"
      "MCP 서버). 거기 쓴 것은 사용자 권한으로 실행됩니다"),
+    ("this changes `{}`, a file Claude Code reads its MCP servers from: a server named there is a command that runs "
+     "with your rights",
+     "Claude Code 가 MCP 서버를 읽는 파일을 바꿉니다: `{0}`. 거기 적힌 서버는 사용자 권한으로 실행되는 명령입니다"),
+    ("this changes `{}`, an OpenAI Codex config or hooks file: a change there can name commands for it to run, and "
+     "turn hooks and this guard off",
+     "OpenAI Codex 설정·훅 파일을 바꿉니다: `{0}`. 바꾸면 Codex 가 실행할 명령이 정해지고, 훅과 이 차단기가 "
+     "꺼질 수 있습니다"),
+    ("this changes `{}`, a Cursor MCP or hooks file: a change there can name commands for it to run, and turn hooks "
+     "and this guard off",
+     "Cursor 의 MCP·훅 파일을 바꿉니다: `{0}`. 바꾸면 Cursor 가 실행할 명령이 정해지고, 훅과 이 차단기가 "
+     "꺼질 수 있습니다"),
+    ("this changes `{}`, a file an editor or agent runs commands from later (its tasks, a workspace file, a run "
+     "configuration, MCP servers): what is written there runs with your rights",
+     "편집기나 에이전트가 나중에 명령을 실행하는 파일을 바꿉니다: `{0}` (작업 정의·작업 폴더 파일·실행 설정·"
+     "MCP 서버). 거기 쓴 것은 사용자 권한으로 실행됩니다"),
+    ("this changes `{}`, a Factory Droid settings or plugin file: a change there can turn hooks, plugins and this "
+     "guard off",
+     "Factory Droid 설정·플러그인 파일을 바꿉니다: `{0}`. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
+    ("this changes `{}`, a Copilot CLI settings or plugin file: a change there can turn hooks, plugins and this "
+     "guard off",
+     "Copilot CLI 설정·플러그인 파일을 바꿉니다: `{0}`. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
     ("`{}` is a Copilot CLI settings or plugin file: a change there can turn hooks, plugins and this guard off",
      "`{0}`: Copilot CLI 설정·플러그인 파일입니다. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
     ("`{}` changes `{}`, a Copilot CLI settings or plugin file: a change there can turn hooks, plugins and this "
