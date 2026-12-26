@@ -49,8 +49,9 @@ _SHELL_INPUT = ("write_powershell", "write_bash")
 # Copilot's own file tools (1.0.121): the file a `create`, `edit` or `str_replace_editor` call names, and those
 # in the headers of an `apply_patch` (its text, or `input` or `patch` holding it). Judged in this guard's data
 # folder (`settings_paths.changes_guard_data`) and in Copilot CLI's settings and plugin files
-# (`settings_paths.changes_copilot_off`, and the Claude Code settings files it reads, `writes_guard_off`); anywhere
-# else they get no decision, as before.
+# (`settings_paths.changes_copilot_off`, and the Claude Code settings files it reads, `writes_guard_off`), and
+# where Claude Code's `Write` is asked about a file that runs later or another agent's (`_file_tool`); anywhere
+# else they get no decision.
 _FILE_TOOLS = ("create", "edit", "str_replace_editor", "apply_patch")
 # The guard's prompt hooks run by hand: given a prompt that says `off`, they make the file that turns
 # snapshots off (`_undo_note`), which only the person's undo command should; the line of Gemini CLI's
@@ -116,10 +117,12 @@ def decide(payload: dict) -> dict | None:
 
 
 def _file_tool(tool: str, payload: dict) -> dict | None:
-    """A Copilot file tool (`_FILE_TOOLS`) that changes this guard's data folder, or a settings or plugin file
-    that can turn it off, asks; any other call gets no decision."""
+    """A Copilot file tool (`_FILE_TOOLS`) that changes this guard's data folder, a settings or plugin file
+    that can turn it off, a file that runs by itself later (`settings_paths.writes_runs_later`) or one another
+    agent or an editor runs commands from (`writes_for_another`) asks; any other call gets no decision."""
     from boxdawn_guard.command_hook import _patch_files, _said
-    from boxdawn_guard.settings_paths import changes_copilot_off, changes_guard_data, writes_guard_off
+    from boxdawn_guard.settings_paths import (changes_copilot_off, changes_guard_data, writes_for_another,
+                                              writes_guard_off, writes_runs_later)
     args = payload.get("toolArgs")
     if isinstance(args, str):
         try:
@@ -148,6 +151,20 @@ def _file_tool(tool: str, payload: dict) -> dict | None:
         if writes_guard_off(path, cwd=cwd, home=home):
             return _answer("ask", _said([f"`{tool}` changes `{path}`, a Claude Code settings or plugin file: a "
                                          "change there can turn hooks, plugins and this guard off"], ()))
+    for path in [p.strip() for p in paths if isinstance(p, str) and p.strip()]:
+        if not (writes_runs_later(path, cwd=cwd, home=home) or writes_for_another(path, cwd=cwd, home=home)):
+            continue
+        # A file that runs by itself later, or one another agent or an editor runs commands from: judged as
+        # Claude Code's `Write` to it is (Copilot CLI asks, so all of it). The judging code is loaded only here.
+        os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
+        from boxdawn_guard import command_hook
+        out = command_hook.decide({"tool_name": "Write", "tool_input": {"file_path": path}, "cwd": cwd,
+                                   "session_id": payload.get("sessionId")})
+        verdict = out["hookSpecificOutput"] if out else {}
+        if "permissionDecision" in verdict:
+            return {"permissionDecision": verdict["permissionDecision"],
+                    "permissionDecisionReason": verdict.get("permissionDecisionReason", "").replace(
+                        "`Write` ", f"`{tool}` ", 1)}
     return None
 
 
