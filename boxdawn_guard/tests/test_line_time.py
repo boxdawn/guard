@@ -320,8 +320,9 @@ def stuck(monkeypatch):
 
     class FromTheJudging(threading.Timer):
         def run(self):
-            entered.wait(10)
-            super().run()
+            # Never entered: no answer from here. By then the test is over and `os._exit` is the real one.
+            if entered.wait(10):
+                super().run()
     monkeypatch.setattr(hook_time.threading, "Timer", FromTheJudging)
 
     def held(*_, **__):
