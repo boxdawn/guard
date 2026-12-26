@@ -8,7 +8,8 @@ project's `.mcp.json`; and in Claude Code's config file the user's servers and, 
 servers and the same approval settings.
 
 Not looked at: a plugin's hooks and servers (a plugin's update is the person's own, this guard's too),
-instruction files, skills, managed settings, `permissions` and `env` in a settings file, the `hooks` and
+whether an instruction file or a skill changed (`instructions_seen` looks at them for characters a reader
+does not see, and its line is said here, at a session's start), managed settings, `permissions` and `env` in a settings file, the `hooks` and
 `mcpServers` in the head of an agent file (`.claude/agents/*.md`), what `--settings` or `--mcp-config`
 name, and an entry of the config file that spells this project's folder another way (a link, a short
 name, a device prefix).
@@ -376,6 +377,8 @@ def answer(payload, data_dir: str | None, *, home: str | None = None, later: lis
     out = _changes(payload, data_dir, home, later) if enabled() else None
     if payload["hook_event_name"] != "SessionStart":
         return out
+    if enabled():
+        out = _with_hidden(out, payload, data_dir, home, later)
     told = notice(data_dir, _korean())
     if told is None:
         return out
@@ -386,6 +389,28 @@ def answer(payload, data_dir: str | None, *, home: str | None = None, later: lis
         keep_it()
     # To the person only: `additionalContext`, what the agent is given, stays the change line alone.
     return {**(out or {}), "systemMessage": "\n".join(s for s in ((out or {}).get("systemMessage"), line) if s)}
+
+
+def _with_hidden(out: dict | None, payload: dict, data_dir: str, home: str | None, later: list | None) -> dict | None:
+    """`out` with the line of `instructions_seen` after its own, to the person and to the agent; `out` as it
+    is when there is none, or when that look fails."""
+    try:
+        from boxdawn_guard import instructions_seen
+        project = os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd")
+        if not isinstance(project, str) or not project.strip():
+            return out
+        config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home or os.path.expanduser("~"), ".claude")
+        line = instructions_seen.message(instructions_seen.look(data_dir, project, config_dir, later=later),
+                                         korean=_korean())
+    except Exception:  # noqa: BLE001 - the change line is never lost to this look
+        return out
+    if not line:
+        return out
+    was = out or {}
+    context = (was.get("hookSpecificOutput") or {}).get("additionalContext")
+    return {**was, "systemMessage": "\n".join(s for s in (was.get("systemMessage"), line) if s),
+            "hookSpecificOutput": {"hookEventName": "SessionStart",
+                                   "additionalContext": "\n".join(s for s in (context, line) if s)}}
 
 
 def _changes(payload: dict, data_dir: str, home: str | None, later: list | None) -> dict | None:
