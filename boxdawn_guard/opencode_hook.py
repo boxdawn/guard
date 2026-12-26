@@ -169,28 +169,31 @@ def _decide_runs_later(files: list[str], api: int, cwd: str, home: str) -> dict 
     Code's `Write` to it is. In 1, which cannot ask, only the first is judged, and refused: a refusal nobody
     can approve is kept to the files that run by themselves. The judging code is loaded only for such a file."""
     from boxdawn_guard import settings_paths
-    hit = next((f for f in files if settings_paths.writes_runs_later(f, cwd=cwd, home=home)), None)
-    if hit is None and api == 2:
-        os.environ["BDX_GUARD_HOST"] = "opencode"
-        hit = next((f for f in files if settings_paths.writes_for_another(f, cwd=cwd, home=home)), None)
-    if hit is None:
+    os.environ["BDX_GUARD_HOST"] = "opencode"
+    hits = [f for f in files if settings_paths.writes_runs_later(f, cwd=cwd, home=home)]
+    if api == 2:
+        hits += [f for f in files if f not in hits and settings_paths.writes_for_another(f, cwd=cwd, home=home)]
+    if not hits:
         return None
     os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "false"
     os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
-    os.environ["BDX_GUARD_HOST"] = "opencode"
     from boxdawn_guard import command_hook
     from boxdawn_guard.codex_hook import _NOBODY
-    said = _said(command_hook.decide({"tool_name": "Write", "tool_input": {"file_path": hit}, "cwd": cwd,
-                                      "permission_mode": "default"}))
-    if said.get("permissionDecision") not in ("ask", "deny"):
-        return None
-    reason = (said.get("permissionDecisionReason") or "Boxdawn guard").replace("`Write` changes", "this changes", 1)
-    if said["permissionDecision"] == "deny":
-        return _deny(reason)
-    if api == 2:
-        return _answer("ask", reason)
-    why = _NOBODY if _nobody_there(_opencode_command_line()) else _BY_HAND
-    return _deny(reason + "; " + command_hook._said([why], ()))
+    for hit in hits:
+        said = _said(command_hook.decide({"tool_name": "Write", "tool_input": {"file_path": hit}, "cwd": cwd,
+                                          "permission_mode": "default"}))
+        if said.get("permissionDecision") not in ("ask", "deny"):
+            continue
+        # The line names no tool here: "`Write` changes …" in English, "`Write`: …" in Korean.
+        reason = (said.get("permissionDecisionReason") or "Boxdawn guard").replace(
+            "`Write` changes", "this changes", 1).replace("`Write`: ", "", 1)
+        if said["permissionDecision"] == "deny":
+            return _deny(reason)
+        if api == 2:
+            return _answer("ask", reason)
+        why = _NOBODY if _nobody_there(_opencode_command_line()) else _BY_HAND
+        return _deny(reason + "; " + command_hook._said([why], ()))
+    return None
 
 
 def decide(payload: dict) -> dict | None:

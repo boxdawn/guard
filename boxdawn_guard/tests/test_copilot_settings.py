@@ -201,6 +201,12 @@ def test_copilots_file_tools_ask_for_a_file_that_runs_later_or_another_agents(pl
     assert set(out) == {"permissionDecision", "permissionDecisionReason"}
 
 
+def test_the_korean_line_names_copilots_tool(place, monkeypatch):
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
+    reason = copilot("create", {"path": ".git/hooks/pre-commit", "file_text": "x"}, place)["permissionDecisionReason"]
+    assert reason.startswith("Boxdawn guard: `create`: 나중에 저절로 실행되는 파일을 바꿉니다") and "Write" not in reason
+
+
 def test_copilots_view_of_such_a_file_gets_no_answer(place):
     assert copilot("str_replace_editor", {"command": "view", "path": ".git/hooks/pre-commit"}, place) is None
     assert copilot("view", {"path": ".mcp.json"}, place) is None

@@ -280,6 +280,27 @@ def test_2_asks_before_a_change_to_a_file_that_runs_later_or_another_agents(some
     assert out["reason"].startswith("Boxdawn guard: this changes `" + path + "`") and "`Write`" not in out["reason"]
 
 
+@pytest.mark.parametrize("api", [1, 2])
+def test_the_korean_line_names_no_tool_either(someone, monkeypatch, api):
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
+    out = opencode_hook.decide(_edit([".git/hooks/pre-commit"], api=api))
+    assert out["reason"].startswith("Boxdawn guard: 나중에 저절로 실행되는 파일을 바꿉니다: `.git/hooks/pre-commit`")
+    assert "Write" not in out["reason"]
+
+
+def test_every_such_file_is_asked_about_until_one_has_an_answer(someone, monkeypatch):
+    from boxdawn_guard import command_hook
+    asked = []
+
+    def decide(payload):
+        asked.append(payload["tool_input"]["file_path"])
+        return None if len(asked) == 1 else {"hookSpecificOutput": {"permissionDecision": "ask",
+                                                                    "permissionDecisionReason": "Boxdawn guard: x"}}
+    monkeypatch.setattr(command_hook, "decide", decide)
+    out = opencode_hook.decide(_edit([".mcp.json", "notes.txt", ".git/config", "~/.bashrc"]))
+    assert out == {"decision": "ask", "reason": "Boxdawn guard: x"} and asked == [".git/config", "~/.bashrc"]
+
+
 @pytest.mark.parametrize("path", _RUNS_LATER)
 def test_1_refuses_a_change_to_a_file_that_runs_later(someone, path):
     out = opencode_hook.decide(_edit([path], api=1))

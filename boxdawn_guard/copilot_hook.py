@@ -164,7 +164,7 @@ def _file_tool(tool: str, payload: dict) -> dict | None:
         if "permissionDecision" in verdict:
             return {"permissionDecision": verdict["permissionDecision"],
                     "permissionDecisionReason": verdict.get("permissionDecisionReason", "").replace(
-                        "`Write` ", f"`{tool}` ", 1)}
+                        "`Write`", f"`{tool}`", 1)}  # the line's first word, in English and in Korean
     return None
 
 
