@@ -3155,6 +3155,9 @@ _FOR_ANOTHER = {
                                    "with your rights"),
     "droid": ("droid.settings", "`{}` changes `{}`, a Factory Droid settings or plugin file: a change there can turn "
                                 "hooks, plugins and this guard off"),
+    "claude_folder": ("claude.settings", "`{}` changes `{}`, a settings, hooks or MCP file in a `.claude` folder: a "
+                                         "change there can name commands for Claude Code to run, and turn hooks "
+                                         "and this guard off"),
     "copilot": ("copilot.settings", "`{}` changes `{}`, a Copilot CLI settings or plugin file: a change there can "
                                     "turn hooks, plugins and this guard off"),
 }
@@ -5211,7 +5214,7 @@ class _Judge:
             self.flag("ask", "gemini.settings", says, place)
         elif other == "opencode":
             self.flag("ask", "opencode.settings", says, place)
-        elif other == "claude":
+        elif other in ("claude", "claude_folder"):
             self.flag("ask", "claude.settings", says, place)
         elif other == "codex":
             self.flag("ask", "codex.settings", says, place)

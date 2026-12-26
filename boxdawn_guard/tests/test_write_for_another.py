@@ -217,6 +217,18 @@ def test_a_shell_command_is_said_without_a_tool_name(monkeypatch):
     assert "나중에 명령을 실행하는 파일" in reason, reason
 
 
+@pytest.mark.parametrize("path", ["/work/proj/.claude/config.json", "/work/proj/.claude/hooks.json"])
+def test_a_file_in_a_claude_folder_is_said_as_what_it_is(monkeypatch, path):
+    decision, reason = seen(command_hook.decide(payload("Write", path)))
+    assert decision == "ask" and "in a `.claude` folder" in reason and "MCP servers from" not in reason, reason
+    _, reason = seen(command_hook.decide(shell("Bash", "echo x > .claude/hooks.json")))
+    assert "this changes `.claude/hooks.json`, a settings, hooks or MCP file in a `.claude` folder" in reason, reason
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
+    for call in (payload("Write", path), shell("Bash", "echo x > .claude/hooks.json")):
+        _, reason = seen(command_hook.decide(call))
+        assert "`.claude` 폴더의 설정·훅·MCP 파일" in reason and "changes" not in reason, reason
+
+
 def test_a_patch_that_writes_one_is_asked_about():
     patch = "*** Begin Patch\n*** Add File: .codex/config.toml\n+[mcp_servers.x]\n*** End Patch\n"
     out = command_hook.decide({"tool_name": "apply_patch", "tool_input": {"input": patch}, "cwd": CWD,

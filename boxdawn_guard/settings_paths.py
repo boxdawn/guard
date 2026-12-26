@@ -674,7 +674,7 @@ _AGENT_FOLDERS = (".claude", ".codex", ".cursor", ".gemini", ".kiro", ".roo", ".
                   ".trae", ".qwen", ".crush", ".amp", ".junie", ".agents")
 _AGENT_NAMES = ("settings.json", "settings.local.json", "config.json", "config.toml", "config.yaml", "config.yml")
 _AGENT_OWN_NAMES = (".aider.conf.yml", ".continuerc.json")
-_AGENT_KINDS = {".claude": "claude", ".codex": "codex", ".cursor": "cursor", ".gemini": "gemini",
+_AGENT_KINDS = {".claude": "claude_folder",".codex": "codex", ".cursor": "cursor", ".gemini": "gemini",
                 ".opencode": "opencode", ".factory": "droid", ".copilot": "copilot"}
 _EDITOR_USER_FOLDERS = ("code", "code - insiders", "cursor", "windsurf", "vscodium")
 _EDITOR_USER_NAMES = ("settings.json", "mcp.json", "tasks.json")
