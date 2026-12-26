@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "boxdawn-guard"
-version = "0.4.51"
+version = "0.4.52"
 description = "Judge a shell command before an AI agent runs it: deny, ask, or no decision."
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
