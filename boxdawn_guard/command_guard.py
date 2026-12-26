@@ -3215,9 +3215,21 @@ def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rule
                            _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
             other = writes_for_another(path, cwd=cwd, home=home)
             if other and not any(f.rule == _FOR_ANOTHER[other][0] for f in judge.findings):
-                rule, says = _FOR_ANOTHER[other]
-                judge.flag("ask", rule, says.format(*((tool, path) if says.count("{}") == 2 else (path,))),
-                           _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
+                says = _FOR_ANOTHER[other][1]
+                says = says.format(*((tool, path) if says.count("{}") == 2 else (path,)))
+                place = _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home))
+                if other == "gemini":
+                    judge.flag("ask", "gemini.settings", says, place)
+                elif other == "opencode":
+                    judge.flag("ask", "opencode.settings", says, place)
+                elif other == "claude":
+                    judge.flag("ask", "claude.settings", says, place)
+                elif other == "codex":
+                    judge.flag("ask", "codex.settings", says, place)
+                elif other == "cursor":
+                    judge.flag("ask", "cursor.settings", says, place)
+                else:
+                    judge.flag("ask", "write.runs_later", says, place)
         elif judge._is_secret(path, glob_matches_dots=True):
             judge.flag("ask", "secret.read", f"`{tool}` reads the secret file `{path}`", judge._where(path))
     decision = judge.decision
