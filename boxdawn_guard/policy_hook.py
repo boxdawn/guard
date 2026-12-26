@@ -10,7 +10,8 @@ What it answers:
 - no rule file anywhere: nothing, before anything else is loaded;
 - each file is asked by itself and the strongest answer stands (`tool_policy.strongest`);
 - a file that is there and cannot be used asks about every such call (`policy_files.BROKEN`);
-- a hook input this guard cannot read (not JSON, nested too deep, a number too long, too large) meets
+- a hook input this guard cannot read (not JSON, nested deeper than `DEEPEST`, a number too long, too
+  large) meets
   the strongest thing each file says about any server or host: it may be the call a rule is about, and
   what makes it unreadable is in the call's arguments, which the model writes. Somebody is taken to be
   present only where the input's bytes name one mode, once, and it is a mode with somebody present;
@@ -59,6 +60,21 @@ FILE_UNREADABLE = "policy.file_unreadable"
 INPUT_UNREADABLE = "policy.input_unreadable"
 NOBODY = "nobody is present to approve it"
 PRESENT_MODES = frozenset({"default", "acceptEdits", "plan", "auto"})
+# How deep a JSON value may be nested and still be read. Counted here: how deep the system's own reader
+# goes before it gives up differs from one system to the next, and the answer must not.
+DEEPEST = 64
+
+
+def too_deep(value) -> bool:
+    """Whether a JSON value is nested deeper than `DEEPEST`."""
+    level, depth = [value], 0
+    while level:
+        depth += 1
+        if depth > DEEPEST:
+            return True
+        level = [inner for one in level if isinstance(one, (dict, list))
+                 for inner in (one.values() if isinstance(one, dict) else one) if isinstance(inner, (dict, list))]
+    return False
 KOREAN = "한국어"
 _UNSEEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]")
 
@@ -242,7 +258,8 @@ def read_input(stream) -> object:
     except MemoryError:
         return Unreadable()
     try:
-        return json.loads(raw.decode("utf-8-sig"))
+        value = json.loads(raw.decode("utf-8-sig"))
+        return Unreadable(raw) if too_deep(value) else value
     except (ValueError, RecursionError, MemoryError):
         return Unreadable(raw)
 
@@ -289,6 +306,8 @@ def _load_settings(path: str):
         return None, f"it could not be read ({type(e).__name__})", None
     try:
         value = json.loads(raw.decode("utf-8-sig"))
+        if too_deep(value):
+            raise RecursionError
     except RecursionError:
         return None, "it is nested too deep for this guard to read", None
     except ValueError:

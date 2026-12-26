@@ -8,6 +8,7 @@ can let an ordinary change through before the judging code loads (`ordinary_chan
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import os
 import posixpath
@@ -35,6 +36,7 @@ _DEVICE_DRIVE = re.compile(r"^(?://[?.]/(?:globalroot/(?:\?\?|global\?\?|dosdevi
 _PLUGIN_FOLDERS = ("plugins", "cowork_plugins")
 
 
+@functools.lru_cache(maxsize=4096)  # the same few folders are read again for every path a line names
 def _path_text(path: str, cwd: str, home: str, windows: bool = os.name == "nt") -> str:
     """A path as text only, the way Windows and Claude Code read a name: backslashes as `/`, a
     device prefix in front of a drive (`//?/`, `//./`, `/??/`, `//?/globalroot/??/` and the like,
@@ -67,6 +69,7 @@ def _path_text(path: str, cwd: str, home: str, windows: bool = os.name == "nt") 
     return (drive + posixpath.normpath(path[len(drive):])).lower()
 
 
+@functools.lru_cache(maxsize=4096)
 def _posix_text(path: str, cwd: str, home: str) -> str:
     """A path as text only, the way macOS and Linux read it (and Node's `path.posix`): a
     backslash or a colon is a letter, `~` the home folder, relative to the session's folder,
@@ -783,7 +786,7 @@ _POLICY_ENV = "BOXDAWN_GUARD_ORG_POLICY"
 # The org's places are at the start of a path, after what a drive or a system's own folder may be written
 # as: `C:`, `/c`, `/mnt/c`, `/cygdrive/c`, `//localhost/c$`, `//?/C:`, macOS's `/private` and data volume.
 _ORG_PLACES = re.compile(
-    r"(?:[a-z]:)?(?:/[a-z]|/mnt/[a-z]|/cygdrive/[a-z]|//(?:localhost|127\.0\.0\.1)/[a-z]\$|//[?.]/[a-z]:"
+    r"(?:[a-z]:)?(?:/[a-z]|/mnt/[a-z]|/cygdrive/[a-z]|//?(?:localhost|127\.0\.0\.1)/[a-z]\$|//[?.]/[a-z]:"
     r"|/private|/system/volumes/data)?"
     r"(?:/etc/boxdawn-guard(?:/.*)?|/(?:program files|library/application support)/boxdawn(?:/guard(?:/.*)?)?)")
 _OS_HOME: list = []

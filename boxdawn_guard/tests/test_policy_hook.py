@@ -623,3 +623,20 @@ def test_the_view_does_not_fault_the_programs_place_where_it_cannot_know_it(plac
     out = io.StringIO()
     assert policy_hook.cli(["policy"], env={}, home=str(home), platform="linux", exe=None, out=out) == 0
     assert ": on in " in out.getvalue()
+
+
+def nested(depth):
+    return b'{"hook_event_name": "PreToolUse", "tool_name": "mcp__prod-db__query", "permission_mode": "default", ' \
+           b'"tool_input": ' + b"[" * depth + b"]" * depth + b"}"
+
+
+def test_how_deep_an_input_may_be_is_counted_here_and_is_the_same_on_every_system(place):
+    home, _ = place
+    put(person_file(home), {"v": 1, "mcp": {"unlisted": "ask", "rules": [{"server": "other", "level": "deny"}]}})
+    readable = read(nested(policy_hook.DEEPEST - 1))   # the input's own object is one level
+    assert isinstance(readable, dict) and ask(place, readable)[0] == "ask"         # the rule for this server
+    for depth in (policy_hook.DEEPEST, 200, 900, 5000):
+        raw = nested(depth)
+        assert isinstance(read(raw), policy_hook.Unreadable), depth
+        assert ask(place, read(raw))[0] == "deny", depth                              # the strongest thing said
+    assert not policy_hook.too_deep({"a": [{"b": 1}] * 1000}) and policy_hook.too_deep([[[]]] * 3) is False

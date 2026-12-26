@@ -4,6 +4,7 @@ hashes only."""
 from __future__ import annotations
 
 import json
+import time
 import os
 import subprocess
 import sys
@@ -360,3 +361,29 @@ def test_the_plugin_runs_it_at_a_sessions_start_and_at_a_settings_change():
     assert option["type"] == "boolean" and option["default"] is True
     with open(os.path.join(ROOT, "packaging", "guard_entry.py"), encoding="utf-8") as f:
         assert '["definitions"]' in f.read()
+
+
+def test_what_was_kept_for_a_folder_goes_after_thirty_days_without_a_session_there(place, tmp_path):
+    home, project, data = place
+    other = tmp_path / "other"
+    put(project / ".mcp.json", {"mcpServers": {"a": {"command": "x"}}})
+    put(other / ".mcp.json", {"mcpServers": {"b": {"command": "y"}}})
+    assert "first session" in said(start(place)) and "first session" in said(start(place, project=other))
+    kept = sorted((data / seen.STATE_DIR).iterdir())
+    assert len(kept) == 3  # the person's own, and one for each folder
+    day = 86400
+    for p in kept:
+        os.utime(p, (time.time() - 29 * day, time.time() - 29 * day))
+    assert start(place) is None                                    # nothing changed: looked at today
+    assert sorted((data / seen.STATE_DIR).iterdir()) == kept
+    stale = [p for p in kept if time.time() - p.stat().st_mtime > 28 * day]
+    assert len(stale) == 1                                         # the other folder's
+    os.utime(stale[0], (time.time() - 31 * day, time.time() - 31 * day))
+    half = data / seen.STATE_DIR / "x.json.1.tmp"
+    half.write_text("{")
+    os.utime(half, (time.time() - 31 * day, time.time() - 31 * day))
+    (data / seen.STATE_DIR / "notes.txt").write_text("kept")
+    assert start(place) is None
+    assert sorted(p.name for p in (data / seen.STATE_DIR).iterdir()) == sorted(
+        [p.name for p in kept if p != stale[0]] + ["notes.txt"])
+    assert "first session" in said(start(place, project=other))    # a first session there again

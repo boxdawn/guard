@@ -15,8 +15,9 @@ name, a device prefix).
 
 It tells; it does not ask and it stops nothing. On unless `change_notice` is turned off. What was seen
 last time is kept in the plugin's data folder as salted hashes only (`call_log.salt`): no name, path or
-definition is written. With a salt file that is not whole nothing is kept, and a session's start says
-so. The first session in a folder says once what the folder's own files define; the user's own files are
+definition is written. What was kept for a folder goes once no session has started there for
+`KEEP_DAYS` days, as a day of the call record does: the next session there is a first one again. With a
+salt file that is not whole nothing is kept, and a session's start says so. The first session in a folder says once what the folder's own files define; the user's own files are
 taken as they are the first time. During a session a change to a settings file gets the same line
 (`ConfigChange`); a change to `.mcp.json` is seen at the next session's start.
 
@@ -37,9 +38,10 @@ import hashlib
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
-from boxdawn_guard.call_log import SALT_FILE, salt, salt_spoiled
+from boxdawn_guard.call_log import KEEP_DAYS, SALT_FILE, salt, salt_spoiled
 
 STATE_VERSION = 1
 STATE_DIR = "definitions"
@@ -176,6 +178,17 @@ def _write_state(path: Path, items: dict, check: str) -> None:
     os.replace(made, path)
 
 
+def _prune(folder: Path, now: float) -> None:
+    """Delete what was kept for a folder no session looked at for KEEP_DAYS days (and a file left half
+    written). Never raises."""
+    try:
+        for p in folder.iterdir():
+            if p.suffix in (".json", ".tmp") and p.stat().st_mtime < now - KEEP_DAYS * 86400:
+                p.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _differences(old: dict, new: dict) -> dict[tuple[str, str, str], dict[str, int]]:
     """(kind, scope, file) -> how many are new, changed and gone. A file that was or is compared whole
     has that one line only."""
@@ -229,6 +242,12 @@ def look(data_dir: str, project: str, config_dir: str, config_file: str) -> tupl
             changed.update(_differences(old, new))
         if old != new:
             _write_state(path, new, check)
+        else:
+            try:
+                os.utime(path)  # looked at today
+            except OSError:
+                pass
+    _prune(folder, time.time())
     return first, changed, resalted
 
 
