@@ -3190,7 +3190,7 @@ def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rule
                     not any(f.rule == "write.runs_later" for f in judge.findings):
                 judge.flag("ask", "write.runs_later",
                            f"`{tool}` changes `{path}`, a file that runs by itself later (a shell's start file, "
-                           "a git hook or a start-up folder): what is written there runs with your rights",
+                           "git's hooks or config, a start-up folder): what is written there runs with your rights",
                            _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
         elif judge._is_secret(path, glob_matches_dots=True):
             judge.flag("ask", "secret.read", f"`{tool}` reads the secret file `{path}`", judge._where(path))

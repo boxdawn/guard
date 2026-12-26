@@ -572,36 +572,62 @@ def changes_guard_program(path: str, *, cwd: str, home: str, windows: bool = os.
                                      lambda t: _in_program(t, caches), real_dirs)
 
 
-# Files that run by themselves later, by their path as text (`_path_text`: lower case, `/`), wherever they
-# are: a shell reads its start file at the next shell, git runs a hook at the next commit, the system starts
-# what is in a start-up folder at the next sign-in. Not seen: a link to one of these, a hooks folder named by
-# `core.hooksPath`, a start file named by `ZDOTDIR` or `BASH_ENV`, PowerShell's profile for all users (beside
-# its program), a program in a `bin` folder of the home that stands in for a common command, CI workflows.
-_SHELL_START = frozenset({".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zprofile", ".zshenv"})
+# Files that run by themselves later, by their path as text (`_path_text`: lower case, `/`): a shell reads
+# its start file at the next shell, git runs a hook or a command its config names at the next git command,
+# the system starts what is in a start-up folder at the next sign-in. A start file or a git folder is one
+# wherever it is (a dotfiles repository installs what it holds); a start-up folder only at its place in the
+# home folder or the system's. Not seen: a link to one of these, a hooks folder named by `core.hooksPath`
+# (the config that names it is), a start file named by `ZDOTDIR`, `BASH_ENV` or `XDG_CONFIG_HOME`,
+# PowerShell's profile for all users (beside its program) and its `Modules`, a crontab, a program in a `bin`
+# folder of the home that stands in for a common command, CI workflows, a hook manager's file other than
+# the three here, a notebook (`NotebookEdit` is not sent to this hook).
+_SHELL_START = frozenset({
+    ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".xprofile",
+    ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".envrc", ".gitconfig",
+    ".pre-commit-config.yaml", "lefthook.yml"})  # the last two: what git's hooks run, named by a hook manager
 _POWERSHELL_FOLDERS = frozenset({"powershell", "windowspowershell"})
-_START_FOLDERS = (("start menu", "programs", "startup"), ("launchagents",), (".config", "autostart"),
-                  (".config", "systemd", "user"))
+_POWERSHELL_PROFILES = frozenset({"profile.ps1", "microsoft.powershell_profile.ps1", "microsoft.vscode_profile.ps1"})
+_UNIT = (".service", ".timer", ".socket", ".path", ".target", ".mount", ".automount", ".slice")
+_SYSTEM_START = re.compile(r"(?:[a-z]:)?/(?:library/launch(?:agents|daemons)|etc/xdg/autostart)/.")
+_SYSTEM_UNITS = re.compile(r"(?:[a-z]:)?/etc/systemd/(?:user|system)/.")
 
 
-def _runs_later(text: str) -> bool:
+def _runs_later(text: str, home: str = "") -> bool:
+    """`home`: the home folder read the same way as `text`."""
     parts = [p for p in text.split("/") if p]
     if len(parts) < 2:
         return False
     name, folders = parts[-1], parts[:-1]
-    if name in _SHELL_START or folders[-1] == "fish" and name == "config.fish":
+    if name in _SHELL_START or folders[-1] == ".ssh" and name == "rc" or ".husky" in folders:
         return True
-    if name.endswith("profile.ps1") and folders[-1] in _POWERSHELL_FOLDERS:
+    if folders[-1] == "fish" and name == "config.fish" or folders[-2:] == ["fish", "conf.d"] and name.endswith(".fish"):
         return True
-    if folders[-1] == "hooks" and ".git" in folders[:-1] and not name.endswith(".sample"):
+    if name in _POWERSHELL_PROFILES and folders[-1] in _POWERSHELL_FOLDERS:
         return True
-    return any(tuple(folders[i:i + len(place)]) == place for place in _START_FOLDERS
-               for i in range(len(folders) - len(place) + 1))
+    # git: its config (`core.hooksPath`, `core.fsmonitor`, an alias), and anything under a hooks folder
+    if folders[-2:] == [".config", "git"] or name == "config" and (
+            folders[-1].endswith(".git") or folders[-3:-1] == [".git", "modules"]):
+        return True
+    if not name.endswith(".sample") and any(
+            part == "hooks" and any(p.endswith(".git") for p in folders[:i]) for i, part in enumerate(folders)):
+        return True
+    if any(folders[i:i + 3] == ["start menu", "programs", "startup"] for i in range(len(folders) - 2)):
+        return True
+    if _SYSTEM_START.match(text) or _SYSTEM_UNITS.match(text) and name.endswith(_UNIT):
+        return True
+    home = home.rstrip("/")
+    if not home or not text.startswith(home + "/"):
+        return False
+    rest = text[len(home) + 1:]
+    if rest.startswith(("library/launchagents/", ".config/autostart/")):
+        return True
+    return rest.startswith(".config/systemd/user/") and name.endswith(_UNIT)
 
 
 def writes_runs_later(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> bool:
     """Whether a writing tool given `path` changes a file that runs by itself later (`_runs_later`), read as
     `writes_guard_off` reads a path."""
-    return any(_runs_later(read(path)) for read in _readers(path, cwd, home, windows))
+    return any(_runs_later(read(path), read(home) if home else "") for read in _readers(path, cwd, home, windows))
 
 
 # The hosts whose file tools `command_guard.evaluate_file_tool` judges for the guard's data folder: Copilot CLI's

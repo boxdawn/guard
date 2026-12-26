@@ -238,9 +238,9 @@ _TABLE = (
      "connected servers' tools and fetched pages are no longer asked",
      "`bdxguard policy off`: 이 차단기 규칙 파일의 훅 줄을 설정에서 뺍니다. 연결된 서버의 도구와 가져오기에 "
      "대한 규칙을 더는 묻지 않습니다"),
-    ("`{}` changes `{}`, a file that runs by itself later (a shell's start file, a git hook or a start-up folder): "
-     "what is written there runs with your rights",
-     "`{0}`: 나중에 저절로 실행되는 파일을 바꿉니다: `{1}` (셸 시작 파일·git 훅·시작 폴더). 거기 쓴 것은 "
+    ("`{}` changes `{}`, a file that runs by itself later (a shell's start file, git's hooks or config, a start-up "
+     "folder): what is written there runs with your rights",
+     "`{0}`: 나중에 저절로 실행되는 파일을 바꿉니다: `{1}` (셸 시작 파일·git 훅과 설정·시작 폴더). 거기 쓴 것은 "
      "사용자 권한으로 실행됩니다"),
     ("`{}` is a Copilot CLI settings or plugin file: a change there can turn hooks, plugins and this guard off",
      "`{0}`: Copilot CLI 설정·플러그인 파일입니다. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),

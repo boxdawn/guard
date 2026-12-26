@@ -20,7 +20,12 @@ ASKED = [
     "~/.bashrc", "/home/me/.bashrc", "/home/me/.bash_profile", "~/.bash_login", "~/.profile", "~/.zshrc", "~/.zprofile", "~/.zshenv",
     "/work/proj/.bashrc", ".zshrc", "../other/.bashrc", "/work/proj/src/../.bashrc", "~/.BASHRC",
     "C:\\Users\\me\\.bashrc", "C:\\Users\\me\\.bashrc. ", "~/.config/fish/config.fish",
-    "/home/me/.config/fish/config.fish",
+    "/home/me/.config/fish/config.fish", "~/.config/fish/conf.d/x.fish", "~/.zlogin", "~/.zlogout",
+    "~/.bash_logout", "~/.bash_aliases", "/work/proj/.envrc", "~/.xprofile", "~/.ssh/rc",
+    "/work/proj/dotfiles/.bashrc",  # a dotfiles repository installs what it holds
+    # git's config: the hooks folder, an alias and `core.fsmonitor` are named there
+    "~/.gitconfig", "~/.config/git/config", "~/.config/git/attributes", "/work/proj/.git/config",
+    "/srv/repo.git/config", "/work/proj/.git/modules/lib/config",
     # a PowerShell profile
     "C:\\Users\\me\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1",
     "C:\\Users\\me\\Documents\\WindowsPowerShell\\profile.ps1",
@@ -30,10 +35,16 @@ ASKED = [
     ".git/hooks/pre-commit", "/work/proj/.git/hooks/post-checkout", "/work/proj/.git/hooks/pre-push",
     "C:\\proj\\.git\\hooks\\pre-commit", "/work/proj/.GIT/Hooks/pre-commit", "sub/.git/hooks/commit-msg",
     "/work/proj/.git/modules/lib/hooks/post-merge", "/work/proj/.git/hooks/sub/../pre-commit",
+    "/srv/repo.git/hooks/pre-receive", "/work/proj/.git/hooks/pre-commit.d/10-x", "/work/proj/.git/hooks/_/husky.sh",
+    "/work/proj/test/fixtures/.git/hooks/pre-commit",
+    # a hook manager's files: what git's hooks run
+    "/work/proj/.husky/pre-commit", "/work/proj/.husky/_/husky.sh", "/work/proj/.pre-commit-config.yaml",
+    "/work/proj/lefthook.yml",
     # what starts with the session of the person
     "C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\run.bat",
     "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp\\x.lnk",
-    "~/Library/LaunchAgents/com.me.job.plist", "/Library/LaunchAgents/x.plist",
+    "~/Library/LaunchAgents/com.me.job.plist", "/Library/LaunchAgents/x.plist", "/Library/LaunchDaemons/x.plist",
+    "/etc/xdg/autostart/x.desktop", "/etc/systemd/system/job.service", "~/.config/systemd/user/job.timer",
     "~/.config/autostart/thing.desktop", "~/.config/systemd/user/job.service",
     "/home/me/.config/systemd/user/default.target.wants/job.service",
 ]
@@ -42,8 +53,13 @@ NOT_ASKED = [
     "/work/proj/.git/hooks/pre-commit.sample", ".git/hooks/README.sample",
     "/work/proj/docs/.bashrc.md", "/work/proj/bashrc", "/work/proj/notes/zshrc.txt", "/work/proj/.bashrc.bak",
     "/work/proj/.github/workflows/ci.yml",  # runs elsewhere, later: not asked about for now
-    "/work/proj/hooks/pre-commit", "/work/proj/.husky/pre-commit", "/work/proj/src/git/hooks/x.py",
-    "/work/proj/.git/config", "/work/proj/.git/hooks",  # the folder's own name is not a file in it
+    "/work/proj/hooks/pre-commit", "/work/proj/husky/pre-commit", "/work/proj/src/git/hooks/x.py",
+    "/work/proj/.git/hooks",  # the folder's own name is not a file in it
+    "/work/proj/.git/hooks/pre-commit.d/x.sample", "/work/proj/.git/description", "/work/proj/config",
+    "/work/proj/pkg/LaunchAgents/x.plist", "/work/proj/.config/autostart/x.desktop",
+    "/work/proj/.config/systemd/user/job.service", "~/.config/systemd/user/readme.md",
+    "~/Documents/PowerShell/my_profile.ps1", "~/Documents/PowerShell/Scripts/profile.ps1",
+    "~/.ssh/config", "~/.config/fish/functions/x.fish", "/work/proj/conf.d/x.fish",
     "/work/proj/profile.ps1", "/work/proj/scripts/Microsoft.PowerShell_profile.ps1", "/work/proj/powershell/build.ps1",
     "/work/proj/Startup/run.bat", "/work/proj/Programs/Startup/run.bat", "/work/proj/LaunchAgents.md",
     "/work/proj/autostart/x.desktop", "/work/proj/systemd/user/job.service", "/work/proj/fish/notes.fish",
