@@ -345,12 +345,15 @@ def read(data_dir: str | None) -> list[dict]:
     return list(each(data_dir))
 
 
-def each(data_dir: str | None):
-    """The lines `read` gives, one at a time and in its order: a day's file is in memory, not the record."""
+def each(data_dir: str | None, first_day: str | None = None):
+    """The lines `read` gives, one at a time and in its order: a day's file is in memory, not the record.
+    `first_day` (`20261227`): the day files before it are not opened."""
     folder = Path(data_dir) / LOG_DIR if data_dir else None
     if folder is None or not folder.is_dir():
         return
     for p in sorted(p for p in folder.iterdir() if DAY_FILE.fullmatch(p.name)):
+        if first_day and p.name[:8] < first_day:
+            continue
         try:
             rows = p.read_text(encoding="ascii", errors="replace").splitlines()
         except OSError:
@@ -443,12 +446,13 @@ EXPORT_COLUMNS = ("v", "t", "agent_host", "phase", "kind", "tool", "effect", "wh
 _EXPORT_USAGE = "usage: bdxguard calls export [jsonl|csv] [--since YYYY-MM-DD]"
 
 
-def export_rows(data_dir: str | None, since: float | None = None) -> list[dict]:
-    """The record's lines as they may be written out: `EXPORT_COLUMNS` only, each value in the shape the
-    record gives it. `since`: only the lines at or after this time."""
+def export_rows(data_dir: str | None, since: float | None = None):
+    """The record's lines as they may be written out, one at a time: `EXPORT_COLUMNS` only, each value in
+    the shape the record gives it. `since`: only the lines at or after this time, and a day's file is the
+    day of UTC its lines were written on, so the files of the days before are not opened."""
     kinds = {kind for kind, _ in _HIDDEN}
-    rows = []
-    for line in read(data_dir):
+    first_day = None if since is None else time.strftime("%Y%m%d", time.gmtime(max(since, 0)))
+    for line in each(data_dir, first_day):
         row = {}
         for key in EXPORT_COLUMNS:
             value = line.get(key)
@@ -464,20 +468,23 @@ def export_rows(data_dir: str | None, since: float | None = None) -> list[dict]:
                 row[key] = value
         if since is not None and not row.get("t", -1) >= since:
             continue
-        rows.append(row)
-    return rows
+        yield row
 
 
-def export(data_dir: str | None, how: str = "jsonl", since: float | None = None) -> str:
-    """The record as one text, `jsonl` or `csv`: for the caller to print. Nothing is written or sent here."""
+def export_texts(data_dir: str | None, how: str = "jsonl", since: float | None = None):
+    """The record as `jsonl` or `csv`, a row's text at a time (the table's head row first): for the caller
+    to print as it comes, so that the record is not held. Nothing is written or sent here."""
     rows = export_rows(data_dir, since)
     if how == "jsonl":
-        return "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows)
+        for row in rows:
+            yield json.dumps(row, separators=(",", ":")) + "\n"
+        return
     import csv
     import io
     out = io.StringIO()
     table = csv.writer(out, lineterminator="\n")
     table.writerow(EXPORT_COLUMNS)
+    yield out.getvalue()
     for row in rows:
         cells = []
         for key in EXPORT_COLUMNS:
@@ -487,8 +494,15 @@ def export(data_dir: str | None, how: str = "jsonl", since: float | None = None)
             elif isinstance(value, str) and value[:1] in ("=", "+", "-", "@"):
                 value = "'" + value  # a table program would read it as a formula
             cells.append(value)
+        out.seek(0)
+        out.truncate()
         table.writerow(cells)
-    return out.getvalue()
+        yield out.getvalue()
+
+
+def export(data_dir: str | None, how: str = "jsonl", since: float | None = None) -> str:
+    """`export_texts` as one text."""
+    return "".join(export_texts(data_dir, how, since))
 
 
 def _export_cli(args: list[str]) -> int:
@@ -506,11 +520,13 @@ def _export_cli(args: list[str]) -> int:
         print(_EXPORT_USAGE, file=sys.stderr)
         return 2
     data_dir = _data_dir()
-    text = export(data_dir, how, since)
+    rows = -1 if how == "csv" else 0  # the table's head row is not one
+    for text in export_texts(data_dir, how, since):
+        sys.stdout.buffer.write(text.encode("ascii", "backslashreplace"))
+        rows += 1
+    sys.stdout.buffer.flush()
     if is_off(data_dir):
         print("The record is turned off (`call_log`): nothing new is written.", file=sys.stderr)
-    if not text or (how == "csv" and text.count("\n") == 1):
+    if not rows:
         print("Nothing recorded.", file=sys.stderr)
-    sys.stdout.buffer.write(text.encode("ascii", "backslashreplace"))
-    sys.stdout.buffer.flush()
     return 0

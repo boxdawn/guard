@@ -75,7 +75,30 @@ def test_every_key_a_line_is_written_with_is_a_column(data):
     # What is written out is what was written: no value is lost on the way.
     kept = [json.loads(row) for p in sorted((data / call_log.LOG_DIR).glob("*.jsonl"))
             for row in p.read_text("ascii").splitlines()]
-    assert call_log.export_rows(str(data)) == kept
+    assert list(call_log.export_rows(str(data))) == kept
+
+
+def test_it_writes_as_it_reads_and_since_opens_no_file_of_a_day_before(data, capfd, monkeypatch):
+    monkeypatch.setattr(call_log, "read", lambda data_dir: pytest.fail("the export read the whole record"))
+    opened = []
+    whole = call_log.Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        opened.append(self.name)
+        return whole(self, *args, **kwargs)
+
+    monkeypatch.setattr(call_log.Path, "read_text", read_text)
+    assert len(cli(capfd)[1].splitlines()) == 4 and opened == ["20261224.jsonl", "20261227.jsonl"]
+    del opened[:]
+    assert len(cli(capfd, "csv", "--since", "2026-12-25")[1].splitlines()) == 3 and opened == ["20261227.jsonl"]
+    del opened[:]
+    assert cli(capfd, "--since", "2026-12-28")[1] == "" and opened == []
+    # The first text is out before the second day's file is opened.
+    del opened[:]
+    texts = call_log.export_texts(str(data), "csv")
+    assert next(texts).startswith("v,t,") and opened == []
+    assert "Bash" in next(texts) and opened == ["20261224.jsonl"]
+    assert len(list(texts)) == 3 and call_log.export(str(data), "csv").count("\n") == 5
 
 
 def test_the_table_has_a_head_and_every_column_in_each_row(data, capfd):
