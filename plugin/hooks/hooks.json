@@ -5,17 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo `# <#` >/dev/null; case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/place.ps1\" ;; *) exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/place.sh\" ;; esac\n#> | Out-Null\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/place.ps1\""
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe",
-            "args": ["definitions"],
-            "timeout": 10
+            "command": "echo `# <#` >/dev/null; case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/place.ps1\" </dev/null ;; *) sh \"${CLAUDE_PLUGIN_ROOT}/scripts/place.sh\" </dev/null ;; esac || exit; [ -f \"${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe\" ] || exit 0; exec \"${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe\" definitions\n#> | Out-Null\n$null | powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/place.ps1\"; if ($LASTEXITCODE) { exit $LASTEXITCODE }; if (Test-Path \"${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe\") { & \"${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe\" definitions }"
           }
         ]
       }

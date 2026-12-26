@@ -278,7 +278,20 @@ def test_a_settings_change_during_a_session_gets_the_same_line(place):
     out = start(place, event="ConfigChange")
     assert "during this session" in said(out) and "hooks new in the project's settings" in said(out)
     assert set(out) == {"systemMessage"}  # it tells: no decision, the reload goes on
-    assert start(place) is None  # the next session's start does not say it again
+    # Claude Code 2.1.355 does not show that line, so it is not kept as said: a second change in the
+    # session says it again, and so does the next session's start, once.
+    assert said(start(place, event="ConfigChange")) == said(out)
+    again = start(place)
+    assert "since the last session" in said(again) and "hooks new in the project's settings" in said(again)
+    assert "additionalContext" in again["hookSpecificOutput"] and start(place) is None
+
+
+def test_a_settings_change_in_a_folders_first_session_is_not_its_first_look(place):
+    home, project, data = place
+    put(project / ".mcp.json", {"mcpServers": {"a": {"command": "x"}}})
+    assert start(place, event="ConfigChange") is not None
+    assert not list((data / "definitions").glob("*.json")) if (data / "definitions").exists() else True
+    assert "first session" in said(start(place))
 
 
 def test_nothing_is_kept_but_salted_hashes(place):
@@ -351,11 +364,21 @@ def test_the_hook_prints_one_json_object_or_nothing_and_loads_no_judging_code(pl
 def test_the_plugin_runs_it_at_a_sessions_start_and_at_a_settings_change():
     with open(os.path.join(ROOT, "plugin", "hooks", "hooks.json"), encoding="utf-8") as f:
         hooks = json.load(f)["hooks"]
-    for event, matcher in (("SessionStart", None), ("ConfigChange", "user_settings|project_settings|local_settings")):
-        ours = [(group.get("matcher"), h) for group in hooks[event] for h in group["hooks"]
-                if h.get("args") == ["definitions"]]
-        assert len(ours) == 1 and ours[0][0] == matcher
-        assert ours[0][1]["command"].endswith("/current/bdxguard.exe") and ours[0][1]["timeout"] <= 20
+    ours = [(group.get("matcher"), h) for group in hooks["ConfigChange"] for h in group["hooks"]
+            if h.get("args") == ["definitions"]]
+    assert len(ours) == 1 and ours[0][0] == "user_settings|project_settings|local_settings"
+    assert ours[0][1]["command"].endswith("/current/bdxguard.exe") and ours[0][1]["timeout"] <= 20
+    # At a session's start the line that puts the program in place runs it afterwards: a line of its own
+    # would run before the program is there in the first session after an install, and Claude Code shows
+    # that as "SessionStart:startup hook failed" (measured 12-26). One line for sh, Git Bash and PowerShell.
+    ((start,),) = [group["hooks"] for group in hooks["SessionStart"]]
+    assert "args" not in start
+    for_sh, _, for_powershell = start["command"].partition("\n#> | Out-Null\n")
+    exe = '"${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe"'
+    assert "exec" not in for_sh.split("esac")[0] and for_sh.count("</dev/null") == 2  # the input is for `definitions`
+    assert for_sh.endswith(f"esac || exit; [ -f {exe} ] || exit 0; exec {exe} definitions")
+    assert for_powershell.startswith("$null | powershell.exe ") and "#>" not in for_sh
+    assert for_powershell.endswith(f"if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}; if (Test-Path {exe}) {{ & {exe} definitions }}")
     with open(os.path.join(ROOT, "plugin", ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
         option = json.load(f)["userConfig"]["change_notice"]
     assert option["type"] == "boolean" and option["default"] is True

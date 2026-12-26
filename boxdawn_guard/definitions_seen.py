@@ -19,7 +19,9 @@ definition is written. What was kept for a folder goes once no session has start
 `KEEP_DAYS` days, as a day of the call record does: the next session there is a first one again. With a
 salt file that is not whole nothing is kept, and a session's start says so. The first session in a folder says once what the folder's own files define; the user's own files are
 taken as they are the first time. During a session a change to a settings file gets the same line
-(`ConfigChange`); a change to `.mcp.json` is seen at the next session's start.
+(`ConfigChange`) and is not kept: Claude Code 2.1.355 runs that hook and does not show what it says, so
+only a session's start, whose line is shown, counts as said. The next session's start says the change
+again. A change to `.mcp.json` is seen at the next session's start.
 
 Each file is read by itself. One that is there and that this guard cannot read as Claude Code may (a
 comment, a comma at an end, a value nested too deep, not an object) is compared whole, by its bytes: a
@@ -209,8 +211,9 @@ def _differences(old: dict, new: dict) -> dict[tuple[str, str, str], dict[str, i
     return {key: value for key, value in counts.items() if key[0] == "raw" or key[1:] not in whole}
 
 
-def look(data_dir: str, project: str, config_dir: str, config_file: str) -> tuple[dict, dict, bool] | None:
-    """Compare what is defined now with what was kept, and keep what is defined now. Returns (what the
+def look(data_dir: str, project: str, config_dir: str, config_file: str, *,
+         keep: bool = True) -> tuple[dict, dict, bool] | None:
+    """Compare what is defined now with what was kept, and with `keep` keep what is defined now. Returns (what the
     folder defines, seen here for the first time; what changed since the last look; whether what was kept
     was kept with another salt and so cannot be compared), the first two as `_differences` gives them;
     None when nothing can be kept (no salt)."""
@@ -240,6 +243,8 @@ def look(data_dir: str, project: str, config_dir: str, config_file: str) -> tupl
                 first = _differences({}, new)
         else:
             changed.update(_differences(old, new))
+        if not keep:
+            continue
         if old != new:
             _write_state(path, new, check)
         else:
@@ -247,7 +252,8 @@ def look(data_dir: str, project: str, config_dir: str, config_file: str) -> tupl
                 os.utime(path)  # looked at today
             except OSError:
                 pass
-    _prune(folder, time.time())
+    if keep:
+        _prune(folder, time.time())
     return first, changed, resalted
 
 
@@ -348,7 +354,7 @@ def answer(payload, data_dir: str | None, *, home: str | None = None) -> dict | 
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     config_file = os.path.join(config_dir or home, ".claude.json")
     in_session = payload["hook_event_name"] == "ConfigChange"
-    seen = look(data_dir, project, config_dir or os.path.join(home, ".claude"), config_file)
+    seen = look(data_dir, project, config_dir or os.path.join(home, ".claude"), config_file, keep=not in_session)
     if seen is None:
         # To the person only, and at a session's start only: it is theirs to mend.
         return {"systemMessage": _SPOILED[_korean()]} if not in_session and salt_spoiled(data_dir) else None
