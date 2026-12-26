@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import shutil
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -153,6 +154,12 @@ def main() -> int:
     class Quiet(ThreadingHTTPServer):
         def handle_error(self, request, client_address):  # a connection Claude Code drops is not news
             pass
+
+        def server_bind(self):
+            # `http.server`'s asks the resolver for the name of 127.0.0.1 when it starts: on the macOS
+            # runners that was a wait of about 35 seconds before the session. Nothing reads the name.
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
 
     server = Quiet(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
