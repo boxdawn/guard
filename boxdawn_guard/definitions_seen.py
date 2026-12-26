@@ -16,9 +16,11 @@ name, a device prefix).
 It tells; it does not ask and it stops nothing. On unless `change_notice` is turned off. What was seen
 last time is kept in the plugin's data folder as salted hashes only (`call_log.salt`): no name, path or
 definition is written. What was kept for a folder goes once no session has started there for
-`KEEP_DAYS` days, as a day of the call record does: the next session there is a first one again. With a
-salt file that is not whole nothing is kept, and a session's start says so. The first session in a folder says once what the folder's own files define; the user's own files are
-taken as they are the first time. During a session a change to a settings file gets the same line
+`KEEP_DAYS` days, as a day of the call record does: the next session there is a first look again. With a
+salt file that is not whole nothing is kept, and a session's start says so. The first look at a folder says
+once what the folder's own files define, and that it will say when that changes: it is not called the
+folder's first session, since after an update of this guard it is the first look at a folder long in use,
+where nothing changed. The user's own files are taken as they are the first time. During a session a change to a settings file gets the same line
 (`ConfigChange`) and is not kept: Claude Code 2.1.355 runs that hook and does not show what it says, so
 only a session's start, whose line is shown, counts as said. The next session's start says the change
 again. A change to `.mcp.json` is seen at the next session's start.
@@ -38,6 +40,9 @@ runs it afterwards, and that line has no time limit of its own (a first copy of 
 long), so a file that will not open would hold the session's start. The hook says its line first and
 keeps what it saw afterwards: stopped in between (the limit, a session that ends), it says the same
 line at the next start, and never keeps a change it did not say.
+
+The same hook says, once for a data folder, that the call record is kept (`call_log.notice`): to the
+person only, at a session's start, and with the line above when there is one.
 """
 from __future__ import annotations
 
@@ -49,7 +54,7 @@ import threading
 import time
 from pathlib import Path
 
-from boxdawn_guard.call_log import KEEP_DAYS, SALT_FILE, salt, salt_spoiled
+from boxdawn_guard.call_log import KEEP_DAYS, SALT_FILE, notice, salt, salt_spoiled
 
 STATE_VERSION = 1
 LIMIT_SECONDS = 9.0  # under the 10 the `ConfigChange` line gives it
@@ -326,8 +331,9 @@ def message(first: dict, changed: dict, resalted: bool = False, *, korean: bool,
                                                              "since the last session here") + f": {parts}.")
     if first:
         parts = "; ".join(_part(key, first[key], korean, True) for key in _ORDER if key in first)
-        lines.append(f"이 폴더에서 첫 세션입니다. 이 폴더가 정의한 저절로 실행되는 것: {parts}." if korean else
-                     f"first session in this folder. What it defines to run by itself: {parts}.")
+        lines.append(f"이 폴더에서 저절로 실행되는 것을 이제부터 적어 둡니다: {parts}. 달라지면 알려 드립니다." if korean else
+                     f"now keeping note of what runs by itself in this folder: {parts}. It will say when that "
+                     "changes.")
     if resalted:
         lines.append("이 차단기의 소금 파일이 새로 만들어져, 지난번에 본 것과 견줄 수 없습니다: 그 사이에 MCP 서버나 훅 "
                      "정의가 달라졌는지는 이번에는 말할 수 없습니다." if korean else
@@ -335,8 +341,11 @@ def message(first: dict, changed: dict, resalted: bool = False, *, korean: bool,
                      "the MCP servers or hooks defined here changed in between cannot be said this once.")
     if not lines:
         return None
-    end = ("막은 것은 없습니다. 직접 바꾼 것이 아니면 살펴보세요." if korean else
-           "Nothing is blocked: look at them if the change is not yours.")
+    if changed or resalted:
+        end = ("막은 것은 없습니다. 직접 바꾼 것이 아니면 살펴보세요." if korean else
+               "Nothing is blocked: look at them if the change is not yours.")
+    else:  # a first look only: nothing changed
+        end = "막은 것은 없습니다." if korean else "Nothing is blocked."
     return "Boxdawn guard: " + " ".join(lines) + " " + end
 
 
@@ -360,9 +369,26 @@ def _korean() -> bool:
 
 
 def answer(payload, data_dir: str | None, *, home: str | None = None, later: list | None = None) -> dict | None:
-    """The hook's output for this input, or None for none. `later`: see `look`."""
-    if not isinstance(payload, dict) or payload.get("hook_event_name") not in EVENTS or not data_dir or not enabled():
+    """The hook's output for this input, or None for none. `later`: see `look`; what keeps that the call
+    record's line was said goes the same way."""
+    if not isinstance(payload, dict) or payload.get("hook_event_name") not in EVENTS or not data_dir:
         return None
+    out = _changes(payload, data_dir, home, later) if enabled() else None
+    if payload["hook_event_name"] != "SessionStart":
+        return out
+    told = notice(data_dir, _korean())
+    if told is None:
+        return out
+    line, keep_it = told
+    if later is not None:
+        later.append(keep_it)
+    else:
+        keep_it()
+    # To the person only: `additionalContext`, what the agent is given, stays the change line alone.
+    return {**(out or {}), "systemMessage": "\n".join(s for s in ((out or {}).get("systemMessage"), line) if s)}
+
+
+def _changes(payload: dict, data_dir: str, home: str | None, later: list | None) -> dict | None:
     project = os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd")
     if not isinstance(project, str) or not project.strip():
         return None

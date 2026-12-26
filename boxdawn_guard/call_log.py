@@ -15,6 +15,10 @@ Deny and ask decisions are in `judgment_log`, which this does not replace.
 Day files under `${CLAUDE_PLUGIN_DATA}/calls/`; files older than KEEP_DAYS go when a new day's file
 starts. Writing never raises. `bdxguard calls` prints a summary. Standard library only: this hook
 runs at every call and must not load the judging code.
+
+That the record is kept is said once for a data folder, at a session's start (`notice`, said by the
+`definitions` hook): after an update that brings this record, or a first install, nothing else on the
+screen says so. `TOLD_FILE` in the data folder keeps that it was said, written after the line is out.
 """
 from __future__ import annotations
 
@@ -29,6 +33,7 @@ from pathlib import Path
 LOG_VERSION = 1
 LOG_DIR = "calls"
 SALT_FILE, SALT_BYTES = "call_salt", 32
+TOLD_FILE = "call_log_told"  # empty: the line that says this record is kept was said
 AGENT_HOST = "claude"  # the agent whose hook writes the line: this plugin's manifest is Claude Code's
 HOST_MOST = 253
 KEEP_DAYS = 30
@@ -59,6 +64,40 @@ def enabled() -> bool:
 
 def _name(value) -> str | None:
     return value if isinstance(value, str) and _NAME.fullmatch(value) else None
+
+
+_NOTICE = (
+    "Boxdawn guard: a record of the agent's tool calls is kept on this machine: which tool, when, and a few facts "
+    "about the call (how long it took, whether it failed), not the command, path, address or result text. It stays "
+    f"in the plugin's data folder for {KEEP_DAYS} days and nothing sends it. `/boxdawn-guard:log` shows it; "
+    "`call_log` in /plugin turns it off. This is said once.",
+    "Boxdawn guard: 에이전트의 도구 호출을 이 PC 에 기록합니다: 어떤 도구를 언제 불렀는지와 호출에 관한 몇 가지 사실 "
+    "(걸린 시간, 실패 여부) 만 적고, 명령·경로·주소·결과 글은 적지 않습니다. 플러그인 데이터 폴더에 "
+    f"{KEEP_DAYS} 일 동안 두며 어디에도 보내지 않습니다. `/boxdawn-guard:log` 로 볼 수 있고, /plugin 의 `call_log` 로 "
+    "끕니다. 이 안내는 한 번만 나옵니다.")
+
+
+def notice(data_dir: str | None, korean: bool):
+    """The line that says this record is kept, and the function that keeps that it was said (to run once
+    the line is out: stopped before, the next session's start says it again). None when it was said, when
+    the record is turned off, or with no data folder. Never raises."""
+    if not data_dir or not enabled():
+        return None
+    told = Path(data_dir) / TOLD_FILE
+    try:
+        if told.exists():
+            return None
+    except OSError:
+        return None
+
+    def keep_it() -> None:
+        try:
+            told.parent.mkdir(parents=True, exist_ok=True)
+            told.write_bytes(b"")
+        except OSError:
+            pass
+
+    return _NOTICE[bool(korean)], keep_it
 
 
 def _where(tool_input, cwd) -> str:

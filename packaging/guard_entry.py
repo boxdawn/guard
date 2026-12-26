@@ -94,6 +94,18 @@ else:
         raw = sys.stdin.buffer.read()
     except Exception:  # noqa: BLE001 - no stdin to read: `command_hook` says what to do
         raw = None
+    if raw is not None and sys.argv[1:]:
+        # A word this build does not know: a newer hooks.json's line, run by this program until the next
+        # session's start puts the newer one in place (a session kept open through an update, after
+        # /reload-plugins). A line for a call that already ran, or for another event, is not this hook's to
+        # judge again: no output. One that asks for a decision before a call is judged as ever.
+        import json
+        try:
+            event = json.loads(raw.decode("utf-8-sig")).get("hook_event_name")
+        except Exception:  # noqa: BLE001 - not an object this can read: judged as ever
+            event = None
+        if isinstance(event, str) and event not in ("PreToolUse", "PreSkillShellCommand"):
+            sys.exit(0)
     if raw is not None:
         from boxdawn_guard.settings_paths import not_judged, ordinary_change
         try:

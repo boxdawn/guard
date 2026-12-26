@@ -302,3 +302,29 @@ def test_the_plugin_runs_the_record_in_the_background_after_a_call():
     with open(os.path.join(ROOT, "plugin", ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
         option = json.load(f)["userConfig"]["call_log"]
     assert option["default"] is True and option["type"] == "boolean"
+
+
+def test_a_word_the_program_does_not_know_judges_nothing_after_a_call_ran(tmp_path):
+    # A newer hooks.json's line run by this program, in a session kept open through an update: before this
+    # the word fell to the judging hook, which judged the call a second time and wrote it to the judgment
+    # record again.
+    env = {**os.environ, "PYTHONPATH": ROOT, "CLAUDE_PLUGIN_DATA": str(tmp_path), "CLAUDE_PROJECT_DIR": PROJECT,
+           "CLAUDE_PLUGIN_OPTION_LANGUAGE": "English"}
+    env.pop("CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG", None)
+
+    def run(word, event):
+        payload = call("Bash", {"command": "rm -rf ~"}, event=event)
+        done = subprocess.run([sys.executable, ENTRY] + word, input=json.dumps(payload).encode(), env=env,
+                              capture_output=True, timeout=120)
+        return done.returncode, done.stdout
+
+    for event in ("PostToolUse", "PostToolUseFailure", "ConfigChange", "SessionStart", "Stop"):
+        assert run(["a-word-of-a-later-build"], event) == (0, b"")
+    assert not (tmp_path / "judged").exists()
+    # A line that asks for a decision before a call is judged as ever, whatever its word; and so is the
+    # line with no word, whose event the judging hook reads for itself.
+    for word, event in ((["a-word-of-a-later-build"], "PreToolUse"), (["a-word-of-a-later-build"], "PreSkillShellCommand"),
+                        ([], "PreToolUse")):
+        code, out = run(word, event)
+        assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+

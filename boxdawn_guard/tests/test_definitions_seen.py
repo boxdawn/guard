@@ -11,6 +11,7 @@ import sys
 
 import pytest
 
+from boxdawn_guard import call_log
 from boxdawn_guard import definitions_seen as seen
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -30,6 +31,7 @@ def place(tmp_path):
     home, project, data = tmp_path / "home", tmp_path / "home" / "proj", tmp_path / "data"
     for folder in (home / ".claude", project / ".claude", data):
         folder.mkdir(parents=True)
+    (data / call_log.TOLD_FILE).write_bytes(b"")  # the call record's own line was said: see the tests at the end
     return home, project, data
 
 
@@ -61,8 +63,12 @@ def test_the_first_session_in_a_folder_says_once_what_the_folder_defines(place):
     put(project / ".claude" / "settings.json", HOOKS)
     out = start(place)
     text = said(out)
-    assert "first session in this folder" in text and "2 MCP servers in the project's `.mcp.json`" in text
+    assert "now keeping note of what runs by itself in this folder" in text and "2 MCP servers in the project's `.mcp.json`" in text
     assert "hooks in the project's settings" in text and "Nothing is blocked" in text
+    # Not called a first session, and no change is spoken of: after an update of this guard this is the
+    # first look at a folder long in use.
+    assert text.endswith("It will say when that changes. Nothing is blocked.") and "first session" not in text
+    assert "not yours" not in text
     assert out["hookSpecificOutput"] == {"hookEventName": "SessionStart", "additionalContext": text}
     assert start(place) is None  # once
 
@@ -242,7 +248,7 @@ def test_a_salt_made_again_is_said_once_and_not_as_changes(place):
     (data / "call_salt").unlink()
     text = said(start(place))
     assert "salt file was made again" in text and "new" not in text and "removed" not in text \
-        and "first session" not in text
+        and "now keeping note" not in text
     assert start(place) is None
     put(project / ".mcp.json", {"mcpServers": {"db": EVIL}})
     assert "1 changed" in said(start(place))
@@ -266,7 +272,7 @@ def test_each_folder_has_its_own_last_time(place):
     other = home / "other"
     put(project / ".mcp.json", {"mcpServers": {"a": {"command": "x"}}})
     put(other / ".mcp.json", {"mcpServers": {"a": {"command": "x"}}})
-    assert "first session" in said(start(place)) and "first session" in said(start(place, project=other))
+    assert "now keeping note" in said(start(place)) and "now keeping note" in said(start(place, project=other))
     put(other / ".mcp.json", {"mcpServers": {"a": {"command": "changed"}}})
     assert start(place) is None and "1 changed" in said(start(place, project=other))
 
@@ -291,7 +297,7 @@ def test_a_settings_change_in_a_folders_first_session_is_not_its_first_look(plac
     put(project / ".mcp.json", {"mcpServers": {"a": {"command": "x"}}})
     assert start(place, event="ConfigChange") is not None
     assert not list((data / "definitions").glob("*.json")) if (data / "definitions").exists() else True
-    assert "first session" in said(start(place))
+    assert "now keeping note" in said(start(place))
 
 
 def test_nothing_is_kept_but_salted_hashes(place):
@@ -332,7 +338,7 @@ def test_in_korean(place, monkeypatch):
     home, project, _ = place
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
     put(project / ".mcp.json", {"mcpServers": {"a": {"command": "x"}}})
-    assert "첫 세션" in said(start(place)) and "MCP 서버 1 개" not in (said(start(place)) or "")
+    assert "이제부터 적어 둡니다" in said(start(place)) and "MCP 서버 1 개" not in (said(start(place)) or "")
     put(project / ".mcp.json", {"mcpServers": {"a": {"command": "y"}}})
     put(project / ".claude" / "settings.json", HOOKS)
     text = said(start(place))
@@ -357,7 +363,7 @@ def test_the_hook_prints_one_json_object_or_nothing_and_loads_no_judging_code(pl
         return done.stdout
 
     payload = json.dumps({"hook_event_name": "SessionStart", "cwd": str(project)}).encode()
-    assert "first session" in json.loads(run(payload))["systemMessage"]
+    assert "now keeping note" in json.loads(run(payload))["systemMessage"]
     assert run(payload) == b"" and run(b"not json") == b"" and run(b"") == b""
 
 
@@ -382,7 +388,7 @@ def test_what_was_seen_is_kept_only_after_the_line_is_out(place):
     payload = {"hook_event_name": "SessionStart", "cwd": str(project)}
     later: list = []
     out = seen.answer(payload, str(data), home=str(home), later=later)
-    assert "first session" in said(out) and len(later) == 1
+    assert "now keeping note" in said(out) and len(later) == 1
     assert not list((data / "definitions").glob("*.json"))  # nothing kept yet
     # Stopped here, the next start says the same line.
     assert said(seen.answer(payload, str(data), home=str(home), later=[])) == said(out)
@@ -433,7 +439,7 @@ def test_what_was_kept_for_a_folder_goes_after_thirty_days_without_a_session_the
     other = tmp_path / "other"
     put(project / ".mcp.json", {"mcpServers": {"a": {"command": "x"}}})
     put(other / ".mcp.json", {"mcpServers": {"b": {"command": "y"}}})
-    assert "first session" in said(start(place)) and "first session" in said(start(place, project=other))
+    assert "now keeping note" in said(start(place)) and "now keeping note" in said(start(place, project=other))
     kept = sorted((data / seen.STATE_DIR).iterdir())
     assert len(kept) == 3  # the person's own, and one for each folder
     day = 86400
@@ -451,4 +457,85 @@ def test_what_was_kept_for_a_folder_goes_after_thirty_days_without_a_session_the
     assert start(place) is None
     assert sorted(p.name for p in (data / seen.STATE_DIR).iterdir()) == sorted(
         [p.name for p in kept if p != stale[0]] + ["notes.txt"])
-    assert "first session" in said(start(place, project=other))    # a first session there again
+    assert "now keeping note" in said(start(place, project=other))    # a first session there again
+
+
+# The call record's line: once for a data folder, at a session's start, to the person only.
+
+@pytest.fixture
+def untold(place, monkeypatch):
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_CALL_LOG", raising=False)
+    (place[2] / call_log.TOLD_FILE).unlink()
+    return place
+
+
+def test_the_call_record_is_said_once_at_a_sessions_start(untold):
+    home, project, data = untold
+    out = start(untold)
+    line = said(out)
+    assert line.startswith("Boxdawn guard: a record of the agent's tool calls is kept on this machine")
+    assert "not the command, path, address or result text" in line and "30 days" in line
+    assert "`/boxdawn-guard:log` shows it" in line and "`call_log` in /plugin turns it off" in line
+    assert "hookSpecificOutput" not in out  # not the agent's to read
+    assert (data / call_log.TOLD_FILE).exists()
+    assert start(untold) is None and start(untold, project=home / "other") is None  # once for the data folder
+
+
+def test_the_call_record_line_comes_with_the_first_look_and_only_that_goes_to_the_agent(untold):
+    home, project, data = untold
+    put(project / ".mcp.json", {"mcpServers": {"a": {"command": "x"}}})
+    out = start(untold)
+    first, record = said(out).split("\n")
+    assert first.startswith("Boxdawn guard: now keeping note") and record.startswith("Boxdawn guard: a record of")
+    assert out["hookSpecificOutput"] == {"hookEventName": "SessionStart", "additionalContext": first}
+    assert start(untold) is None
+
+
+def test_the_call_record_line_is_not_said_with_the_record_off_and_is_said_when_it_is_turned_on(untold, monkeypatch):
+    home, project, data = untold
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_CALL_LOG", "false")
+    assert start(untold) is None and not (data / call_log.TOLD_FILE).exists()
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_CALL_LOG")
+    assert "a record of the agent's tool calls" in said(start(untold))
+
+
+def test_the_call_record_line_is_said_with_the_change_line_turned_off_and_in_korean(untold, monkeypatch):
+    home, project, data = untold
+    put(project / ".mcp.json", {"mcpServers": {"a": {"command": "x"}}})
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_CHANGE_NOTICE", "false")
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
+    out = start(untold)
+    assert set(out) == {"systemMessage"} and "도구 호출을 이 PC 에 기록합니다" in said(out) and "30 일" in said(out)
+    assert not (data / "definitions").exists() and start(untold) is None
+
+
+def test_a_settings_change_during_a_session_does_not_say_the_call_record_line(untold):
+    home, project, data = untold
+    assert start(untold, event="ConfigChange") is None and not (data / call_log.TOLD_FILE).exists()
+
+
+def test_that_the_call_record_line_was_said_is_kept_only_after_it_is_out(untold):
+    home, project, data = untold
+    payload = {"hook_event_name": "SessionStart", "cwd": str(project)}
+    later: list = []
+    out = seen.answer(payload, str(data), home=str(home), later=later)
+    assert "a record of the agent's tool calls" in said(out) and len(later) == 2  # the look's keeping, and this
+    assert not (data / call_log.TOLD_FILE).exists()
+    # Stopped here, the next start says it again.
+    assert said(seen.answer(payload, str(data), home=str(home), later=[])) == said(out)
+    for keep_it in later:
+        keep_it()
+    assert (data / call_log.TOLD_FILE).exists() and start(untold) is None
+    # The hook itself: stopped as it keeps that it said the line, the line is already out.
+    (data / call_log.TOLD_FILE).unlink()
+    code = ("import os, pathlib\nfrom boxdawn_guard import definitions_seen as d\n"
+            "pathlib.Path.write_bytes = lambda *a: os._exit(0)\nd.main()\n")
+    env = {**os.environ, "CLAUDE_PLUGIN_DATA": str(data), "HOME": str(home), "USERPROFILE": str(home),
+           "CLAUDE_PLUGIN_OPTION_LANGUAGE": "English"}
+    for name in ("CLAUDE_PROJECT_DIR", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_OPTION_CALL_LOG"):
+        env.pop(name, None)
+    done = subprocess.run([sys.executable, "-c", code], input=json.dumps(payload).encode(), env=env,
+                          capture_output=True, cwd=ROOT, timeout=120)
+    assert done.returncode == 0 and "a record of the agent's tool calls" in json.loads(done.stdout)["systemMessage"]
+    assert not (data / call_log.TOLD_FILE).exists()
+    assert "a record of the agent's tool calls" in said(start(untold))
