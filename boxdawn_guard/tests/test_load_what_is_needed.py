@@ -66,6 +66,20 @@ def test_never_ask_reads_its_setting_in_one_place(monkeypatch):
     assert never_ask.on() is False
 
 
+def test_the_late_answer_loads_nothing_to_say_never_ask(monkeypatch):
+    assert never_ask.TOLD is settings_paths.NEVER_ASK_TOLD
+    code = ("import sys\n"
+            "from boxdawn_guard import command_hook, settings_paths\n"
+            "command_hook._unattended = False\n"
+            "command_hook._said = lambda reasons, places: 1 / 0\n"  # the wording fails: the answer still goes out
+            "out = command_hook._late({'tool_name': 'Bash', command_hook._NEVER_ASK: True})['hookSpecificOutput']\n"
+            "assert out['permissionDecision'] == 'deny' and settings_paths.NEVER_ASK_TOLD in "
+            "out['permissionDecisionReason'], out\n"
+            "print(sorted(m for m in ('boxdawn_guard.never_ask', 'boxdawn_guard.messages_ko') if m in sys.modules))\n")
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    assert done.stdout.strip() == "[]", done.stderr
+
+
 def loaded(payload, env_extra=None):
     """The entry point's answer to `payload`, and which of the guard's modules it loaded."""
     code = ("import json, runpy, sys\n"

@@ -32,7 +32,7 @@ from dataclasses import replace
 from typing import Callable, Optional
 
 from boxdawn_guard import hook_time, secret_files
-from boxdawn_guard.settings_paths import never_ask_on
+from boxdawn_guard.settings_paths import NEVER_ASK_TOLD, never_ask_on
 from boxdawn_guard.command_guard import (
     _FLOOR, _LEVEL, _RARE_FLOOR, _REMOTE_CWD, _SECOND_LOOK, CUSTOM_RULE_ID, Value, Verdict, _ContainerJudge, _late,
     _parse, _value, _walk,
@@ -55,8 +55,7 @@ _LOOKED_AT_AGAIN = frozenset({
     "code.runtime", "code.stdin_runtime", "code.inline_risky", "code.inline_unknown_language",
 })
 
-TOLD = ("questions are turned off (`never_ask`), so this is refused; do not look for another way to do it: "
-        "tell the user what it is for and the exact command, for them to run if they want it")
+TOLD = NEVER_ASK_TOLD
 
 # Code the guard did not read is refused when a word in it says something is taken away, whatever the
 # language or client: `os.remove`, `dropDatabase`, `$CLEANUP`. Words, not whole calls, so that one not

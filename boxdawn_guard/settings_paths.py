@@ -611,6 +611,12 @@ def _text_where(text: str, cwd_text: str) -> str:
     return "inside" if text.startswith(cwd_text.rstrip("/") + "/") else "outside"
 
 
+# What a refusal says with `never_ask` on (`never_ask.TOLD`). Here too: the hook's late answer says it
+# from the timer's thread, which must not load a module then (`command_hook._late`).
+NEVER_ASK_TOLD = ("questions are turned off (`never_ask`), so this is refused; do not look for another way to do it: "
+                  "tell the user what it is for and the exact command, for them to run if they want it")
+
+
 def never_ask_on() -> bool:
     """The plugin's `never_ask` setting (`never_ask.on`): here so that reading it loads nothing more."""
     return (os.environ.get("CLAUDE_PLUGIN_OPTION_NEVER_ASK") or "").lower() in ("true", "1", "yes")

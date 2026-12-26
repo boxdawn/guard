@@ -29,8 +29,8 @@ import sys
 from boxdawn_guard import block_log, copilot_hook, hook_time, judgment_log, secret_files, undo
 from boxdawn_guard.command_guard import Verdict, evaluate, evaluate_file_tool, wider_last
 from boxdawn_guard.rules_bundle import load_stored
-from boxdawn_guard.settings_paths import (WRITING_TOOLS, claude_dirs as _claude_dirs, never_ask_on, writes_copilot_off,
-                                          writes_droid_off, writes_guard_off, writes_own_folder)
+from boxdawn_guard.settings_paths import (NEVER_ASK_TOLD, WRITING_TOOLS, claude_dirs as _claude_dirs, never_ask_on,
+                                          writes_copilot_off, writes_droid_off, writes_guard_off, writes_own_folder)
 
 
 class _Later:
@@ -983,8 +983,8 @@ def _late(payload) -> dict | None:
         return None
     never = isinstance(payload, dict) and payload.get(_NEVER_ASK) is True and _unattended is False
     reasons = ["this line takes too long to read"] + (
-        ["nobody is present to approve it"] if _unattended else [never_ask.TOLD] if never else [])
-    try:
+        ["nobody is present to approve it"] if _unattended else [NEVER_ASK_TOLD] if never else [])
+    try:  # the Korean wording may be loaded only here (`messages_ko`): if that fails, the answer is in English
         said = _said(reasons, ())
     except Exception:  # noqa: BLE001 - the language is never worth the answer
         said = "; ".join(reasons)
