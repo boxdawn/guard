@@ -579,12 +579,12 @@ def changes_guard_program(path: str, *, cwd: str, home: str, windows: bool = os.
 # home folder or the system's. Not seen: a link to one of these, a hooks folder named by `core.hooksPath`
 # (the config that names it is), a start file named by `ZDOTDIR`, `BASH_ENV` or `XDG_CONFIG_HOME`,
 # PowerShell's profile for all users (beside its program) and its `Modules`, a crontab, a program in a `bin`
-# folder of the home that stands in for a common command, CI workflows, a hook manager's file other than
-# the three here, a notebook (`NotebookEdit` is not sent to this hook).
+# folder of the home that stands in for a common command, CI workflows, a hook manager's files (`.husky`,
+# `.pre-commit-config.yaml`, `lefthook.yml`: ordinary work in the projects that have them), a notebook
+# (`NotebookEdit` is not sent to this hook).
 _SHELL_START = frozenset({
     ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".xprofile",
-    ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".envrc", ".gitconfig",
-    ".pre-commit-config.yaml", "lefthook.yml"})  # the last two: what git's hooks run, named by a hook manager
+    ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".envrc", ".gitconfig"})
 _POWERSHELL_FOLDERS = frozenset({"powershell", "windowspowershell"})
 _POWERSHELL_PROFILES = frozenset({"profile.ps1", "microsoft.powershell_profile.ps1", "microsoft.vscode_profile.ps1"})
 _UNIT = (".service", ".timer", ".socket", ".path", ".target", ".mount", ".automount", ".slice")
@@ -598,7 +598,7 @@ def _runs_later(text: str, home: str = "") -> bool:
     if len(parts) < 2:
         return False
     name, folders = parts[-1], parts[:-1]
-    if name in _SHELL_START or folders[-1] == ".ssh" and name == "rc" or ".husky" in folders:
+    if name in _SHELL_START or folders[-1] == ".ssh" and name == "rc":
         return True
     if folders[-1] == "fish" and name == "config.fish" or folders[-2:] == ["fish", "conf.d"] and name.endswith(".fish"):
         return True

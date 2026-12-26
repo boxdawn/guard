@@ -37,9 +37,6 @@ ASKED = [
     "/work/proj/.git/modules/lib/hooks/post-merge", "/work/proj/.git/hooks/sub/../pre-commit",
     "/srv/repo.git/hooks/pre-receive", "/work/proj/.git/hooks/pre-commit.d/10-x", "/work/proj/.git/hooks/_/husky.sh",
     "/work/proj/test/fixtures/.git/hooks/pre-commit",
-    # a hook manager's files: what git's hooks run
-    "/work/proj/.husky/pre-commit", "/work/proj/.husky/_/husky.sh", "/work/proj/.pre-commit-config.yaml",
-    "/work/proj/lefthook.yml",
     # what starts with the session of the person
     "C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\run.bat",
     "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp\\x.lnk",
@@ -53,7 +50,10 @@ NOT_ASKED = [
     "/work/proj/.git/hooks/pre-commit.sample", ".git/hooks/README.sample",
     "/work/proj/docs/.bashrc.md", "/work/proj/bashrc", "/work/proj/notes/zshrc.txt", "/work/proj/.bashrc.bak",
     "/work/proj/.github/workflows/ci.yml",  # runs elsewhere, later: not asked about for now
-    "/work/proj/hooks/pre-commit", "/work/proj/husky/pre-commit", "/work/proj/src/git/hooks/x.py",
+    "/work/proj/hooks/pre-commit", "/work/proj/src/git/hooks/x.py",
+    # a hook manager's files: ordinary work where there is one, not asked about
+    "/work/proj/.husky/pre-commit", "/work/proj/.husky/_/husky.sh", "/work/proj/.pre-commit-config.yaml",
+    "/work/proj/lefthook.yml",
     "/work/proj/.git/hooks",  # the folder's own name is not a file in it
     "/work/proj/.git/hooks/pre-commit.d/x.sample", "/work/proj/.git/description", "/work/proj/config",
     "/work/proj/pkg/LaunchAgents/x.plist", "/work/proj/.config/autostart/x.desktop",
