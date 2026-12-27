@@ -19,6 +19,7 @@ from boxdawn_guard.tests.test_undo import project  # noqa: E402,F401 - `project`
 
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 _REFUSED = "git push --force origin main"
+_DATA_DIR = opencode_hook.data_dir  # the hook's own: conftest names another for every test
 
 
 @pytest.fixture(autouse=True)
@@ -29,6 +30,7 @@ def _opencode(monkeypatch, tmp_path):
     os.makedirs(home)
     monkeypatch.setenv("HOME", home)
     monkeypatch.setenv("USERPROFILE", home)
+    monkeypatch.setattr(opencode_hook, "data_dir", _DATA_DIR)  # in that home
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "English")
     # Set here, then unset: the hook sets them itself, and each is put back after the test.
     for name in ("BDX_GUARD_HOST", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_OPTION_UNDO",

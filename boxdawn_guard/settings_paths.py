@@ -544,7 +544,12 @@ def changes_guard_data(path: str, *, cwd: str, home: str, windows: bool = os.nam
         return False
     folders = [_path_text(data, data, home, windows=windows)] + ([] if windows else [_posix_text(data, data, home)])
     if windows == (os.name == "nt"):
-        real = _real_path(data, data, home, real_dirs)
+        # Where the folder itself leads is the same from every folder the line may be in: looked up once (`looked`).
+        kept = looked if looked is not None else {}
+        key = ("data", data, "")  # three parts: no path and folder (`_changes`) is this key
+        if key not in kept:
+            kept[key] = _real_path(data, data, home, real_dirs)
+        real = kept[key]
         if real:
             folders.append(_path_text(real, data, home, windows=True) if windows else _posix_text(real, data, home))
     word = re.split(r"[\\/]", data.rstrip("\\/"))[-1].lower()
