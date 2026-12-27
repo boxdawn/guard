@@ -487,6 +487,8 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
     tool_input = payload.get("tool_input") or {}
     if _from_droid(payload):
         os.environ["BDX_GUARD_HOST"] = "droid"  # its data folder is held (`settings_paths.data_host`)
+        # Nothing in Droid shows the judgment record or turns it off, so none is kept (as in the other tools).
+        os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
     if tool in _PATCH_TOOLS:
         files = _patch_files(tool_input)
         if files is None:

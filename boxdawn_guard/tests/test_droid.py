@@ -226,6 +226,28 @@ def test_droid_takes_a_snapshot_before_a_command_unless_undo_off(snapshots, mode
     assert snapshots == ["echo hi", "echo cc"]
 
 
+@pytest.mark.parametrize("call", [
+    droid("Execute", "auto-high", command="git push --force origin main", summary="x"),
+    droid("Execute", "auto-low", command="git reset --hard", summary="x"),
+    droid("Execute", None, command="git push --force origin main", summary="x"),  # known by its tool name alone
+    droid("Bash", "auto-high", command="git push --force origin main"),  # known by its mode alone
+    droid("Create", "auto-high", file_path=CWD + "/.claude/settings.json", content="{}"),
+])
+def test_droid_keeps_no_deny_and_ask_record(call, monkeypatch, tmp_path):
+    # PRIVACY.md and the README say so: nothing in Droid shows the record or turns it off.
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path))
+    assert said(command_hook.decide(call)) == "deny"
+    assert not (tmp_path / "judged").exists()
+
+
+def test_claude_code_keeps_its_record_as_before(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path))
+    claude = {"tool_name": "Bash", "tool_input": {"command": "git push --force origin main"}, "cwd": CWD,
+              "permission_mode": "default"}
+    assert said(command_hook.decide(claude)) == "deny"
+    assert len(list((tmp_path / "judged").iterdir())) == 1
+
+
 def test_droid_takes_no_snapshot_before_a_denied_command(snapshots, monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path))
     call = command_hook._as_claude(droid("Execute", "auto-high", command="git push --force origin main", summary="x"))
