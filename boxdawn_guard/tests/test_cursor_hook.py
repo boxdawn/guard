@@ -152,6 +152,22 @@ def test_another_event_is_let_through():
     assert cursor_hook.decide({**_common("afterFileEdit", ["/C:/work/proj"])}) == {"permission": "allow"}
 
 
+@pytest.mark.parametrize("event", ["BeforeShellExecution", "beforeshellexecution", " beforeShellExecution",
+                                   "beforeShellExecution\n", "BEFOREREADFILE", "beforeReadFile "])
+def test_one_of_the_judged_events_written_another_way_is_refused(event, monkeypatch, capsys):
+    """Not let through as another event would be: what it holds may be run, and it is not judged as one."""
+    payload = {**_shell("echo hi"), "file_path": "/C:/work/proj/a.txt", "hook_event_name": event}
+    assert cursor_hook.decide(payload)["permission"] == "deny"
+    out = _run(monkeypatch, capsys, json.dumps(payload))
+    assert out["permission"] == "deny" and "named the event" in out["agent_message"] + out.get("user_message", "")
+
+
+@pytest.mark.parametrize("event", ["afterFileEdit", "beforeMCPExecution", "beforeShellExecution2", "before Shell Execution",
+                                   "beforeSubmitPrompt", "stop"])
+def test_an_event_of_another_name_is_let_through_as_before(event):
+    assert cursor_hook.decide({**_shell("rm -rf ~"), "hook_event_name": event}) == {"permission": "allow"}
+
+
 @pytest.mark.parametrize("event", [None, 3, ["beforeShellExecution"], "", "  "])
 def test_an_input_that_does_not_say_which_event_it_is_is_refused(event, monkeypatch, capsys):
     """It may have come by the line for a command: what is in it is not judged, and it is not let through."""
