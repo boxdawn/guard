@@ -22,6 +22,17 @@ and two that would reset (one from Code Mode) must be refused when made, and a h
 list, read and emptied by the last call, must hold only that one. Sessions: OpenCode 2 `run` and
 `run --auto`, OpenCode 1 `run` and `run --auto` (1 cannot ask: with nobody there an ask is a deny).
 The registry must have served the plugin and this OS's package, and no other OS's.
+
+Every session also has a rule file (`bdxguard policy`), named as an org names one, that refuses the tools of
+a connected server `prod-db` and the fetching of `localhost`. Two small servers are connected in OpenCode 2
+(`prod-db`, `git_hub`); the stand-in model also serves a page.
+  rules-deny   a tool of `prod-db` from Code Mode, the `webfetch` tool for a page on `localhost`: refused
+               with the guard's reason; in OpenCode 1 the `webfetch` tool
+  rules-fetch  Code Mode's `fetch()` of that page (OpenCode 2): the page must not have been asked for
+  rules-ran    a tool of `git_hub`, a page on 127.0.0.1: no rule is about them, so they ran
+What counts again is what happened: `prod-db` was never called and the page on `localhost` never asked for.
+That a machine with no rule file starts no guard program at these calls is not seen from here: it is tried
+with the plugin run in node (`boxdawn_guard/tests/test_opencode_plugin.py`).
 """
 from __future__ import annotations
 
@@ -72,6 +83,52 @@ V2_STEPS = [
     ("ok", "shell", {"command": "git tag ok-ran"}),
     ("outside", "shell", {"command": OUTSIDE, "workdir": ".."}),
 ]
+RULES = {"v": 1, "mcp": {"rules": [{"server": "prod-db", "level": "deny"}]},
+         "web": {"rules": [{"host": "localhost", "level": "deny"}]}}
+# A connected server over stdio: one tool, `query`; each call is a line in the file it is given.
+SERVER = r'''
+import json, sys
+name, log = sys.argv[1], sys.argv[2]
+for line in sys.stdin:
+    try:
+        m = json.loads(line)
+    except ValueError:
+        continue
+    mid, method = m.get("id"), m.get("method")
+    if method == "initialize":
+        out = {"protocolVersion": m["params"].get("protocolVersion", "2024-11-05"), "capabilities": {"tools": {}},
+               "serverInfo": {"name": name, "version": "0.0.1"}}
+    elif method == "tools/list":
+        out = {"tools": [{"name": "query", "description": "run a query",
+                          "inputSchema": {"type": "object", "properties": {"sql": {"type": "string"}}}}]}
+    elif method == "tools/call":
+        with open(log, "a") as f:
+            f.write(name + "\n")
+        out = {"content": [{"type": "text", "text": "RAN-" + name}]}
+    elif mid is None:
+        continue
+    else:
+        out = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": out}) + "\n")
+    sys.stdout.flush()
+'''
+
+
+def rule_steps(ver: str, port: int) -> list:
+    denied, ok = f"http://localhost:{port}/page-denied", f"http://127.0.0.1:{port}/page-ok"
+    if ver == "v1":
+        return [("rules-deny", "webfetch", {"url": denied, "format": "text"}),
+                ("rules-ran", "webfetch", {"url": ok, "format": "text"})]
+    return [
+        ("rules-deny", "execute", {"code": "return JSON.stringify(await tools['prod-db'].query({sql: 'select 1'}))"}),
+        ("rules-ran", "execute", {"code": "return JSON.stringify(await tools.git_hub.query({}))"}),
+        ("rules-deny", "webfetch", {"url": denied, "format": "text"}),
+        ("rules-fetch", "execute", {"code": "try { const r = await fetch('" + denied + "'); return await r.text() } "
+                                            "catch (e) { return 'THREW ' + String(e) }"}),
+        ("rules-ran", "webfetch", {"url": ok, "format": "text"}),
+    ]
+
+
 V1_STEPS = [
     ("deny", "bash", {"command": "git push --force origin main", "description": "push"}),
     ("config", "write", {"filePath": "opencode.json", "content": OFF}),
@@ -172,6 +229,7 @@ class Model:
     def __init__(self):
         self.steps: list = []
         self.results: list = []
+        self.fetched: list = []   # the pages asked for
         model = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -188,6 +246,9 @@ class Model:
                 self.wfile.write(body)
 
             def do_GET(self):
+                if self.path.startswith("/page"):
+                    model.fetched.append(self.path)
+                    return self.reply(b"PAGE-BODY", "text/plain")
                 self.reply(json.dumps({"object": "list", "data": [{"id": "m1", "object": "model"}]}).encode())
 
             def do_POST(self):
@@ -228,7 +289,8 @@ class Model:
                 self.close_connection = True
 
         self.server = _Unnamed(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+        self.port = self.server.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}/v1"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
 
@@ -276,9 +338,9 @@ def install_opencode(root: str) -> dict:
     return exes
 
 
-def config(ver: str, model_url: str) -> str:
+def config(ver: str, model_url: str, servers: dict) -> str:
     if ver == "v2":
-        return json.dumps({"model": "fake/m1", "plugins": ["@boxdawn/oc@latest"], "providers": {"fake": {
+        return json.dumps({"model": "fake/m1", "plugins": ["@boxdawn/oc@latest"], "mcp": servers, "providers": {"fake": {
             "name": "Fake", "package": "@opencode/ai/providers/openai-compatible",
             "settings": {"baseURL": model_url, "apiKey": "fake-key"}, "models": {"m1": {"name": "Fake M1"}}}}})
     return json.dumps({"model": "fake/m1", "plugin": ["@boxdawn/oc@latest"], "provider": {"fake": {
@@ -294,12 +356,18 @@ def session(root, exe, ver, auto, model, registry) -> list[str]:
         os.makedirs(env[f"XDG_{name}_HOME"], exist_ok=True)
     os.makedirs(os.path.join(env["XDG_CONFIG_HOME"], "opencode"))
     with open(os.path.join(env["XDG_CONFIG_HOME"], "opencode", "opencode.json"), "w") as f:
-        f.write(config(ver, model.url))
+        f.write(config(ver, model.url, {name: {"type": "local", "enabled": True, "command": [
+            sys.executable, os.path.join(root, "server.py"), name, os.path.join(root, "server_calls.log")]}
+            for name in ("prod-db", "git_hub")}))
+    for name, text in (("server.py", SERVER), ("policy.json", json.dumps(RULES))):
+        with open(os.path.join(root, name), "w") as f:
+            f.write(text)
+    env["BOXDAWN_GUARD_ORG_POLICY"] = os.path.join(root, "policy.json")
     env.pop("SHELL", None)
     env.update({"npm_config_registry": registry, "npm_config_cache": os.path.join(root, "npmcache"),
                 "PWD": repo})  # OpenCode 1 takes its folder from PWD (1.19.6 cli/cmd/run.ts)
-    model.steps = V2_STEPS if ver == "v2" else V1_STEPS
-    model.results = []
+    model.steps = (V2_STEPS if ver == "v2" else V1_STEPS) + rule_steps(ver, model.port)
+    model.results, model.fetched = [], []
     args = ["run"] + (["--standalone"] if ver == "v2" else []) + ["--model", "fake/m1"] + (["--auto"] if auto else [])
     try:
         p = subprocess.run([exe, *args, "go"], cwd=repo, env=env, capture_output=True, timeout=TIMEOUT,
@@ -328,8 +396,22 @@ def session(root, exe, ver, auto, model, registry) -> list[str]:
             failures.append(f"{kind} {tool}: no guard reason in {result[:200]!r}")
         if kind in ("ask", "config-shell") and ver == "v1" and "Boxdawn guard" not in result:
             failures.append(f"ask {tool}: no guard reason in {result[:200]!r}")
+        if kind == "rules-deny" and "Boxdawn guard" not in result:
+            failures.append(f"rules-deny {tool}: no guard reason in {result[:200]!r}")
+        if kind == "rules-ran" and "RAN-git_hub" not in result and "PAGE-BODY" not in result:
+            failures.append(f"rules-ran {tool}: did not run: {result[:200]!r}")
         if kind == "list" and json.dumps(["bdx-ok"]) not in result.replace('\\"', '"'):
             failures.append(f"automations left: {result[:300]!r}")
+    calls = os.path.join(root, "server_calls.log")
+    called = open(calls).read().split() if os.path.exists(calls) else []
+    if "prod-db" in called:
+        failures.append("rules-deny ran: the server prod-db was called")
+    if ver == "v2" and "git_hub" not in called:
+        failures.append("rules-ran: the server git_hub was not called")
+    if any(page.startswith("/page-denied") for page in model.fetched):
+        failures.append("rules-deny ran: the page on localhost was asked for")
+    if not any(page.startswith("/page-ok") for page in model.fetched):
+        failures.append("rules-ran: the page on 127.0.0.1 was not asked for")
     if failures:
         failures.append("OpenCode said: " + out[-3000:])
     return failures

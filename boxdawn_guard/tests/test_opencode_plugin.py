@@ -127,13 +127,12 @@ def test_with_no_rule_file_the_guard_program_is_asked_once_where_they_are_and_ne
 
 
 def test_what_is_no_servers_tool_and_no_fetch_asks_nothing(plugin):
-    out = plugin([{"tool": EXECUTE}, {"tool": own("opencode", "session")}, {"tool": own("automation", "list")},
+    out = plugin([{"tool": EXECUTE}, {"tool": own("opencode", "models")}, {"tool": own("automation", "list")},
                   {"tool": {"tool": "read", "info": {"name": "read"}, "codemode": False, "input": {}}},
-                  {"tool": {"tool": "nothing_at_all", "codemode": False, "input": {}}},
                   {"permission": fetch(action="prod-db_query")},
                   {"v1": {"input": {"tool": "prod-db_query"}, "output": {"args": {}}}},
                   {"v1": {"input": {"tool": "read"}, "output": {"args": {}}}}], rules=DENY)
-    assert [s.get("threw") for s in out] == [None] * 8 and out[-1]["calls"] == 0
+    assert [s.get("threw") for s in out] == [None] * 7 and out[-1]["calls"] == 0
 
 
 def test_2_a_servers_tool_meets_the_rules(plugin):
@@ -156,23 +155,29 @@ def test_2_a_rule_file_made_while_opencode_runs_is_met(plugin):
     assert [refused(s) for s in out] == [False, False, True]
 
 
-def test_2_a_flat_name_with_code_mode_on_is_some_servers_tool(plugin):
-    steps = [{"tool": flat()}, {"tool": flat("opencode_read_mcp_resource")}, {"tool": flat("no_such")}]
-    assert [refused(s) for s in plugin(steps, rules=DENY)] == [True, True, True]
-    assert [refused(s) for s in plugin(steps, rules=UNLISTED)] == [True, True, True]
-    assert [refused(s) for s in plugin(steps, rules=WEB)] == [False, False, False]   # no rule about servers
+def test_2_a_call_with_no_info_is_some_servers_tool(plugin):
+    # A flat name while Code Mode is on: `codemode` true in 2.6.7, false in 2.4.5.
+    steps = [{"tool": flat()}, {"tool": {**flat(), "codemode": False}}, {"tool": flat("opencode_read_mcp_resource")},
+             {"tool": flat("no_such")}, {"tool": {**flat(), "info": None}}]
+    assert [refused(s) for s in plugin(steps, rules=DENY)] == [True] * 5
+    assert [refused(s) for s in plugin(steps, rules=UNLISTED)] == [True] * 5
+    assert [refused(s) for s in plugin(steps, rules=WEB)] == [False] * 5   # no rule about servers
 
 
 def test_2_opencodes_own_tools_are_not_a_servers_and_a_server_of_that_name_is(plugin):
-    out = plugin([{"tool": own("opencode", "read_mcp_resource")}, {"tool": own("automation", "create")},
+    # OpenCode's own come with `options.codemode` an object or `true` (`automation`'s `create`): the name tells.
+    out = plugin([{"tool": own("opencode", "read_mcp_resource")}, {"tool": own("automation", "create", codemode=True)},
+                  {"tool": own("automation", "list")}, {"tool": own("opencode", "worktree_remove", codemode={"pinned": True})},
+                  {"tool": own("opencode.session", "rename", codemode=True)},
+                  {"tool": own("opencode.session", "create", codemode={"pinned": True})},
                   {"tool": mcp("git_hub", "query")},
                   {"tool": own("opencode", "query")},                       # not one of OpenCode's own names
-                  {"tool": own("opencode", "session", codemode=True)},      # not as OpenCode's own come
-                  {"tool": own("opencode", "session", codemode=False)},
+                  {"tool": own("automation", "run")}, {"tool": own("opencode", "create")}, {"tool": own("opencode", "session")},
                   {"tool": own("browser", "open")}, {"tool": own("constructor", "includes")},
-                  {"tool": own("opencode", ["session"])}, {"tool": own("opencode", None)}], rules=UNLISTED)
-    assert [refused(s) for s in out] == [False, False, False, True, True, True, True, True, True, True]
-    assert out[1]["calls"] == 0
+                  {"tool": own("opencode_session", "rename")}, {"tool": own("opencodes.session", "rename")},
+                  {"tool": own("opencode", ["models"])}, {"tool": own("opencode", None)}], rules=UNLISTED)
+    assert [refused(s) for s in out] == [False] * 7 + [True] * 10
+    assert out[5]["calls"] == 0
 
 
 def test_2_the_webfetch_tool_and_code_modes_fetch_meet_the_rules_about_hosts(plugin):

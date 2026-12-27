@@ -109,10 +109,13 @@ async function judge(api, kind, command, cwd, project, extra = {}) {
 // - In 2 a server's tool comes to the tool hook with the server in `info.options.namespace` (the name
 //   OpenCode has it under: other characters written `_`) and the tool as the server names it in
 //   `info.name`, from Code Mode and with Code Mode off. OpenCode's own tools of Code Mode come the same
-//   way under `opencode` and `automation`, which a server may be named too: one of those is OpenCode's
-//   own only by its name here and with `options.codemode` an object, as OpenCode's are.
-// - With Code Mode on, a server's tool called by its flat name (`prod-db_query`) is run by OpenCode
-//   itself and comes with no `info` at all: which server it is cannot be told.
+//   way under `opencode` and `automation`, which a server may be named too: a tool there is OpenCode's
+//   own by its name in the list here (where a server of that name has a tool of the same name,
+//   OpenCode's own is what runs: seen for `create` and `models`), or under `opencode.session`, a name
+//   no server comes under (a `.` in a server's name is written `_`); any other is that server's.
+// - A server's tool called by its flat name (`prod-db_query`) while Code Mode is on is run by OpenCode
+//   itself and comes with no `info` at all (`codemode` true in 2.6.7, false in 2.4.5): which server it
+//   is cannot be told. OpenCode's own tools come with `info`.
 // - A fetch from Code Mode (`fetch()`) is no tool call: it comes to the permission hook only, as the
 //   `webfetch` tool does too.
 // - In 1 a server's tool comes as `<server>_<tool>` and nothing says it is a server's: not judged.
@@ -121,7 +124,6 @@ async function judge(api, kind, command, cwd, project, extra = {}) {
 
 const OPENCODES_OWN = {
   opencode: [
-    "session",
     "worktree_create",
     "worktree_list",
     "worktree_remove",
@@ -179,18 +181,13 @@ async function rules(api, what) {
 // one whose server cannot be told, else the server and the tool's two names.
 function serverTool(ev) {
   const info = ev.info
-  if (info === undefined || info === null) return ev.codemode === true ? null : undefined
+  if (info === undefined || info === null) return null
   const options = info.options
   const server = options && options.namespace
   if (typeof server !== "string") return undefined
   const name = info.name
-  if (
-    typeof options.codemode === "object" &&
-    options.codemode !== null &&
-    Object.hasOwn(OPENCODES_OWN, server) &&
-    OPENCODES_OWN[server].includes(name)
-  )
-    return undefined
+  if (Object.hasOwn(OPENCODES_OWN, server) && OPENCODES_OWN[server].includes(name)) return undefined
+  if (server.startsWith("opencode.")) return undefined // `opencode.session`: a server's `.` is written `_`
   if (typeof name !== "string") return null
   return { server, tools: [...new Set([name, name.replace(/[^a-zA-Z0-9_-]/g, "_")])] }
 }
