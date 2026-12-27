@@ -151,8 +151,25 @@ def test_a_place_a_shell_would_read_as_something_else_is_not_written(root):
     assert policy_hosts.not_written(root)
 
 
-@pytest.mark.parametrize("root", ["/h/plugin", "C:/Users/First Last/.gemini/config/plugins/boxdawn-guard",
-                                  "C:\\Users\\세원\\.gemini\\extensions\\boxdawn-guard", "/h/it's (a) & b; c #d!/p", "/h/a^b~c"])
+# A place with a drive's letter is given from the root on Windows alone; elsewhere it is a name in the
+# folder the agent is started in.
+DRIVE_PLACES = ["C:/Users/First Last/.gemini/config/plugins/boxdawn-guard",
+                "C:\\Users\\세원\\.gemini\\extensions\\boxdawn-guard"]
+WRITTEN_PLACES = ["/h/plugin", "/home/First Last/.gemini/config/plugins/boxdawn-guard",
+                  "/home/세원/.gemini/extensions/boxdawn-guard", "/h/it's (a) & b; c #d!/p", "/h/a^b~c"] + (
+                      DRIVE_PLACES if os.name == "nt" else [])
+
+
+@pytest.mark.parametrize("root", DRIVE_PLACES)
+def test_a_place_with_a_drives_letter_is_given_from_the_root_on_windows_alone(root):
+    said = policy_hosts.not_written(root)
+    if os.name == "nt":
+        assert said is None
+    else:
+        assert "not given from the root" in said
+
+
+@pytest.mark.parametrize("root", WRITTEN_PLACES)
 def test_a_blank_or_another_writing_in_the_place_is_written(root):
     assert policy_hosts.not_written(root) is None
     command = policy_hosts.line("antigravity", root)["PreToolUse"][0]["hooks"][0]["command"]
