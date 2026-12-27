@@ -518,6 +518,21 @@ def export(data_dir: str | None, how: str = "jsonl", since: float | None = None)
     return "".join(export_texts(data_dir, how, since))
 
 
+def _reader_closed(e: OSError, out, windows: bool) -> bool:
+    """Whether a failed write to `out` is its reader having closed. Windows says "invalid argument" of a
+    pipe that is closed, and of other things too: it is taken for a closed reader only where `out` is a
+    pipe, so that a file or a device that cannot be written to is not passed over in silence."""
+    if isinstance(e, BrokenPipeError) or windows and e.errno == errno.EPIPE:
+        return True
+    if not windows or e.errno != errno.EINVAL:
+        return False
+    try:
+        import stat
+        return stat.S_ISFIFO(os.fstat(out.fileno()).st_mode)
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def _export_cli(args: list[str]) -> int:
     how, since = "jsonl", None
     try:
@@ -543,7 +558,7 @@ def _export_cli(args: list[str]) -> int:
         # The reader has what it wanted and closed (`… | head`): nothing failed, so nothing is said and it
         # ends with 0. Windows says "invalid argument" of a pipe that is closed. What is still held to be
         # written goes nowhere, so that the end of the program does not try the pipe again.
-        if not (isinstance(e, BrokenPipeError) or os.name == "nt" and e.errno in (errno.EINVAL, errno.EPIPE)):
+        if not _reader_closed(e, sys.stdout, os.name == "nt"):
             raise
         try:
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())

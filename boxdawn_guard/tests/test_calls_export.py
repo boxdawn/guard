@@ -227,6 +227,52 @@ def test_a_reader_that_closes_early_ends_it_with_0_and_nothing_said(data, how):
     assert (run.wait(120), said) == (0, b"")
 
 
+def test_an_invalid_argument_is_a_closed_reader_on_windows_and_where_the_output_is_a_pipe_alone(tmp_path):
+    import errno
+    invalid, broken = OSError(errno.EINVAL, "Invalid argument"), BrokenPipeError(errno.EPIPE, "Broken pipe")
+    read, write = os.pipe()
+    try:
+        with open(write, "wb", closefd=False) as pipe, open(tmp_path / "out.jsonl", "wb") as file, \
+                open(os.devnull, "wb") as device:
+            assert call_log._reader_closed(invalid, pipe, True)
+            assert not call_log._reader_closed(invalid, file, True)
+            assert not call_log._reader_closed(invalid, device, True)
+            assert not call_log._reader_closed(invalid, pipe, False)  # elsewhere it is not what a closed pipe says
+            for out in (pipe, file, device):
+                assert call_log._reader_closed(broken, out, True) and call_log._reader_closed(broken, out, False)
+                assert call_log._reader_closed(OSError(errno.EPIPE, "x"), out, True)
+                assert not call_log._reader_closed(OSError(errno.ENOSPC, "No space left"), out, True)
+                assert not call_log._reader_closed(OSError(errno.EBADF, "Bad file descriptor"), out, True)
+        assert not call_log._reader_closed(invalid, io.BytesIO(), True)  # nothing to ask what it is
+    finally:
+        os.close(read)
+        os.close(write)
+
+
+def test_an_output_that_is_not_a_pipe_and_cannot_be_written_to_is_not_passed_over(data, tmp_path, monkeypatch):
+    import errno
+
+    class Full:
+        def write(self, _):
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+        def flush(self):
+            pass
+
+    with open(tmp_path / "out.jsonl", "wb") as file:
+        class Out:
+            buffer = Full()
+
+            def fileno(self):
+                return file.fileno()
+
+        monkeypatch.setattr(sys, "stdout", Out())
+        monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(data))
+        with pytest.raises(OSError) as raised:
+            call_log._export_cli([])
+    assert raised.value.errno == errno.EINVAL
+
+
 def test_the_summary_is_as_it_was(data, capfd):
     assert call_log._cli(["calls"]) == 0
     out = capfd.readouterr()
