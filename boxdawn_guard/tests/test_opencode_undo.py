@@ -269,8 +269,24 @@ def test_a_line_changing_the_data_folder_is_asked_about(project, monkeypatch, ca
     assert not os.path.exists(os.path.join(_data(), copilot_hook.UNDO_OFF))
 
 
-def test_a_line_deleting_the_data_folder_is_refused_as_before(project, monkeypatch, capsys):
-    out = _hook(_shell(project, "rm -rf ~/.boxdawn-guard/opencode"), monkeypatch, capsys)
+@pytest.mark.parametrize("line", ["rm -rf ~/.boxdawn-guard/opencode", "rm -rf ~/.boxdawn-guard/opencode/undo",
+                                  "rm -rf ~/.boxdawn-guard"])
+def test_a_line_deleting_the_data_folder_is_refused_or_asked_about_as_before(project, monkeypatch, capsys, line):
+    """A refusal where `rm` reaches outside the project, and an ask where that is let through (this test's home
+    is in the temp folder: an ask on Linux, where the temp folder is `rm`'s to work in, a refusal on Windows).
+    Either way no weaker than without the data folder."""
+    out = _hook(_shell(project, line), monkeypatch, capsys)
+    assert out["decision"] in ("ask", "deny"), out
+    monkeypatch.setattr(opencode_hook, "_keeps", lambda: None)
+    before = _hook(_shell(project, line), monkeypatch, capsys)
+    assert before["decision"] == out["decision"], (before, out)
+
+
+def test_a_line_deleting_the_data_folder_of_a_home_outside_the_temp_folder_is_refused(monkeypatch, capsys):
+    home, proj = ("C:\\Users\\me", "C:\\work\\proj") if os.name == "nt" else ("/home/me", "/work/proj")
+    monkeypatch.setenv("HOME", home)
+    monkeypatch.setenv("USERPROFILE", home)
+    out = _hook(_shell(proj, "rm -rf ~/.boxdawn-guard/opencode"), monkeypatch, capsys)
     assert out["decision"] == "deny", out
 
 
