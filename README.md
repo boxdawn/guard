@@ -396,7 +396,7 @@ At the start of a session the guard looks at the instruction files Claude Code r
 
 Looked at: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.claude/CLAUDE.md` in the project; the `.md` files under the project's `.claude/rules`, `.claude/agents` and `.claude/commands`, and each `SKILL.md` one folder below `.claude/skills`; and in your own Claude Code folder, `CLAUDE.md` and the same four folders. A file is said once as it is, and again when it changes and still holds such characters.
 
-Not looked at: a `CLAUDE.md` in a folder above or below the project's, a file one of these files pulls in with `@`, a plugin's skills and agents, managed files, what comes after a file's first MiB, and a file that is not UTF-8. It looks at 300 files at most and for two seconds at most; in a folder where that is not enough, the files it did not reach are not looked at, in that session or the next. It is on with `change_notice` in `/plugin`, and off with it.
+Not looked at: a `CLAUDE.md` in a folder above or below the project's, a file one of these files pulls in with `@`, a plugin's skills and agents, managed files, what comes after a file's first MiB, and a file in another encoding than UTF-8 (UTF-16, for one); a UTF-8 file with some bytes that are not UTF-8 is looked at. It looks at 300 files at most and for two seconds at most; in a folder where that is not enough, the files it did not reach are not looked at, in that session or the next. It is on with `change_notice` in `/plugin`, and off with it.
 
 ## Your own rules for MCP tools and fetched pages
 
