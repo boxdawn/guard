@@ -96,7 +96,9 @@ def test_the_clean_up_holds_the_record_well_under_what_a_writer_waits(project):
         finally:
             store.release()
         held = time.perf_counter() - started
-    assert held < undo.LOG_WAIT / 2, held
+    # The tries take 0.7 seconds of sleep at the least, 0.9 on Windows, and 1.1 was measured on a busy machine:
+    # half of `LOG_WAIT` left a tenth of a second.
+    assert held < undo.LOG_WAIT * 0.75, held
 
 
 def test_the_list_says_before_only_for_a_command(project, capsys):
