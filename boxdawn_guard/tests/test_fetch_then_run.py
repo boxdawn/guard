@@ -275,11 +275,19 @@ def test_a_shell_that_only_checks_what_it_is_fed_does_not_ask():
 
 
 def test_a_line_with_thousands_of_redirects_is_judged_in_time():
+    # By two lengths, in turn and the faster of two, not by a number of seconds: eight times the redirects take
+    # about twelve times the time (measured on Windows), where each one looking at all the others would take 64.
+    # Two thousand took 6.7 seconds of a 10-second bound on that machine.
     import time
-    line = "curl -s https://e.com/a -o a.txt && " + " && ".join(f"echo a > f{i}" for i in range(2000))
-    started = time.perf_counter()
-    v = bash(line)
-    assert time.perf_counter() - started < 10 and RULE not in rules_of(v)
+    took = {125: [], 1000: []}
+    for turn in "ab":
+        for n in took:
+            line = f"curl -s https://e.com/{turn} -o a.txt && " + " && ".join(f"echo a > f{i}" for i in range(n))
+            started = time.perf_counter()
+            v = bash(line)
+            took[n].append(time.perf_counter() - started)
+            assert RULE not in rules_of(v) and v.decision is None
+    assert min(took[1000]) < 40 * max(min(took[125]), 0.01), took
 
 
 def test_a_very_long_line_is_not_followed_past_a_number_of_downloads():
