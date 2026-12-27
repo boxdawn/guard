@@ -433,20 +433,6 @@ def _save_settings(path: str, value: dict, form, out=None) -> str | None:
     return None
 
 
-def _as_made(path: str, value: dict, form) -> bool:
-    """Whether the file at `path` is, byte for byte, what `_save_settings` writes for `value` where there
-    was no file: then nobody else has written in it since."""
-    mark, line_end, there = form
-    if mark or line_end != "\n" or not there:
-        return False
-    try:
-        with open(_written_at(path), "rb") as f:
-            raw = f.read()
-        return raw == (json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
-    except (OSError, ValueError, RecursionError):
-        return False
-
-
 def differs(settings: dict, exe: str | None) -> list[str]:
     """How this guard's line in `settings` is not the line `policy on` writes; nothing when it is, or when
     there is none. `exe`: the program `policy on` would name, where it is known."""
@@ -575,24 +561,11 @@ def _host_cli(on: bool, host: str, env, home: str, out) -> int:
         out.write(f"Boxdawn guard: {path} was not changed: {_NAME_TAKEN}.\n")
         return 1
     if not on:
-        as_made = _as_made(path, value, form)
         if not policy_hosts.turn_off(host, value):
             out.write(f"Boxdawn guard: there was no rules' hook line in {path}.\n")
             return 0
-        if as_made and not value:
-            # The file holds this line and nothing else, written as `policy on` writes a file that was not
-            # there: taken away again, and not left as an empty `{}`. A link that named it stays.
-            there = _written_at(path)
-            try:
-                os.remove(there)
-            except OSError as e:
-                out.write(f"Boxdawn guard: {path} was not changed: it could not be removed ({type(e).__name__}).\n")
-                return 1
-            out.write(f"Boxdawn guard: {path} held the rules' hook line and nothing else, as `policy on --host {host}` "
-                      "made it: the file was removed"
-                      + (f" ({path} is a link and stays; the file it named was {there})" if there != path else "")
-                      + ". The rule file stays.\n")
-            return 0
+        # A file that held this line alone is left holding `{}`, not removed: whether `policy on` made the
+        # file or a person had it there before cannot be told from the file, and theirs is not removed.
         out.write(f"Boxdawn guard: taking the rules' hook line out of {path} ({_REWRITTEN}).\n")
         wrong = _save_settings(path, value, form, out)
         if wrong:

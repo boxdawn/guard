@@ -309,74 +309,36 @@ def test_cli_on_makes_the_file_where_there_is_none(host, tmp_path):
 
 
 @pytest.mark.parametrize("host", HOSTS)
-def test_cli_off_takes_away_the_file_on_made_where_there_was_none(host, tmp_path):
+@pytest.mark.parametrize("before", [None, b"{}", b"\xef\xbb\xbf{}\n", b"{\r\n}\r\n"])
+def test_cli_off_leaves_an_empty_file_and_removes_none(host, before, tmp_path):
+    # Whether `on` made the file or a person had it there cannot be told from the file: it is never removed.
     path, _ = _install(host, tmp_path)
-    assert _run(["policy", "on", "--host", host], tmp_path)[0] == 0 and os.path.isfile(path)
-    code, said = _run(["policy", "off", "--host", host], tmp_path)
-    assert code == 0 and "the file was removed" in said and "The rule file stays" in said and "is a link" not in said
-    assert not os.path.exists(path)                     # as it was before `on`: no `{}` is left
-    assert not [n for n in os.listdir(os.path.dirname(path)) if n.endswith(".tmp")]
-    assert os.path.isfile(os.path.join(str(tmp_path), ".boxdawn-guard", "policy.json"))
-    code, said = _run(["policy", "off", "--host", host], tmp_path)
-    assert code == 0 and "there was no" in said and not os.path.exists(path)
-    assert _run(["policy", "on", "--host", host], tmp_path)[0] == 0 and os.path.isfile(path)   # and on again
-
-
-@pytest.mark.parametrize("host", HOSTS)
-@pytest.mark.parametrize("raw", [b"\xef\xbb\xbf{}\n", b"{\r\n}\r\n"])
-def test_cli_off_leaves_a_file_that_is_not_written_as_on_makes_one(host, raw, tmp_path):
-    # A mark or other line ends: somebody else's writing. The file stays, holding nothing.
-    path, _ = _install(host, tmp_path)
-    with open(path, "wb") as f:
-        f.write(raw)
+    if before is not None:
+        with open(path, "wb") as f:
+            f.write(before)
     assert _run(["policy", "on", "--host", host], tmp_path)[0] == 0
     code, said = _run(["policy", "off", "--host", host], tmp_path)
     assert code == 0 and "taken out" in said and "removed" not in said
-    assert _read(path) == {}
-
-
-@pytest.mark.parametrize("host", HOSTS)
-def test_cli_off_leaves_a_file_somebody_wrote_in_since(host, tmp_path):
-    path, _ = _install(host, tmp_path)
-    assert _run(["policy", "on", "--host", host], tmp_path)[0] == 0
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text + "\n")                            # one more line end: not byte for byte what `on` wrote
+    assert os.path.isfile(path) and _read(path) == {}
+    assert not [n for n in os.listdir(os.path.dirname(path)) if n.endswith(".tmp")]
     code, said = _run(["policy", "off", "--host", host], tmp_path)
-    assert code == 0 and "taken out" in said and _read(path) == {}
+    assert code == 0 and "there was no" in said and _read(path) == {}
 
 
 @pytest.mark.parametrize("host", HOSTS)
-def test_cli_off_that_cannot_remove_the_file_says_so_and_leaves_it(host, tmp_path, monkeypatch):
-    path, root = _install(host, tmp_path)
-    assert _run(["policy", "on", "--host", host], tmp_path)[0] == 0
-    with open(path, "rb") as f:
-        before = f.read()
-
-    def refuse(_):
-        raise PermissionError("in use")
-    monkeypatch.setattr(policy_hook.os, "remove", refuse)
-    code, said = _run(["policy", "off", "--host", host], tmp_path)
-    assert code == 1 and "was not changed: it could not be removed (PermissionError)" in said
-    with open(path, "rb") as f:
-        assert f.read() == before
-
-
-@pytest.mark.parametrize("host", HOSTS)
-def test_cli_off_leaves_a_link_a_link_where_on_made_the_file_it_names(host, tmp_path):
+def test_cli_off_leaves_a_link_and_the_file_it_names(host, tmp_path):
     path, _ = _install(host, tmp_path)
     kept = tmp_path / "dotfiles" / "agent-settings.json"
     kept.parent.mkdir()
+    kept.write_text("{}", encoding="utf-8")             # a person's own file, kept elsewhere
     try:
-        os.symlink(kept, path)                          # names a file that is not there yet
+        os.symlink(kept, path)
     except OSError:
         pytest.skip("no links may be made here")
-    code, said = _run(["policy", "on", "--host", host], tmp_path)
-    assert code == 0 and os.path.islink(path) and kept.is_file()
+    assert _run(["policy", "on", "--host", host], tmp_path)[0] == 0
     code, said = _run(["policy", "off", "--host", host], tmp_path)
-    assert code == 0 and "is a link and stays" in said and str(os.path.realpath(kept)) in said
-    assert os.path.islink(path) and not kept.exists() and list(kept.parent.iterdir()) == []
+    assert code == 0 and "is a link" in said and os.path.islink(path)
+    assert json.loads(kept.read_text("utf-8")) == {} and [p.name for p in kept.parent.iterdir()] == [kept.name]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="who may read a file is not a mode there")
@@ -449,6 +411,9 @@ HOOKS_OFF = [({"hooksConfig": {"enabled": False}}, "hooksConfig.enabled"),
              ({"hooksConfig": {"enabled": "false"}}, "hooksConfig.enabled"),
              ({"hooksConfig": {"enabled": 0}}, "hooksConfig.enabled"),
              ({"hooksConfig": {"enabled": "False"}}, "hooksConfig.enabled"),
+             ({"hooksConfig": {"enabled": ""}}, "hooksConfig.enabled"),
+             ({"hooksConfig": {"enabled": 0.0}}, "hooksConfig.enabled"),
+             ({"hooksConfig": {"enabled": -0.0}}, "hooksConfig.enabled"),
              ({"hooksConfig": {"disabled": policy_hosts.NAME}}, "hooksConfig.disabled")]
 # Both lists are as Gemini CLI 0.73.0 was seen to take these settings (measured with the real program).
 # The line has a name, and Gemini CLI turns a named hook off by its name: its command in the list does nothing.
@@ -458,6 +423,9 @@ HOOKS_ON = [{}, {"hooksConfig": {}}, {"hooksConfig": {"enabled": True}}, {"hooks
             {"hooksConfig": {"disabled": [policy_hosts.NAME.upper(), " " + policy_hosts.NAME]}},
             {"hooksConfig": {"disabled": "another"}}, {"hooksConfig": {"disabled": ["ALL"]}}, {"hooksConfig": []},
             {"hooksConfig": {"enabled": 1}}, {"hooksConfig": {"enabled": "true"}}, {"hooksConfig": {"enabled": []}},
+            {"hooksConfig": {"enabled": " false"}}, {"hooksConfig": {"enabled": "false "}},
+            {"hooksConfig": {"enabled": "0"}}, {"hooksConfig": {"enabled": "no"}}, {"hooksConfig": {"enabled": "off"}},
+            {"hooksConfig": {"enabled": {}}}, {"hooksConfig": {"enabled": "null"}},
             {"hooksConfig": {"disabled": "xx-" + policy_hosts.NAME + "-yy"}},
             {"hooks": {"enabled": False, "disabled": [policy_hosts.NAME]}},
             {"tools": {"enableHooks": False}}]
