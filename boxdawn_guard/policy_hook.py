@@ -47,6 +47,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import sys
 
 from boxdawn_guard import policy_files
@@ -294,6 +295,28 @@ def _ours(hook) -> bool:
     return not hook.get("args") and bool(_SHELL_FORM.search(hook["command"]))
 
 
+class _Twice(ValueError):
+    pass
+
+
+def _once(pairs):
+    value = {}
+    for key, held in pairs:
+        if key in value:
+            raise _Twice(key)
+        value[key] = held
+    return value
+
+
+def _written_at(path: str) -> str:
+    """The file a write to `path` goes to: where `path` is a link, the file it names, so that the link
+    stays a link and the file somebody keeps elsewhere is the one changed."""
+    try:
+        return os.path.realpath(path) if os.path.islink(path) else path
+    except OSError:
+        return path
+
+
 def _load_settings(path: str):
     """(settings, None, how the file was written), or (None, what is wrong, None). No file is empty settings.
     How it was written: (whether a mark stood before the text, its line ends, whether there was a file)."""
@@ -305,12 +328,18 @@ def _load_settings(path: str):
     except OSError as e:
         return None, f"it could not be read ({type(e).__name__})", None
     try:
-        value = json.loads(raw.decode("utf-8-sig"))
+        value = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_once)
         if too_deep(value):
             raise RecursionError
+        json.dumps(value, allow_nan=False)
     except RecursionError:
         return None, "it is nested too deep for this guard to read", None
-    except ValueError:
+    except _Twice as e:
+        # Written again it would hold one of the two, and which one the agent reads is not known here.
+        return None, f"a key is in it twice (`{_plain(str(e), 60)}`)", None
+    except ValueError as e:
+        if "Out of range float" in str(e):  # `1e999`: read as a number that JSON has no way to write
+            return None, "it holds a number too large to be written again", None
         return None, "it is not JSON", None
     if not isinstance(value, dict):
         return None, "it is not a JSON object", None
@@ -321,16 +350,27 @@ def _load_settings(path: str):
     return value, None, (raw.startswith(b"\xef\xbb\xbf"), "\r\n" if b"\r\n" in raw else "\n", True)
 
 
-def _save_settings(path: str, value: dict, form) -> str | None:
+def _save_settings(path: str, value: dict, form, out=None) -> str | None:
     """Write `value` to `path`, with the mark and the line ends it had. What went wrong, or None; nothing is
-    left behind when it fails."""
+    left behind when it fails. A file that was there keeps who may read it (a settings file may hold a
+    key), and a link stays a link (`_written_at`)."""
     mark, line_end, _ = form
+    named, path = path, _written_at(path)
     made = f"{path}.{os.getpid()}.tmp"
     try:
-        text = json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+        text = json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(made, "w", encoding="utf-8-sig" if mark else "utf-8", newline=line_end) as f:
+        try:
+            mode = None if os.name == "nt" else stat.S_IMODE(os.stat(path).st_mode)
+        except OSError:
+            mode = None  # no file yet
+        # Made for the owner alone, then given what the file had: it is never open wider than the file was.
+        fd = os.open(made, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0),
+                     0o600 if mode is not None else 0o666)
+        with open(fd, "w", encoding="utf-8-sig" if mark else "utf-8", newline=line_end) as f:
             f.write(text)
+        if mode is not None:
+            os.chmod(made, mode)
         os.replace(made, path)
     except (OSError, ValueError, RecursionError) as e:
         try:
@@ -338,6 +378,8 @@ def _save_settings(path: str, value: dict, form) -> str | None:
         except OSError:
             pass
         return f"it could not be written ({type(e).__name__})"
+    if out is not None and path != named:
+        out.write(f"  {named} is a link: the file it names was changed ({path}).\n")
     return None
 
 
@@ -444,7 +486,7 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
             out.write(f"Boxdawn guard: there was no rules' hook line in {path}.\n")
             return 0
         out.write(f"Boxdawn guard: taking the rules' hook line out of {path} ({_REWRITTEN}).\n")
-        wrong = _save_settings(path, settings, form)
+        wrong = _save_settings(path, settings, form, out)
         if wrong:
             out.write(f"Boxdawn guard: {path} was not changed: {wrong}.\n")
             return 1
@@ -461,7 +503,7 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
         if form[2]:
             out.write(f"Boxdawn guard: {'writing the rules\' hook line again in' if mended else 'adding the rules\' hook line to'} "
                       f"{path} ({_REWRITTEN}).\n")
-        wrong = _save_settings(path, settings, form)
+        wrong = _save_settings(path, settings, form, out)
         if wrong:
             out.write(f"Boxdawn guard: {path} was not changed: {wrong}.\n")
             return 1

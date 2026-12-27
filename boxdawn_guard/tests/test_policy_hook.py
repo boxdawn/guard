@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import stat
 import subprocess
 import sys
 
@@ -533,6 +534,69 @@ def test_a_settings_file_that_cannot_be_written_is_said_and_nothing_is_left(plac
         assert code == 1 and "was not changed: it could not be written (PermissionError)" in said
         assert settings(home).read_bytes() == before
         assert [p.name for p in settings(home).parent.iterdir()] == ["settings.json"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="who may read a file is not a mode there")
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o444, 0o644])
+def test_a_settings_file_keeps_who_may_read_it(place, mode):
+    home, _ = place
+    put(settings(home), OTHERS)
+    os.chmod(settings(home), mode)
+    for what in ("on", "off"):
+        assert cli(place, what)[0] == 0
+        assert stat.S_IMODE(os.stat(settings(home)).st_mode) == mode
+    assert [p.name for p in settings(home).parent.iterdir()] == ["settings.json"]
+
+
+def test_a_settings_file_that_was_not_there_is_made_as_any_file_is(place):
+    home, _ = place
+    assert cli(place, "on")[0] == 0 and json.loads(settings(home).read_text("utf-8"))["hooks"]
+    if os.name != "nt":
+        made = home / "made-here"
+        made.write_text("x")
+        assert stat.S_IMODE(os.stat(settings(home)).st_mode) == stat.S_IMODE(os.stat(made).st_mode)
+
+
+def test_a_settings_file_that_is_a_link_stays_a_link_and_the_file_it_names_is_changed(place, tmp_path):
+    home, _ = place
+    kept = tmp_path / "dotfiles" / "claude-settings.json"
+    put(kept, OTHERS)
+    settings(home).parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.symlink(kept, settings(home))
+    except OSError:
+        pytest.skip("no links may be made here")
+    code, said = cli(place, "on")
+    assert code == 0 and f"{settings(home)} is a link: the file it names was changed ({os.path.realpath(kept)})" in said
+    assert os.path.islink(settings(home)) and policy_hook.is_on(json.loads(kept.read_text("utf-8")))
+    assert [p.name for p in kept.parent.iterdir()] == [kept.name]
+    assert [p.name for p in settings(home).parent.iterdir()] == ["settings.json"]
+    code, said = cli(place, "off")
+    assert code == 0 and "is a link" in said and os.path.islink(settings(home))
+    assert json.loads(kept.read_text("utf-8")) == OTHERS
+
+
+def test_a_settings_file_that_is_no_link_is_not_said_to_be_one(place):
+    home, _ = place
+    put(settings(home), OTHERS)
+    assert "is a link" not in cli(place, "on")[1] + cli(place, "off")[1]
+
+
+@pytest.mark.parametrize("text,what", [
+    ('{"model": "a", "model": "b"}', "a key is in it twice (`model`)"),
+    ('{"hooks": {"Stop": [], "Stop": [{"hooks": []}]}}', "a key is in it twice (`Stop`)"),
+    ('{"x": [{"a": 1, "a": 1}]}', "a key is in it twice (`a`)"),
+    ('{"limit": 1e999}', "it holds a number too large to be written again"),
+    ('{"x": [-1e999]}', "it holds a number too large to be written again"),
+])
+def test_a_settings_file_that_would_not_come_back_as_it_was_is_not_changed(place, text, what):
+    home, _ = place
+    put(settings(home), text)
+    for turn in ("on", "off"):
+        code, said = cli(place, turn)
+        assert code == 1 and f"was not changed: {what}" in said and settings(home).read_text("utf-8") == text
+    assert [p.name for p in settings(home).parent.iterdir()] == ["settings.json"]
+    assert "cannot be told" in cli(place)[1]
 
 
 def test_a_settings_file_nested_too_deep_is_not_changed(place):
