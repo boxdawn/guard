@@ -364,8 +364,8 @@ HOOKS_OFF = [({"hooksConfig": {"enabled": False}}, "hooksConfig.enabled"),
              ({"hooksConfig": {"disabled": ["another", policy_hosts.NAME]}}, "hooksConfig.disabled"),
              ({"hooksConfig": {"enabled": "false"}}, "hooksConfig.enabled"),
              ({"hooksConfig": {"enabled": 0}}, "hooksConfig.enabled"),
-             ({"hooksConfig": {"disabled": policy_hosts.NAME}}, "hooksConfig.disabled"),
-             ({"hooksConfig": {"disabled": "another " + policy_hosts.NAME + " more"}}, "hooksConfig.disabled")]
+             ({"hooksConfig": {"enabled": "False"}}, "hooksConfig.enabled"),
+             ({"hooksConfig": {"disabled": policy_hosts.NAME}}, "hooksConfig.disabled")]
 # Both lists are as Gemini CLI 0.73.0 was seen to take these settings (measured with the real program).
 # The line has a name, and Gemini CLI turns a named hook off by its name: its command in the list does nothing.
 HOOKS_ON = [{}, {"hooksConfig": {}}, {"hooksConfig": {"enabled": True}}, {"hooksConfig": {"disabled": ["another"]}},
@@ -373,6 +373,8 @@ HOOKS_ON = [{}, {"hooksConfig": {}}, {"hooksConfig": {"enabled": True}}, {"hooks
             {"hooksConfig": None}, {"hooksConfig": {"enabled": None, "disabled": None}},
             {"hooksConfig": {"disabled": [policy_hosts.NAME.upper(), " " + policy_hosts.NAME]}},
             {"hooksConfig": {"disabled": "another"}}, {"hooksConfig": {"disabled": ["ALL"]}}, {"hooksConfig": []},
+            {"hooksConfig": {"enabled": 1}}, {"hooksConfig": {"enabled": "true"}}, {"hooksConfig": {"enabled": []}},
+            {"hooksConfig": {"disabled": "xx-" + policy_hosts.NAME + "-yy"}},
             {"hooks": {"enabled": False, "disabled": [policy_hosts.NAME]}},
             {"tools": {"enableHooks": False}}]
 

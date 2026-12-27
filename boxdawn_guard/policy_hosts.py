@@ -132,14 +132,16 @@ def hooks_off(host: str, value: dict) -> str | None:
     config = value.get("hooksConfig")
     if not isinstance(config, dict):
         return None
-    # As Gemini CLI 0.73.0 was seen to take them: `false`, `0` and the text "false" turn every hook off
-    # (nothing there, and `null`, do not), so anything but `true` is taken to; a hook that has a name is
-    # turned off by its name, in a list or within a text, and not by its command.
+    # As Gemini CLI 0.73.0 was seen to take them, and no wider: `false`, `0` and the text "false" (in
+    # either letter case) turn every hook off; `1`, the text "true", a list, `null` and nothing there do
+    # not. A hook that has a name is turned off by its name, in a list or as the whole of a text, and not
+    # by its command or by a text that holds the name among other letters.
     enabled = config.get("enabled")
-    if enabled is not None and enabled is not True:
+    if enabled is False or type(enabled) is int and enabled == 0 \
+            or isinstance(enabled, str) and enabled.lower() == "false":
         return "hooksConfig.enabled"
     turned_off = config.get("disabled")
-    if isinstance(turned_off, str) and NAME in turned_off or isinstance(turned_off, list) and NAME in turned_off:
+    if turned_off == NAME or isinstance(turned_off, list) and NAME in turned_off:
         return "hooksConfig.disabled"
     return None
 
