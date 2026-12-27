@@ -60,7 +60,10 @@ class Repo:
         path.mkdir(parents=True, exist_ok=True)
         self.git("init", "-q")
         with open(path / ".git" / "config", "a", encoding="utf-8") as f:
-            f.write("[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n[commit]\n\tgpgsign = false\n")
+            f.write("[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n[commit]\n\tgpgsign = false\n"
+                    # no clean-up in the background after a commit: a copy of the template made meanwhile
+                    # fails on its `objects/maintenance.lock` (see `test_undo._git`)
+                    "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n")
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.path), *args], check=True, capture_output=True).stdout.decode()
