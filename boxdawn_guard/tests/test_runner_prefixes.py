@@ -103,7 +103,7 @@ def test_it_is_the_last_of_the_judgements_put_off(command, monkeypatch):
     real, real_run = command_guard._judged_without, command_guard._Judge._env_run
 
     def judged_without(judged, off):
-        if not off and not command_guard._reads_env_runs():
+        if off == set(command_guard._PUT_OFF[0]) and not command_guard._reads_env_runs():  # a judgement put off
             put_off.append(isinstance(judged, command_guard._Last))
         return real(judged, off)
 
@@ -116,6 +116,23 @@ def test_it_is_the_last_of_the_judgements_put_off(command, monkeypatch):
     assert seen(command) == ("ask", ["db.reset", "secret.read"])
     assert put_off == [False, True]
     assert {now for now, _ in read_in} == {False, True} and all(now == (done == 2) for now, done in read_in)
+
+
+def test_a_name_only_read_elsewhere_is_read_after_it(monkeypatch):
+    """The reading added last (`_PUT_OFF[1]`) comes after what `uv run x` runs: that does not wait for it."""
+    order = []
+    real = command_guard._judged_without
+
+    def judged_without(judged, off):
+        if not frozenset(off) >= command_guard._LATER_READINGS:  # a judgement put off
+            order.append((isinstance(judged, command_guard._Last), frozenset(off)))
+        return real(judged, off)
+
+    monkeypatch.setattr(command_guard, "_judged_without", judged_without)
+    assert seen('[ -d "$HOME/x" ]; cat "$HOME/.ssh/id_rsa"; uv run dropdb app') == ("ask", ["db.reset", "secret.read"])
+    first, last = command_guard._PUT_OFF
+    assert order[0] == (True, first) and (False, last) in order[1:], order
+    assert all(off == last for _, off in order[1:]), order  # its own such reading, too, after it
 
 
 def test_should_this_reading_fail_the_others_stand(monkeypatch):

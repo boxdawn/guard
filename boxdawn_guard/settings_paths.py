@@ -497,7 +497,7 @@ def _copilot_config(text: str, named: tuple) -> bool:
 # `gemini_hook` and Antigravity's `agy_hook` set it). There that folder is held as the host's own settings are, and a
 # file or folder made in it counts too (`command_guard._Judge._made_in_data`). Claude Code turns snapshots off in its
 # settings and keeps the folder in `.claude/plugins`.
-_DATA_HOSTS = ("copilot", "droid", "gemini", "codex", "agy")
+_DATA_HOSTS = ("copilot", "droid", "gemini", "codex", "agy", "cursor")  # cursor: Grok Build desktop (`cursor_hook`)
 
 
 def data_host() -> Optional[str]:

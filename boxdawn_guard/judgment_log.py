@@ -104,6 +104,7 @@ RULES = {
                         "guard's data folder changed in Copilot CLI",
     "codex.settings": "this guard's data folder or program changed in OpenAI Codex",
     "agy.settings": "this guard's data folder changed in Antigravity CLI",
+    "cursor.settings": "this guard's data folder changed in Grok Build desktop",
     "code.encoded": "code written in Base64 (PowerShell -EncodedCommand)",
     "disk.erase": "a disk or volume erased (diskutil, newfs, zfs, btrfs, lvremove)",
     "backup.delete": "backups or snapshots deleted, or backups turned off (tmutil, vssadmin, wbadmin)",

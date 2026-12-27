@@ -82,7 +82,25 @@ def default_command_rules() -> CommandRules:
         db_destructive=(
             r"\bdrop\s+(table|database|schema|index|view|collection|user|role)\b",
             r"\btruncate\b",
-            r"\bdelete\s+from\b(?![\s\S]*\bwhere\b)",
+            # Its own `where`: up to the `;` that ends it. A quoted text or name ('…', "…", `…`, […]) and a
+            # comment (/* … */, -- …) are stepped over whole: a `;` or a `where` in one is neither.
+            # One value, written piece by piece (the server keeps a copy of it, joined):
+            r"""\bdelete\s+from\b(?!(?:"""
+            # letters that start nothing, as many as there are at once; a `w` alone, for `where` to be seen
+            r"""[^;'"`\[/\-wW]+(?![^;'"`\[/\-wW])|[wW]"""
+            # a quoted text or name, whole
+            r"""|'[^']*'|"[^"]*"|`[^`]*`|\[[^\]]*\]"""
+            # a comment, whole; a `/` or a `-` that starts none
+            r"""|/\*(?:[^*]|\*(?!/))*\*/|/(?!\*)|--[^\n]*(?:\n|$)|-(?!-)"""
+            r""")*?"""
+            # a `[` with no `]` after it is a letter like any other, and so is every `[` after it: looked
+            # ahead for once, and the rest is read with the same pieces but that one
+            r"""(?:\[(?![^\]]*\])(?:"""
+            r"""[^;'"`/\-wW]+(?![^;'"`/\-wW])|[wW]"""
+            r"""|'[^']*'|"[^"]*"|`[^`]*`"""
+            r"""|/\*(?:[^*]|\*(?!/))*\*/|/(?!\*)|--[^\n]*(?:\n|$)|-(?!-)"""
+            r""")*?)?"""
+            r"""\bwhere\b)""",
             r"\bflushall\b", r"\bflushdb\b",
             r"\bdropDatabase\s*\(", r"\.drop\s*\(",
             r"\bdelete(Many)?\s*\(\s*\{\s*\}\s*\)",

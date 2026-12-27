@@ -129,7 +129,10 @@ def test_a_call_is_judged_as_its_body_with_its_words(command, decision, rule):
     'run() {\n  echo "--- $1"\n  grep -E x "$2" 2>/dev/null \\\n    | sort | head -6\n'
     '  echo "rank: $(grep -n x "$2" | sort | head -1 || echo none)"\n}\nrun a f.txt\nrun b g.txt',
 ])
-def test_a_call_with_nothing_to_judge_stays_quiet(command):
+def test_a_call_with_nothing_to_judge_stays_quiet(command, monkeypatch):
+    # What is judged, not how long it takes: the line of 200 calls takes 1.2 of the 2 seconds its reading with
+    # the bodies put in has, and on a busy machine ran out of them (asked about, as a line out of time is).
+    monkeypatch.setattr("boxdawn_guard.command_guard._INLINE_SECONDS", 30.0)
     assert judged(command) == (None, set())
 
 

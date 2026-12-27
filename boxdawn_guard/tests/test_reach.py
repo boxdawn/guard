@@ -214,14 +214,26 @@ def test_no_decision_found_in_second_review(command):
     assert decision(command) is None
 
 
-@pytest.mark.parametrize("command", [
-    "rm -rf /etc/" + "{a,b}" * 9 + "{" * 1990, "rm -rf " + "{a," * 680,
-])
-def test_brace_words_take_no_time(command):
+def test_brace_words_take_no_time():
     import time
     began = time.monotonic()
-    decision(command)
+    decision("rm -rf " + "{a," * 680)
     assert time.monotonic() - began < 5
+
+
+def test_many_long_brace_words_take_the_time_of_their_number():
+    # 32 words of 2,000 characters and 256 of them: eight times the words, about eight times the time (six,
+    # measured on Windows), where each word read against every other would be 64. By the two, in turn and the
+    # faster of two, not by a number of seconds: 512 such words took 2.4 seconds on one machine and over 5 on a
+    # macOS runner or a busy one.
+    import time
+    took = {5: [], 8: []}
+    for turn in "ab":  # another word each turn: a line read before is not read again
+        for pairs in took:
+            began = time.perf_counter()
+            assert decision(f"rm -rf /etc/{turn}" + "{a,b}" * pairs + "{" * 1990) == "deny"
+            took[pairs].append(time.perf_counter() - began)
+    assert min(took[8]) < 32 * max(min(took[5]), 0.01), took
 
 
 @pytest.mark.parametrize("command", [
