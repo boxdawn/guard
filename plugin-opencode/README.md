@@ -24,9 +24,26 @@ OpenCode 2.x turns a plugin off by its ID, and a project's own config counts: a 
 - A change to an OpenCode config or to code OpenCode loads asks first, as a config can turn the guard off: an `opencode.json(c)` in any folder (OpenCode reads them from its folder up to the root), anything in a `.opencode/plugin(s)` or `tool(s)` folder, in the global and system folders their `config.json` and plugins, and the guard's own package. A path is read as written and where it leads on disk (a link, a Windows short name). A file edit (OpenCode 2.x: `write`, `edit`, `patch` and Code Mode's file writes; 1.x: `write`, `edit` and `apply_patch`) and a shell command that writes, moves or removes one are both judged, from the folder the command runs in, a glob for what it matches. OpenCode 2.x asks you, with `--auto` too, and refuses it with nobody there. 1.x cannot ask and lets edits through by default, so it refuses the change, and the reason tells you to make it yourself.
 - Since 0.4.56 a rule file of your own (`~/.boxdawn-guard/policy.json`) counts here as soon as it is there, with nothing to turn on: in 2.x for MCP servers' tools and fetched pages, in 1.x for pages fetched by the `webfetch` tool only. A rule that asks is a refusal here. The form of the file, and what it is not held against: [Your own rules](https://github.com/boxdawn/guard#your-own-rules-for-mcp-tools-and-fetched-pages).
 
-Shell commands and changes to OpenCode's config and plugin files are judged, and what your own rule file is about. This edition has no settings, takes no snapshots and keeps no record.
+Shell commands and changes to OpenCode's config and plugin files are judged, and what your own rule file is about. This edition has no settings and keeps no deny and ask record.
 
 Tested with OpenCode 2.4.5 and 1.19.6 on Windows and on Linux, installed by OpenCode from a registry on the test machine, with a stand-in model.
+
+## Bring back files (OpenCode 2.x)
+
+Before each shell command of the agent that the guard does not refuse, it saves a copy of the files in your project folder, `.env` and other ignored files too, on your machine, in `.boxdawn-guard/opencode` in your home folder. Shell commands from Code Mode and from subagents are included. A shell line you type yourself gets no copy, and neither does a file edit. OpenCode 1.x takes none. What a copy holds and leaves out, what it costs and when copies are dropped are as [the guard's README](https://github.com/boxdawn/guard#bring-back-files) says.
+
+When a command has deleted or broken files, type `/boxdawn-undo` in OpenCode's TUI. The guard puts the list of copies, one before each command, and the line that puts a copy back into the session. OpenCode does not show that text on the screen: the agent reads it and tells you the list and the line. So the list (the start of each command, and the names of any files a copy left out) goes to the model you use, and the model answers once each time you type the command. The guard refuses the line when the agent runs it: type it yourself in a terminal. Putting a copy back saves the current state first, so it can be undone too.
+
+The same without the agent, in a terminal. The guard program is the one npm installed beside the plugin, `bin/bdxguard` (`bdxguard.exe` on Windows) in `@boxdawn/oc-<os>-<cpu>`; the line `/boxdawn-undo` gives has its whole path:
+
+```
+<path>/bdxguard undo list <project folder>
+<path>/bdxguard undo restore <n> <project folder>
+```
+
+Snapshots are on unless you turn them off: `/boxdawn-undo off` leaves a file `undo-off` in that folder, and `/boxdawn-undo on` removes it. A change the agent makes in that folder is asked about or refused. `opencode run` runs no command: it sends the words to the model as text. Deleting the folder deletes the copies.
+
+Measured with OpenCode 2.6.7 and 2.4.5 on Linux, with a stand-in model: the command, `off` and `on`, the agent's line refused, and files put back from a terminal. Not measured: Windows and macOS, and how a real model tells you the list.
 
 ## License
 
