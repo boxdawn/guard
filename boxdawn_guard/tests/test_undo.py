@@ -36,8 +36,11 @@ def _state(root):
 
 
 def _git(root, *args):
-    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *args], cwd=root, check=True,
-                          capture_output=True, text=True).stdout
+    # No clean-up after a commit (`git maintenance run --auto --detach`; `gc --auto` in an older git): it goes on
+    # in the background after git has ended, and a copy of the repository made meanwhile failed on its
+    # `objects/maintenance.lock`, there when the copy began and gone before it was read (macOS runner).
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "maintenance.auto=false",
+                           "-c", "gc.auto=0", *args], cwd=root, check=True, capture_output=True, text=True).stdout
 
 
 _COMMITTED = []  # the folder of the repository every `project` is a copy of, once it is made
