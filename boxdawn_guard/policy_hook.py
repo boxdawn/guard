@@ -105,6 +105,8 @@ _SAID = {
 }
 _WHOSE = {"org": ("the organization's", "회사"), "person": ("your", "내")}
 _NOBODY_KO = "승인할 사람이 없습니다"
+CANNOT_ASK = "this agent cannot put the question to you, so a rule that asks refuses here"
+_CANNOT_ASK_KO = "이 도구에서는 물을 수 없어, 묻는 규칙이 여기서는 거절합니다"
 _TOLD_KO = ("묻지 않기(`never_ask`)가 켜져 있어 거절했습니다. 다른 길로 돌아가지 말고, 무엇을 하려는지와 호출을 "
             "그대로 사용자에게 알리세요")
 
@@ -177,9 +179,10 @@ def judge(payload, files: list, *, never_ask: bool = False, korean: bool = False
                     if found is not None], unattended=unattended, never_ask=never_ask, korean=korean)
 
 
-def decided(met: list, *, unattended: bool, never_ask: bool = False, korean: bool = False):
+def decided(met: list, *, unattended: bool, never_ask: bool = False, korean: bool = False, asks: bool = True):
     """`judge`'s answer for what each file said of a call (`met`: whose file, the `Met`), or None when no
-    file said anything. Nothing here knows which agent is asking or how the call was written."""
+    file said anything. Nothing here knows which agent is asking or how the call was written. `asks`:
+    whether an ask reaches the person in that agent; where it does not, a rule that asks refuses."""
     if not met:
         return None
     asks_stay = any(whose == "org" and found.level == "ask" for whose, found in met)
@@ -188,6 +191,9 @@ def decided(met: list, *, unattended: bool, never_ask: bool = False, korean: boo
     escalated = False
     if denied:
         decision = "deny"
+    elif not asks:
+        decision, escalated = "deny", True
+        said.append(_CANNOT_ASK_KO if korean else CANNOT_ASK)
     elif unattended:
         decision, escalated = "deny", True
         said.append(_NOBODY_KO if korean else NOBODY)
@@ -201,6 +207,32 @@ def decided(met: list, *, unattended: bool, never_ask: bool = False, korean: boo
     findings = tuple(dict.fromkeys((found.rule, found.level) for _, found in met))
     return (decision, "Boxdawn guard: " + "; ".join(dict.fromkeys(said)),
             ("Boxdawn guard: " + " · ".join(dict.fromkeys(notes))) if notes else None, findings, escalated)
+
+
+def answer_mcp(names, *, unattended: bool, asks: bool = True, fold: bool = False, env=None, home: str | None = None,
+               platform: str | None = None, other_home: str | None = None):
+    """`decided` for a call to a connected server's tool in an agent that is not Claude Code, or None: no
+    rule file anywhere, or none says anything about it. `names`: the (server, tool) pairs the call may
+    be, each asked and the strongest standing; None or empty when which server cannot be told, which
+    meets the strongest thing each file says about any. `fold`: the names are the model's own writing
+    (`tool_policy.met_mcp`). Never `never_ask`: that is Claude Code's."""
+    from boxdawn_guard.tool_policy import met_mcp, met_mcp_any, strongest
+    env = os.environ if env is None else env
+    home, other_home = _homes(home, other_home)
+    files = policy_files.found(env, home, platform=platform or sys.platform, other_home=other_home)
+    met = []
+    for rules in files:
+        if rules.state == policy_files.BROKEN:
+            found = Met("ask", FILE_UNREADABLE, rules.why)
+        elif rules.state != policy_files.READ or rules.policy is None:
+            continue
+        elif not names:
+            found = met_mcp_any(rules.policy)
+        else:
+            found = strongest(*(met_mcp(rules.policy, server, tool, fold=fold) for server, tool in names))
+        if found is not None:
+            met.append((rules.whose, found))
+    return decided(met, unattended=unattended, korean=_korean(env), asks=asks)
 
 
 def _data_dir(env) -> str | None:

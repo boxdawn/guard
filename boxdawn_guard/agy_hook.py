@@ -257,6 +257,39 @@ def _workflow_scripts(args: dict, where: str) -> list[str] | None:
     return scripts
 
 
+_MCP_CALL = "call_mcp_tool"
+
+
+def _rules_for_server_tool(name: str, args, payload: dict) -> dict | None:
+    """The person's and the org's rule files (`tool_policy`) for a call to a connected server's tool, when
+    agy sends one here: this plugin's own hook line names no such tool, so only a line the person or the
+    org added does. `call_mcp_tool` names the server and the tool in its arguments, which the model
+    writes: names that are not there meet the strongest thing a file says, and a rule is met whatever
+    their case. A tool agy names `mcp_<server>_<tool>` (a server loaded at once) is every server and tool
+    the name may be cut into. No rule file: nothing, and no judging code is loaded. What the writer of a
+    rule put in its note is not passed on: agy has one text, and the model reads it."""
+    from boxdawn_guard import policy_hook
+    from boxdawn_guard.tool_policy import mcp_cuts
+    if name == _MCP_CALL:
+        server, tool = (args.get("ServerName"), args.get("ToolName")) if isinstance(args, dict) else (None, None)
+        named = isinstance(server, str) and isinstance(tool, str) and server.strip() and tool.strip()
+        names = [(server, tool)] if named else None
+    else:
+        names = mcp_cuts(name)
+
+    def judged(unattended: bool):
+        return policy_hook.answer_mcp(names, unattended=unattended, fold=name == _MCP_CALL)
+
+    said = judged(False)
+    if said is not None and said[0] == "ask":
+        roots = payload.get("workspacePaths") or [None]
+        cwd = payload.get("cwd") or roots[0]
+        if not _nobody_asks(cwd if isinstance(cwd, str) else None):
+            return _answer("force_ask", said[1])
+        said = judged(True)
+    return None if said is None else _deny(said[1])
+
+
 def decide(payload: dict) -> dict | None:
     if payload.get("hookEventName") != "PreToolUse":
         return None
@@ -264,6 +297,8 @@ def decide(payload: dict) -> dict | None:
     if not isinstance(call, dict) or not isinstance(call.get("name"), str):
         return _deny("Boxdawn guard: Antigravity sent no tool call to judge; refusing")
     name, args = call["name"], call.get("args")
+    if name == _MCP_CALL or name.startswith("mcp_"):
+        return _rules_for_server_tool(name, args, payload)
     if name not in ("run_command", "run_workflow") and name not in _FILE_TOOLS:
         return None
     if not isinstance(args, dict):

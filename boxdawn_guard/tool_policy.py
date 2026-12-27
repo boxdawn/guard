@@ -247,10 +247,37 @@ def met_mcp_name(policy: Policy, tool_name: Any, server: Optional[str] = None) -
     return strongest(*(met_mcp(policy, s, t) for s, t in splits))
 
 
-def met_mcp(policy: Policy, server: str, tool: str) -> Optional[Met]:
-    """What a call to `tool` of `server` meets in this file. None: the file says nothing about it."""
+def mcp_cuts(tool_name: Any) -> Optional[list[tuple[str, str]]]:
+    """Every server and tool that `mcp_<server>_<tool>`, the name some agents give such a tool (one `_`:
+    Gemini CLI, Antigravity), may stand for. None: no way to cut it, or more ways than are tried."""
+    if not isinstance(tool_name, str) or not tool_name.startswith("mcp_") or len(tool_name) > _TOOL_NAME_MOST:
+        return None
+    rest = tool_name[len("mcp_"):]
+    cuts = [(rest[:i], rest[i + 1:]) for i in range(1, len(rest) - 1) if rest[i] == "_"]
+    return cuts if 0 < len(cuts) <= _CUTS_MOST else None
+
+
+def met_mcp_any(policy: Policy) -> Optional[Met]:
+    """What a call to some server's tool meets when which one cannot be told: the strongest thing the file
+    says about any."""
+    levels = [r.level for r in policy.mcp.rules] + ([policy.mcp.unlisted] if policy.mcp.unlisted else [])
+    return Met(max(levels, key=_STRENGTH.__getitem__), "policy.mcp_unreadable") if levels else None
+
+
+def _folded(name: str) -> str:
+    return name.strip().casefold()
+
+
+def met_mcp(policy: Policy, server: str, tool: str, *, fold: bool = False) -> Optional[Met]:
+    """What a call to `tool` of `server` meets in this file. None: the file says nothing about it.
+
+    `fold`: the names are as the model wrote them (an argument of the call), not as the agent has them. A
+    rule is then met whatever the case of the letters and the blanks around the name; the known servers
+    are still met letter for letter. Both ways the stronger: `Prod-DB` meets the rule for `prod-db`, and
+    is not the known server `prod-db`."""
     found = [Met(r.level, "policy.mcp", r.note) for r in policy.mcp.rules
-             if _server_fits(r.name, server) and _fits(r.tool, tool)]
+             if _server_fits(r.name, server) and _fits(r.tool, tool)
+             or fold and _server_fits(_folded(r.name), _folded(server)) and _fits(_folded(r.tool), _folded(tool))]
     if policy.mcp.unlisted and not any(_server_fits(k, server) for k in policy.mcp.known):
         found.append(Met(policy.mcp.unlisted, "policy.mcp_unlisted"))
     return strongest(*found)
