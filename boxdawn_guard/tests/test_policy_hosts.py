@@ -362,10 +362,19 @@ def test_cli_another_way_of_writing_it_changes_nothing(argv, tmp_path, capsys):
 
 HOOKS_OFF = [({"hooksConfig": {"enabled": False}}, "hooksConfig.enabled"),
              ({"hooksConfig": {"disabled": ["another", policy_hosts.NAME]}}, "hooksConfig.disabled"),
-             ({"hooksConfig": {"disabled": [policy_hosts._GEMINI_COMMAND]}}, "hooksConfig.disabled")]
+             ({"hooksConfig": {"enabled": "false"}}, "hooksConfig.enabled"),
+             ({"hooksConfig": {"enabled": 0}}, "hooksConfig.enabled"),
+             ({"hooksConfig": {"disabled": policy_hosts.NAME}}, "hooksConfig.disabled"),
+             ({"hooksConfig": {"disabled": "another " + policy_hosts.NAME + " more"}}, "hooksConfig.disabled")]
+# Both lists are as Gemini CLI 0.73.0 was seen to take these settings (measured with the real program).
+# The line has a name, and Gemini CLI turns a named hook off by its name: its command in the list does nothing.
 HOOKS_ON = [{}, {"hooksConfig": {}}, {"hooksConfig": {"enabled": True}}, {"hooksConfig": {"disabled": ["another"]}},
-            {"hooksConfig": {"disabled": policy_hosts.NAME}}, {"hooksConfig": "enabled"}, {"hooksConfig": None},
-            {"hooksConfig": {"enabled": None, "disabled": None}}]
+            {"hooksConfig": {"disabled": [policy_hosts._GEMINI_COMMAND]}}, {"hooksConfig": "enabled"},
+            {"hooksConfig": None}, {"hooksConfig": {"enabled": None, "disabled": None}},
+            {"hooksConfig": {"disabled": [policy_hosts.NAME.upper(), " " + policy_hosts.NAME]}},
+            {"hooksConfig": {"disabled": "another"}}, {"hooksConfig": {"disabled": ["ALL"]}}, {"hooksConfig": []},
+            {"hooks": {"enabled": False, "disabled": [policy_hosts.NAME]}},
+            {"tools": {"enableHooks": False}}]
 
 
 @pytest.mark.parametrize("theirs,setting", HOOKS_OFF)
