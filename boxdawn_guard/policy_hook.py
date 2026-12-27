@@ -433,6 +433,20 @@ def _save_settings(path: str, value: dict, form, out=None) -> str | None:
     return None
 
 
+def _as_made(path: str, value: dict, form) -> bool:
+    """Whether the file at `path` is, byte for byte, what `_save_settings` writes for `value` where there
+    was no file: then nobody else has written in it since."""
+    mark, line_end, there = form
+    if mark or line_end != "\n" or not there:
+        return False
+    try:
+        with open(_written_at(path), "rb") as f:
+            raw = f.read()
+        return raw == (json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
 def differs(settings: dict, exe: str | None) -> list[str]:
     """How this guard's line in `settings` is not the line `policy on` writes; nothing when it is, or when
     there is none. `exe`: the program `policy on` would name, where it is known."""
@@ -561,8 +575,23 @@ def _host_cli(on: bool, host: str, env, home: str, out) -> int:
         out.write(f"Boxdawn guard: {path} was not changed: {_NAME_TAKEN}.\n")
         return 1
     if not on:
+        as_made = _as_made(path, value, form)
         if not policy_hosts.turn_off(host, value):
             out.write(f"Boxdawn guard: there was no rules' hook line in {path}.\n")
+            return 0
+        if as_made and not value:
+            # The file holds this line and nothing else, written as `policy on` writes a file that was not
+            # there: taken away again, and not left as an empty `{}`. A link that named it stays.
+            there = _written_at(path)
+            try:
+                os.remove(there)
+            except OSError as e:
+                out.write(f"Boxdawn guard: {path} was not changed: it could not be removed ({type(e).__name__}).\n")
+                return 1
+            out.write(f"Boxdawn guard: {path} held the rules' hook line and nothing else, as `policy on --host {host}` "
+                      "made it: the file was removed"
+                      + (f" ({path} is a link and stays; the file it named was {there})" if there != path else "")
+                      + ". The rule file stays.\n")
             return 0
         out.write(f"Boxdawn guard: taking the rules' hook line out of {path} ({_REWRITTEN}).\n")
         wrong = _save_settings(path, value, form, out)
@@ -637,10 +666,15 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
                 out.write(f"  {_HOOKS_OFF}\n")
             out.write(f"  If bdxguard.exe is not there or takes longer than {TIMEOUT} seconds, the call goes on.\n")
         where = policy_files.places(env, home, platform=platform or sys.platform, other_home=other_home)
+        own = [place for place, whose, _ in where if whose == "person"]
         for rules, (place, _, _) in zip(policy_files.found(env, home, platform=platform or sys.platform,
                                                            other_home=other_home), where):
             said = {policy_files.NONE: "no file", policy_files.READ: "read",
                     policy_files.BROKEN: f"cannot be used: {_plain(rules.why)}"}[rules.state]
+            if rules.whose == "person" and place in own[1:]:
+                # The hook asks both, so both are said, and why there is a second one.
+                said += (" (in your account's own home folder: this session's home is another folder, and the "
+                         "hook asks the file in each)")
             out.write(f"  {_WHOSE[rules.whose][0]} file {place}: {said}\n")
         out.write("  This hook does not get the plugin's `never_ask` setting: where a rule asks, you are asked.\n")
         _host_states(env, home, out)
@@ -694,4 +728,8 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
         out.write(f"But {_HOOKS_OFF}.\n")
     out.write((f"An empty rule file was made: {person}\n" if made else f"Your rule file: {person}\n")
               + "Sessions started from now on ask it before a connected server's tool or a fetch.\n")
+    if changed:
+        # `definitions_seen` compares the hooks in this file at a session's start: it will find this line.
+        out.write("With `change_notice` on, the next session in a folder the guard has looked at before says once that hooks "
+                  f"{'changed' if mended else 'are new'} in your settings: that is this line.\n")
     return 0

@@ -510,6 +510,25 @@ def test_the_persons_file_is_read_from_the_systems_home_too(place, tmp_path):
     out = io.StringIO()
     policy_hook.cli(["policy"], env={}, home=str(home), platform="linux", out=out, other_home=str(real))
     assert str(person_file(real)) in out.getvalue() and str(person_file(home)) in out.getvalue()
+    # Why there is a second file of the person's is said on its line, and on no other.
+    first, second = [x for x in out.getvalue().splitlines() if x.startswith("  your file ")]
+    assert str(person_file(home)) in first and "account's own home" not in first
+    assert str(person_file(real)) in second and "your account's own home folder" in second and "asks the file in each" in second
+    out = io.StringIO()
+    policy_hook.cli(["policy"], env={}, home=str(home), platform="linux", out=out, other_home=str(home))
+    assert "account's own home" not in out.getvalue() and out.getvalue().count("  your file ") == 1
+
+
+def test_on_says_beforehand_what_the_change_notice_will_say_of_this_line(place):
+    home, _ = place
+    code, said = cli(place, "on")
+    assert code == 0 and "With `change_notice` on" in said and "hooks are new in your settings: that is this line" in said
+    code, said = cli(place, "on")                      # nothing was written: nothing will be said of it
+    assert code == 0 and "is already in" in said and "change_notice" not in said
+    code, said = cli(place, "on", exe="D:/other/current/bdxguard.exe")   # written again: the notice says "changed"
+    assert code == 0 and "was written again" in said and "hooks changed in your settings: that is this line" in said
+    code, said = cli(place, "off")
+    assert code == 0 and "change_notice" not in said
 
 
 def test_status_says_what_the_line_does_not_do(place):

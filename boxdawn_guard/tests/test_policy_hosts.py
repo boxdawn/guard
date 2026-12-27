@@ -309,6 +309,90 @@ def test_cli_on_makes_the_file_where_there_is_none(host, tmp_path):
 
 
 @pytest.mark.parametrize("host", HOSTS)
+def test_cli_off_takes_away_the_file_on_made_where_there_was_none(host, tmp_path):
+    path, _ = _install(host, tmp_path)
+    assert _run(["policy", "on", "--host", host], tmp_path)[0] == 0 and os.path.isfile(path)
+    code, said = _run(["policy", "off", "--host", host], tmp_path)
+    assert code == 0 and "the file was removed" in said and "The rule file stays" in said and "is a link" not in said
+    assert not os.path.exists(path)                     # as it was before `on`: no `{}` is left
+    assert not [n for n in os.listdir(os.path.dirname(path)) if n.endswith(".tmp")]
+    assert os.path.isfile(os.path.join(str(tmp_path), ".boxdawn-guard", "policy.json"))
+    code, said = _run(["policy", "off", "--host", host], tmp_path)
+    assert code == 0 and "there was no" in said and not os.path.exists(path)
+    assert _run(["policy", "on", "--host", host], tmp_path)[0] == 0 and os.path.isfile(path)   # and on again
+
+
+@pytest.mark.parametrize("host", HOSTS)
+@pytest.mark.parametrize("raw", [b"\xef\xbb\xbf{}\n", b"{\r\n}\r\n"])
+def test_cli_off_leaves_a_file_that_is_not_written_as_on_makes_one(host, raw, tmp_path):
+    # A mark or other line ends: somebody else's writing. The file stays, holding nothing.
+    path, _ = _install(host, tmp_path)
+    with open(path, "wb") as f:
+        f.write(raw)
+    assert _run(["policy", "on", "--host", host], tmp_path)[0] == 0
+    code, said = _run(["policy", "off", "--host", host], tmp_path)
+    assert code == 0 and "taken out" in said and "removed" not in said
+    assert _read(path) == {}
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_cli_off_leaves_a_file_somebody_wrote_in_since(host, tmp_path):
+    path, _ = _install(host, tmp_path)
+    assert _run(["policy", "on", "--host", host], tmp_path)[0] == 0
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text + "\n")                            # one more line end: not byte for byte what `on` wrote
+    code, said = _run(["policy", "off", "--host", host], tmp_path)
+    assert code == 0 and "taken out" in said and _read(path) == {}
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_cli_off_that_cannot_remove_the_file_says_so_and_leaves_it(host, tmp_path, monkeypatch):
+    path, root = _install(host, tmp_path)
+    assert _run(["policy", "on", "--host", host], tmp_path)[0] == 0
+    with open(path, "rb") as f:
+        before = f.read()
+
+    def refuse(_):
+        raise PermissionError("in use")
+    monkeypatch.setattr(policy_hook.os, "remove", refuse)
+    code, said = _run(["policy", "off", "--host", host], tmp_path)
+    assert code == 1 and "was not changed: it could not be removed (PermissionError)" in said
+    with open(path, "rb") as f:
+        assert f.read() == before
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_cli_off_leaves_a_link_a_link_where_on_made_the_file_it_names(host, tmp_path):
+    path, _ = _install(host, tmp_path)
+    kept = tmp_path / "dotfiles" / "agent-settings.json"
+    kept.parent.mkdir()
+    try:
+        os.symlink(kept, path)                          # names a file that is not there yet
+    except OSError:
+        pytest.skip("no links may be made here")
+    code, said = _run(["policy", "on", "--host", host], tmp_path)
+    assert code == 0 and os.path.islink(path) and kept.is_file()
+    code, said = _run(["policy", "off", "--host", host], tmp_path)
+    assert code == 0 and "is a link and stays" in said and str(os.path.realpath(kept)) in said
+    assert os.path.islink(path) and not kept.exists() and list(kept.parent.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="who may read a file is not a mode there")
+@pytest.mark.parametrize("host", HOSTS)
+def test_cli_off_keeps_who_may_read_a_file_that_holds_more(host, tmp_path):
+    path, _ = _install(host, tmp_path)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(THEIRS[host][1][1], f)
+    os.chmod(path, 0o600)
+    for turn in ("on", "off"):
+        assert _run(["policy", turn, "--host", host], tmp_path)[0] == 0
+        assert os.stat(path).st_mode & 0o777 == 0o600
+    assert _read(path) == THEIRS[host][1][1]
+
+
+@pytest.mark.parametrize("host", HOSTS)
 @pytest.mark.parametrize("text", ["{not json", "[]", '{"hooks": []}', '{"other": 3}'])
 @pytest.mark.parametrize("turn", ["on", "off"])
 def test_cli_does_not_touch_a_file_the_agent_would_not_read(host, text, turn, tmp_path):
