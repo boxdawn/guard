@@ -45,6 +45,9 @@ def not_written(root: str) -> str | None:
     double quotes (Antigravity: `sh` and `cmd`), or into a value Gemini CLI fills names of the environment
     into (`$NAME`). A place holding a character one of them reads as its own would be read as something
     else than the place; a blank, or a letter of any writing, is read as itself."""
+    if not (os.path.isabs(root) or root.startswith("/")):
+        # `GEMINI_CLI_HOME=rel/home`: the line would name the launcher from wherever the agent is started
+        return "the folder the plugin is in is not given from the root (`GEMINI_CLI_HOME` or the home folder)"
     for ch in root:
         if ch in '"$`%' or ord(ch) < 0x20 or ord(ch) == 0x7f:
             return "the folder the plugin is in has a character in its name (%s) that a shell reads as its own" % (
@@ -78,14 +81,45 @@ def wrong_form(host: str, value) -> str | None:
     return None
 
 
-def _ours(hook) -> bool:
+def _named(hook) -> bool:
     return isinstance(hook, dict) and hook.get("name") == NAME
+
+
+def _ours(hook) -> bool:
+    """This guard's line in Gemini CLI's settings: the name and the command `line` writes. A line of that
+    name with another command is somebody's own."""
+    return _named(hook) and hook.get("command") == _GEMINI_COMMAND
+
+
+def _ours_agy(held) -> bool:
+    """What stands under `NAME` in Antigravity's file is this guard's: one group of `PreToolUse` and nothing
+    else, with one hook, whose command is the launcher's two names."""
+    if not isinstance(held, dict) or list(held) != ["PreToolUse"]:
+        return False
+    groups = held["PreToolUse"]
+    if not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], dict):
+        return False
+    hooks = groups[0].get("hooks")
+    if not isinstance(hooks, list) or len(hooks) != 1 or not isinstance(hooks[0], dict):
+        return False
+    command = hooks[0].get("command")
+    return isinstance(command, str) and command.startswith('sh "') and '/scripts/agy-hook" || "' in command \
+        and command.endswith('\\scripts\\agy-hook.cmd"')
+
+
+def taken(host: str, value: dict) -> bool:
+    """Whether the name this guard's line goes by is there on a line that is not this guard's. Such a file
+    is not changed: what is somebody's own is neither written over nor taken out."""
+    if host == "antigravity":
+        return NAME in value and not _ours_agy(value[NAME])
+    return any(_named(h) and not _ours(h) for group in value.get("hooks", {}).get("BeforeTool", [])
+               for h in group.get("hooks", []))
 
 
 def found(host: str, value: dict) -> list:
     """This guard's line in `value`, each time it is there, as `line` would give it."""
     if host == "antigravity":
-        return [value[NAME]] if NAME in value else []
+        return [value[NAME]] if _ours_agy(value.get(NAME)) else []
     return [{**group, "hooks": [h for h in group["hooks"] if _ours(h)]}
             for group in value.get("hooks", {}).get("BeforeTool", []) if any(_ours(h) for h in group.get("hooks", []))]
 

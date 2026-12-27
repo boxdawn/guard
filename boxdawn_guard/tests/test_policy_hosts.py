@@ -172,6 +172,49 @@ def test_cli_on_writes_nothing_for_a_home_a_shell_would_read_as_something_else(h
     assert _run(["policy", "off", "--host", host], home)[0] == 0   # taking a line out is still done
 
 
+OWN_LINES = {
+    "antigravity": [
+        {policy_hosts.NAME: {"PreToolUse": [{"matcher": "run_command", "hooks": [
+            {"type": "command", "command": "echo PERSONS-OWN-LINE"}]}], "Stop": [{"type": "command", "command": "x"}]}},
+        {policy_hosts.NAME: {"PreToolUse": [{"matcher": "call_mcp_tool", "hooks": [
+            {"type": "command", "command": "echo PERSONS-OWN-LINE"}]}]}},
+        {policy_hosts.NAME: {"PreToolUse": [
+            policy_hosts.line("antigravity", ROOT)["PreToolUse"][0],
+            {"matcher": "run_command", "hooks": [{"type": "command", "command": "echo PERSONS-OWN-LINE"}]}]}},
+        {policy_hosts.NAME: {**policy_hosts.line("antigravity", ROOT), "Stop": [{"type": "command", "command": "x"}]}},
+        {policy_hosts.NAME: {}},
+    ],
+    "gemini": [
+        {"hooks": {"BeforeTool": [{"matcher": "^mcp_", "hooks": [
+            {"name": policy_hosts.NAME, "type": "command", "command": "echo PERSONS-OWN-LINE"}]}]}},
+        {"hooks": {"BeforeTool": [policy_hosts.line("gemini", ROOT), {"hooks": [
+            {"name": policy_hosts.NAME, "type": "command", "command": "echo PERSONS-OWN-LINE"}]}]}},
+        {"hooks": {"BeforeTool": [{"hooks": [{"name": policy_hosts.NAME}]}]}},
+    ],
+}
+OWN = [(host, value) for host in HOSTS for value in OWN_LINES[host]]
+
+
+@pytest.mark.parametrize("host,value", OWN)
+def test_a_line_of_this_guards_name_that_is_somebodys_own_is_not_this_guards(host, value):
+    assert policy_hosts.taken(host, value)
+    assert policy_hosts.wrong_form(host, value) is None
+
+
+@pytest.mark.parametrize("host,name,theirs", CASES, ids=IDS)
+def test_this_guards_own_line_is_not_taken_for_somebodys(host, name, theirs):
+    value = copy.deepcopy(theirs)
+    assert not policy_hosts.taken(host, value)
+    policy_hosts.turn_on(host, value, "C:\\Users\\First Last\\p")
+    assert not policy_hosts.taken(host, value) and len(policy_hosts.found(host, value)) == 1
+
+
+@pytest.mark.parametrize("root", ["rel/home/.gemini/extensions/boxdawn-guard", "~/.gemini/extensions/boxdawn-guard",
+                                  ".gemini/x", "home", ""])
+def test_a_place_that_is_not_given_from_the_root_is_not_written(root):
+    assert "not given from the root" in policy_hosts.not_written(root)
+
+
 # The command, on files.
 
 def _run(argv, home, env=None):
@@ -211,6 +254,34 @@ def test_cli_on_writes_the_line_and_off_takes_it_out(host, tmp_path):
     code, said = _run(["policy", "off", "--host", host], tmp_path)
     assert code == 0 and "there was no" in said and _read(path) == theirs
     assert os.path.isfile(os.path.join(str(tmp_path), ".boxdawn-guard", "policy.json"))
+
+
+@pytest.mark.parametrize("host,value", OWN)
+@pytest.mark.parametrize("turn", ["on", "off"])
+def test_cli_does_not_touch_a_file_where_the_name_is_somebodys(host, value, turn, tmp_path):
+    path, _ = _install(host, tmp_path)
+    text = json.dumps(value)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    code, said = _run(["policy", turn, "--host", host], tmp_path)
+    assert code == 1 and "was not changed" in said and "give that line another name" in said
+    with open(path, encoding="utf-8") as f:
+        assert f.read() == text
+    assert not os.path.exists(os.path.join(str(tmp_path), ".boxdawn-guard"))
+    line, = _state_lines(tmp_path)
+    assert "cannot be told" in line and "another name" in line
+
+
+@pytest.mark.parametrize("home", ["rel/home", "~"])
+def test_cli_on_writes_nothing_for_a_gemini_home_that_is_not_given_from_the_root(home, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    env = {"GEMINI_CLI_HOME": home}
+    path, _, launcher = policy_hosts.places("gemini", env, str(tmp_path))
+    os.makedirs(os.path.dirname(launcher))
+    open(launcher, "w").close()
+    code, said = _run(["policy", "on", "--host", "gemini"], tmp_path, env=env)
+    assert code == 1 and "was not changed" in said and "not given from the root" in said
+    assert not os.path.exists(path)
 
 
 @pytest.mark.parametrize("host", HOSTS)

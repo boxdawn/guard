@@ -511,6 +511,10 @@ _HOST_GONE = ("If the plugin is removed, this line names a program that is gone 
               "`bdxguard policy off --host {0}` first.")
 
 
+_NAME_TAKEN = ("a line that is not this guard's goes by the name this guard's line has there (`boxdawn-guard-rules`); "
+               "give that line another name")
+
+
 def _host_states(env, home: str, out) -> None:
     """One line for each other agent this plugin is installed in, or whose settings hold the rules' line.
     Nothing for an agent that is neither: a machine without it is told what it was told before."""
@@ -521,6 +525,8 @@ def _host_states(env, home: str, out) -> None:
         installed = os.path.isfile(launcher)
         if value is None:
             state = f"cannot be told ({wrong})"
+        elif policy_hosts.taken(host, value):
+            state = f"cannot be told ({_NAME_TAKEN})"
         elif not policy_hosts.found(host, value):
             if not installed:
                 continue
@@ -544,6 +550,9 @@ def _host_cli(on: bool, host: str, env, home: str, out) -> int:
     value, wrong, form = _load_settings(path, lambda v: policy_hosts.wrong_form(host, v))
     if value is None:
         out.write(f"Boxdawn guard: {path} was not changed: {wrong}.\n")
+        return 1
+    if policy_hosts.taken(host, value):
+        out.write(f"Boxdawn guard: {path} was not changed: {_NAME_TAKEN}.\n")
         return 1
     if not on:
         if not policy_hosts.turn_off(host, value):
