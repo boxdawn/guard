@@ -590,7 +590,8 @@ def changes_guard_program(path: str, *, cwd: str, home: str, windows: bool = os.
 # its start file at the next shell, git runs a hook or a command its config names at the next git command,
 # the system starts what is in a start-up folder at the next sign-in. A start file or a git folder is one
 # wherever it is (a dotfiles repository installs what it holds); a start-up folder only at its place in the
-# home folder or the system's. Not seen: a link to one of these, a hooks folder named by `core.hooksPath`
+# home folder or the system's (systemd's units of a user: `~/.config/systemd/user` and
+# `~/.local/share/systemd/user`). Not seen: a link to one of these, a hooks folder named by `core.hooksPath`
 # (the config that names it is), a start file named by `ZDOTDIR`, `BASH_ENV` or `XDG_CONFIG_HOME`,
 # PowerShell's profile for all users (beside its program) and its `Modules`, a crontab, a program in a `bin`
 # folder of the home that stands in for a common command, CI workflows, a hook manager's files (`.husky`,
@@ -627,7 +628,7 @@ def _runs_later(text: str, home: str = "") -> bool:
         return True
     if any(folders[i:i + 3] == ["start menu", "programs", "startup"] for i in range(len(folders) - 2)):
         return True
-    if _SYSTEM_START.match(text) or _SYSTEM_UNITS.match(text) and name.endswith(_UNIT):
+    if _SYSTEM_START.match(text) or _SYSTEM_UNITS.match(text) and _unit(folders, name):
         return True
     home = home.rstrip("/")
     if not home or not text.startswith(home + "/"):
@@ -635,7 +636,17 @@ def _runs_later(text: str, home: str = "") -> bool:
     rest = text[len(home) + 1:]
     if rest.startswith(("library/launchagents/", ".config/autostart/")):
         return True
-    return rest.startswith(".config/systemd/user/") and name.endswith(_UNIT)
+    return rest.startswith(_HOME_UNITS) and _unit(folders, name)
+
+
+_HOME_UNITS = (".config/systemd/user/", ".local/share/systemd/user/")  # where systemd looks for a user's units
+
+
+def _unit(folders: list, name: str) -> bool:
+    """A file systemd reads in a folder of units: a unit, a drop-in (`<unit>.d/x.conf`, `service.d/x.conf`),
+    or what a `.wants` or `.requires` folder holds."""
+    return (name.endswith(_UNIT) or folders[-1].endswith(".d") and name.endswith(".conf")
+            or folders[-1].endswith((".wants", ".requires")))
 
 
 def writes_runs_later(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> bool:
