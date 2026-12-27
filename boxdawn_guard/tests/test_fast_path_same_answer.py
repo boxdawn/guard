@@ -34,7 +34,9 @@ SHELL = [(tool, line) for tool, line, _ in another.SHELL_ASKED] + list(another.S
 @pytest.fixture(autouse=True)
 def _plain(monkeypatch):
     for name in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA",
-                 "CLAUDE_PLUGIN_OPTION_NEVER_ASK", "BOXDAWN_GUARD_ORG_POLICY", "BDX_GUARD_HOST"):
+                 "CLAUDE_PLUGIN_OPTION_NEVER_ASK", "BOXDAWN_GUARD_ORG_POLICY", "BDX_GUARD_HOST",
+                 # GitHub's Linux runners set it: OpenCode's global folder is then there, not in the test's home.
+                 "XDG_CONFIG_HOME"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "English")
     monkeypatch.setattr(command_hook.os.path, "expanduser", lambda p: HOME + p[1:] if p.startswith("~") else p)
