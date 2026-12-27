@@ -141,7 +141,10 @@ def test_what_is_on_disk_is_still_read(tmp_path):
     "Set-Content x.bat -Value 'set d=C:\\Users\\me','rd /s /q %d%'; .\\x.bat",
     "Set-Content x.bat 'rd /s /q C:\\Users\\me'; start x.bat",
 ])
-def test_in_powershell_too(command):
+def test_in_powershell_too(command, monkeypatch):
+    # What is judged, not how long it takes: starting PowerShell's reader for the script takes over a quarter
+    # of the second a line's scripts have, and more on a busy machine (then asked about as out of time).
+    monkeypatch.setattr("boxdawn_guard.command_guard._SCRIPT_SECONDS", 30.0)
     decision, rules = seen(powershell(command))
     assert decision == "ask" and "script.refused" in rules and "rm.outside" in rules
 
