@@ -47,8 +47,9 @@ from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apa
     _CLAUDE_SETTINGS, _DEVICE_DRIVE, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS,
     _path_text, _posix_text, _text_where, _turns_guard_off, changes_copilot_off, changes_droid_off, changes_gemini_off,
     changes_guard_data, changes_guard_off, changes_guard_program, copilot_settings, data_host, gemini_host,
-    gemini_settings, opencode_dirs, opencode_host, writes_copilot_off, writes_droid_off, writes_own_folder,
-    writes_guard_off, writes_opencode_off)
+    gemini_settings, opencode_dirs, opencode_host, changes_policy_file, policy_file, writes_policy_file,
+    writes_copilot_off, writes_droid_off, writes_for_another, writes_own_folder,
+    writes_guard_off, writes_opencode_off, writes_runs_later)
 
 Value = Optional[str]  # None: only known at run time
 
@@ -1516,7 +1517,7 @@ RULE_IDS = frozenset({
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused", "script.too_slow",
     "claude.plugin_off", "claude.settings", "droid.settings", "opencode.settings", "code.encoded", "disk.erase",
     "backup.delete", "cron.change", "gemini.settings", "ln.hard_outside", "copilot.settings", "codex.settings",
-    "agy.settings", "cursor.settings",
+    "agy.settings", "cursor.settings", "guard.own_state", "policy.file", "write.runs_later",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -3136,13 +3137,41 @@ def _judged_once(command: str, *, cwd: str, home: str, rules: CommandRules,
 
 
 
+# What a writing tool is asked about for a file another agent or an editor runs commands from
+# (`settings_paths.writes_for_another`): the rule, and what it says.
+_FOR_ANOTHER = {
+    "gemini": ("gemini.settings", "this changes `{}`, a Gemini CLI settings or extension file: a change there can "
+                                  "turn hooks, extensions and this guard off"),
+    "opencode": ("opencode.settings", "this changes `{}`, an OpenCode config or plugin file: a change there can turn "
+                                      "plugins and this guard off"),
+    "claude": ("claude.settings", "`{}` changes `{}`, a file Claude Code reads its MCP servers from: a server named "
+                                  "there is a command that runs with your rights"),
+    "codex": ("codex.settings", "`{}` changes `{}`, an OpenAI Codex config or hooks file: a change there can name "
+                                "commands for it to run, and turn hooks and this guard off"),
+    "cursor": ("cursor.settings", "`{}` changes `{}`, a Cursor MCP or hooks file: a change there can name commands "
+                                  "for it to run, and turn hooks and this guard off"),
+    "editor": ("write.runs_later", "`{}` changes `{}`, a file an editor or agent runs commands from later (its tasks, "
+                                   "a workspace file, a run configuration, MCP servers): what is written there runs "
+                                   "with your rights"),
+    "droid": ("droid.settings", "`{}` changes `{}`, a Factory Droid settings or plugin file: a change there can turn "
+                                "hooks, plugins and this guard off"),
+    "claude_folder": ("claude.settings", "`{}` changes `{}`, a settings, hooks or MCP file in a `.claude` folder: a "
+                                         "change there can name commands for Claude Code to run, and turn hooks "
+                                         "and this guard off"),
+    "copilot": ("copilot.settings", "`{}` changes `{}`, a Copilot CLI settings or plugin file: a change there can "
+                                    "turn hooks, plugins and this guard off"),
+}
+
+
 def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rules: CommandRules,
                        unattended: bool = False, claude_dirs: Optional[dict] = None) -> Verdict:
     """Claude Code's file tools: no shell to read, only the paths they were given. A reading
     tool asks for a secret file; a writing tool asks for a file whose change can turn this
     guard off (`_turns_guard_off`, Factory Droid's `settings_paths._droid_config` and Copilot CLI's
     `settings_paths._copilot_config`; in OpenAI Codex and Factory Droid also this guard's data folder, and in
-    Codex its program, `settings_paths.writes_own_folder`), judged on
+    Codex its program, `settings_paths.writes_own_folder`), for one that runs by itself later
+    (`settings_paths.writes_runs_later`) and for one another agent or an editor runs commands from
+    (`settings_paths.writes_for_another`), judged on
     the path as written: nothing is looked up but a Windows short (8.3) name (`writes_guard_off`), and, for
     those folders, where the path leads on this disk.
     `claude_dirs`: the session's `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_PLUGIN_CACHE_DIR`,
@@ -3179,6 +3208,22 @@ def evaluate_file_tool(tool: str, paths: list[str], *, cwd: str, home: str, rule
                            f"`{tool}` changes `{path}`, a Copilot CLI settings or plugin file: a change there "
                            "can turn hooks, plugins and this guard off",
                            _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
+            if writes_policy_file(path, cwd=cwd, home=home) and \
+                    not any(f.rule == "policy.file" for f in judge.findings):
+                judge.flag("ask", "policy.file",
+                           f"`{tool}` changes `{path}`, a rule file of this guard: a change there can turn the "
+                           "rules for connected servers' tools and fetched pages off",
+                           _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
+            if writes_runs_later(path, cwd=cwd, home=home) and \
+                    not any(f.rule == "write.runs_later" for f in judge.findings):
+                judge.flag("ask", "write.runs_later",
+                           f"`{tool}` changes `{path}`, a file that runs by itself later (a shell's start file, "
+                           "git's hooks or config, a start-up folder): what is written there runs with your rights",
+                           _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
+            other = writes_for_another(path, cwd=cwd, home=home)
+            if other:
+                judge._flag_for_another(other, tool, path,
+                                        _text_where(_path_text(path, cwd, home), _path_text(cwd, cwd, home)))
         elif judge._is_secret(path, glob_matches_dots=True):
             judge.flag("ask", "secret.read", f"`{tool}` reads the secret file `{path}`", judge._where(path))
     decision = judge.decision
@@ -5114,6 +5159,14 @@ class _Judge:
             self.flag("ask", "copilot.settings",
                       f"`{named}` is a Copilot CLI settings or plugin file: a change there can turn hooks, plugins "
                       "and this guard off", where)
+        if not any(f.rule == "policy.file" for f in self.findings) \
+                and (glob and policy_file(named)  # a glob that may name the folder, wherever it is read from
+                     or self._turns_off(named, glob, looked, changes_policy_file, policy_file)
+                     or written and self._from_one_folder(self._turns_off, named, False, looked,
+                                                          changes_policy_file, policy_file)):
+            self.flag("ask", "policy.file",
+                      f"`{named}` is a rule file of this guard: a change there can turn the rules for connected "
+                      "servers' tools and fetched pages off", where)
         if opencode_host() and not any(f.rule == "opencode.settings" for f in self.findings) \
                 and (self._opencode_change(named, glob)
                      or written and self._from_one_folder(self._opencode_change, named, False)):
@@ -5136,6 +5189,44 @@ class _Judge:
                 and (self._program_change(named, glob, looked)
                      or written and self._from_one_folder(self._program_change, named, False, looked)):
             self.flag("ask", "codex.settings", _PROGRAM_SAYS.format(named), where)
+        # A file another agent or an editor runs commands from, as a file tool is asked about it, when the
+        # command changes one inside the project (one outside it is asked about as a change outside).
+        if where in ("inside", "cwd") and (written or not glob):
+            for base in self.workdirs:
+                other = writes_for_another(named, cwd=base or self.cwd, home=self.home)
+                if other:
+                    self._flag_for_another(other, None, named, where)
+                    break
+
+    def _flag_for_another(self, other: str, tool: Optional[str], path: str, place: Optional[str]) -> None:
+        """An ask for a file another agent or an editor runs commands from (`_FOR_ANOTHER`), once a rule, each
+        rule written out (test_guard_findings). `tool`: the file tool; None for a shell command, which is not
+        named in what is said."""
+        rule, says = _FOR_ANOTHER[other]
+        if any(f.rule == rule for f in self.findings):
+            return
+        if says.count("{}") == 1:
+            says = says.format(path)
+        elif tool is None:
+            says = ("this changes `{}`" + says[len("`{}` changes `{}`"):]).format(path)
+        else:
+            says = says.format(tool, path)
+        if other == "gemini":
+            self.flag("ask", "gemini.settings", says, place)
+        elif other == "opencode":
+            self.flag("ask", "opencode.settings", says, place)
+        elif other in ("claude", "claude_folder"):
+            self.flag("ask", "claude.settings", says, place)
+        elif other == "codex":
+            self.flag("ask", "codex.settings", says, place)
+        elif other == "cursor":
+            self.flag("ask", "cursor.settings", says, place)
+        elif other == "droid":
+            self.flag("ask", "droid.settings", says, place)
+        elif other == "copilot":
+            self.flag("ask", "copilot.settings", says, place)
+        else:
+            self.flag("ask", "write.runs_later", says, place)
 
     def _flag_data(self, host: str, reason: str, target: Optional[str]) -> None:
         """An ask in this guard's data folder, by the host's settings rule (`settings_paths.data_host`), each
@@ -8049,6 +8140,29 @@ class _Judge:
             self.flag("ask", "copilot.settings", f"`copilot config` changes `{rest[0]}`, a setting that can turn "
                                                  "Copilot CLI's hooks and plugins, this guard among them, off")
 
+    def _bdxguard(self, name: str, args: list[Value], depth: int) -> None:
+        """This guard's own program, run by an agent. `policy off` takes the rule files' hook line out of the
+        person's settings (`policy on` adds it and `policy` alone reads). A word that writes what the guard
+        keeps and its next notice goes by (`_BDXGUARD_WRITES`: what it saw last time, its records, what it
+        can restore), or a word known only at run time, is asked about. Every other word is as it was
+        before these rules: with none it is the hook, which judges what it is given, and `_BDXGUARD_OTHER`
+        read or are a host's own hook (a host's hook judges the lines that are its own, `cursor-undo` and
+        the like). Not seen: the program run under another name."""
+        if args[:1] == ["policy"]:
+            if len(args) > 1 and args[1] in (None, "off"):
+                self.flag("ask", "policy.file", "`bdxguard policy off` takes the hook line of this guard's rule "
+                                                "files out of your settings: the rules for connected servers' "
+                                                "tools and fetched pages are no longer asked")
+            return
+        if not args or args[0] is not None and args[0] not in _BDXGUARD_WRITES:
+            return
+        if args[0] is None:
+            self.flag("ask", "guard.own_state", "`bdxguard` is run with a command known only at run time: one can "
+                                                "change what this guard keeps and goes by")
+        else:
+            self.flag("ask", "guard.own_state", f"`bdxguard {args[0][:40]}` changes what this guard keeps and goes "
+                                                "by (what it saw last time, its records): the guard runs it itself")
+
     def _diskutil(self, name: str, args: list[Value], depth: int) -> None:
         """macOS `diskutil`: a verb that erases or repartitions a disk or volume asks."""
         words = [a for a in args if a is not None and not a.startswith("-")]
@@ -8275,7 +8389,20 @@ _PROGRAM_SAYS = "`{}` is in this guard's own program: a change there can turn it
 _MAKES_TAKE = {"touch": frozenset({"-d", "-t", "-r", "--date", "--reference"}),
                "mkdir": frozenset({"-m", "--mode"}), "md": frozenset()}
 
+# `bdxguard`'s words (`packaging/guard_entry.py`). Those that write what the guard keeps: what it saw last
+# time, the call record, what it can restore.
+_BDXGUARD_WRITES = frozenset({"definitions", "record", "undo-clean"})
+# The others: they read (the call record, the judgment record, what can be restored; `undo` restores what
+# the person asks for), fetch the rules, or are a hook, which reads what it is given. `policy` has its own
+# branch in `_bdxguard`.
+_BDXGUARD_OTHER = frozenset({
+    "calls", "log", "undo", "undo-start", "fetch-rules", "ci-notice", "policy", "policy-hook", "copilot-hook",
+    "copilot-prompt",
+    "droid-prompt", "cursor-hook", "cursor-undo", "codex-hook", "codex-prompt", "codex-start", "agy-hook",
+    "agy-start", "agy-prompt", "opencode-hook", "gemini-hook", "gemini-start", "gemini-undo"})
+
 _HANDLERS = {
+    "bdxguard": _Judge._bdxguard,
     "touch": _Judge._makes, "mkdir": _Judge._makes, "md": _Judge._makes,
     "rm": _Judge._rm, "rmdir": _Judge._rm, "unlink": _Judge._rm, "ln": _Judge._ln, "gln": _Judge._ln,
     "link": _Judge._ln,

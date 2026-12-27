@@ -7,8 +7,12 @@
 # hooks.json runs this and place.ps1 from one shell-form command, which Claude
 # Code hands to sh (macOS, Linux), Git Bash (Windows) or PowerShell (Windows
 # without Git Bash). sh and Git Bash run its first line, which picks this
-# script or place.ps1 by `uname` and execs it. PowerShell reads that line as
-# `echo #` plus a block comment (`<# … #>`) and runs the last line, place.ps1.
+# script or place.ps1 by `uname`, runs it, and then execs the build it put in
+# place with `definitions` (the hook's input goes to that, not to this script;
+# a hook line of its own for `definitions` would run before the build is there
+# in the first session after an install, and Claude Code shows that as a failed
+# hook). PowerShell reads that line as `echo #` plus a block comment
+# (`<# … #>`) and runs the last line: place.ps1, then the same.
 # Two exec-form commands (`sh`, `powershell.exe`) would each be looked up on
 # PATH, and the one missing on this OS would put "SessionStart:startup hook
 # error" at the top of every session.

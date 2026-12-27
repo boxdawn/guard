@@ -26,6 +26,25 @@ if sys.argv[1:2] in (["undo"], ["undo-start"], ["undo-clean"]):
     from boxdawn_guard.undo import _cli
     sys.exit(_cli(sys.argv[1:]))
 
+if sys.argv[1:2] in (["record"], ["calls"]):
+    # `record`: PostToolUse and PostToolUseFailure, in the background (async). No decision, no output.
+    from boxdawn_guard.call_log import _cli
+    sys.exit(_cli(sys.argv[1:]))
+
+if sys.argv[1:2] == ["definitions"]:
+    # SessionStart and ConfigChange: one line when the MCP servers or hooks defined here changed. No decision.
+    from boxdawn_guard.definitions_seen import main
+    sys.exit(main())
+
+if sys.argv[1:2] == ["policy-hook"]:
+    # PreToolUse for `mcp__.*|WebFetch`, from managed settings or a person's own (`policy on`): the rule files.
+    from boxdawn_guard.policy_hook import main
+    sys.exit(main())
+
+if sys.argv[1:2] == ["policy"]:
+    from boxdawn_guard.policy_hook import cli
+    sys.exit(cli(sys.argv[1:]))
+
 if sys.argv[1:2] == ["log"]:
     from boxdawn_guard.judgment_log import _cli
     sys.exit(_cli(sys.argv[1:]))
@@ -75,10 +94,26 @@ else:
         raw = sys.stdin.buffer.read()
     except Exception:  # noqa: BLE001 - no stdin to read: `command_hook` says what to do
         raw = None
-    if raw is not None:
-        from boxdawn_guard.settings_paths import ordinary_change
+    if raw is not None and sys.argv[1:]:
+        # A word this build does not know: a newer hooks.json's line, run by this program until the next
+        # session's start puts the newer one in place (a session kept open through an update, after
+        # /reload-plugins). A line for a call that already ran, or one that only tells, is not this hook's to
+        # judge again: no output. Those events are named here; any other name (another agent's event before
+        # a call has its own: `BeforeTool`, `beforeShellExecution`, `preToolUse`), none, or an input this
+        # cannot read is judged as ever, so that a newer line before a call is never passed unjudged.
+        import json
         try:
-            fast = ordinary_change(raw)
+            event = json.loads(raw.decode("utf-8-sig")).get("hook_event_name")
+        except Exception:  # noqa: BLE001 - not an object this can read: judged as ever
+            event = None
+        if isinstance(event, str) and event in (
+                "PostToolUse", "PostToolUseFailure", "SessionStart", "ConfigChange", "UserPromptSubmit", "Stop",
+                "SubagentStop", "SessionEnd", "Notification", "PreCompact"):
+            sys.exit(0)
+    if raw is not None:
+        from boxdawn_guard.settings_paths import not_judged, ordinary_change
+        try:
+            fast = ordinary_change(raw) or not_judged(raw)  # a tool that is not judged: no decision either
         except Exception:  # noqa: BLE001 - unsure: the judging code decides
             fast = False
         if fast:

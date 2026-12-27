@@ -8,6 +8,7 @@ cannot read asks or denies on its own, whatever is listed here.
 from __future__ import annotations
 
 from boxdawn_guard.command_guard import CommandRules
+from boxdawn_guard.settings_paths import UNATTENDED_MODES
 
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "ash", "busybox"})
 
@@ -126,5 +127,5 @@ def default_command_rules() -> CommandRules:
         scratch_dirs=("/tmp", "/var/tmp", "/private/tmp", "~/AppData/Local/Temp",
                       "/var/folders/*/*/T", "/private/var/folders/*/*/T",
                       "~/.claude/projects/*/memory", "~/.claude/jobs/*/tmp"),
-        unattended_modes=frozenset({"bypassPermissions", "dontAsk"}),
+        unattended_modes=UNATTENDED_MODES,
     )

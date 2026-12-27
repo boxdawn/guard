@@ -269,6 +269,70 @@ def test_2_asks_before_a_change_to_an_opencode_config(someone):
     assert "`.opencode/opencode.jsonc`" in out["reason"] and "OpenCode config" in out["reason"]
 
 
+_RUNS_LATER = [".git/hooks/pre-commit", ".git/config", "~/.bashrc", "~/.config/autostart/x.desktop"]
+_ANOTHERS = [".mcp.json", ".vscode/tasks.json", ".cursor/hooks.json", ".roo/mcp.json", "~/.codex/config.toml"]
+
+
+@pytest.mark.parametrize("path", _RUNS_LATER + _ANOTHERS)
+def test_2_asks_before_a_change_to_a_file_that_runs_later_or_another_agents(someone, path):
+    out = opencode_hook.decide(_edit(["notes.txt", path]))
+    assert out["decision"] == "ask", path
+    assert out["reason"].startswith("Boxdawn guard: this changes `" + path + "`") and "`Write`" not in out["reason"]
+
+
+@pytest.mark.parametrize("api", [1, 2])
+def test_the_korean_line_names_no_tool_either(someone, monkeypatch, api):
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
+    out = opencode_hook.decide(_edit([".git/hooks/pre-commit"], api=api))
+    assert out["reason"].startswith("Boxdawn guard: 나중에 저절로 실행되는 파일을 바꿉니다: `.git/hooks/pre-commit`")
+    assert "Write" not in out["reason"]
+
+
+def test_every_such_file_is_asked_about_until_one_has_an_answer(someone, monkeypatch):
+    from boxdawn_guard import command_hook
+    asked = []
+
+    def decide(payload):
+        asked.append(payload["tool_input"]["file_path"])
+        return None if len(asked) == 1 else {"hookSpecificOutput": {"permissionDecision": "ask",
+                                                                    "permissionDecisionReason": "Boxdawn guard: x"}}
+    monkeypatch.setattr(command_hook, "decide", decide)
+    out = opencode_hook.decide(_edit([".mcp.json", "notes.txt", ".git/config", "~/.bashrc"]))
+    assert out == {"decision": "ask", "reason": "Boxdawn guard: x"} and asked == [".git/config", "~/.bashrc"]
+
+
+@pytest.mark.parametrize("path", _RUNS_LATER)
+def test_1_refuses_a_change_to_a_file_that_runs_later(someone, path):
+    out = opencode_hook.decide(_edit([path], api=1))
+    assert out["decision"] == "deny" and "runs by itself later" in out["reason"], path
+    assert "make the change yourself" in out["reason"]
+
+
+@pytest.mark.parametrize("path", _ANOTHERS)
+def test_1_gives_no_answer_for_another_agents_file(someone, path):
+    assert opencode_hook.decide(_edit(["notes.txt", path], api=1)) is None
+
+
+def test_1_reads_the_files_of_a_patch_for_one_that_runs_later(someone):
+    patch = "*** Begin Patch\n*** Add File: .git/hooks/pre-push\n+x\n*** End Patch"
+    assert opencode_hook.decide(_edit(patch=patch, api=1))["decision"] == "deny"
+    patch = "*** Begin Patch\n*** Add File: .mcp.json\n+{}\n*** End Patch"
+    assert opencode_hook.decide(_edit(patch=patch, api=1)) is None
+
+
+@pytest.mark.parametrize("path", [".vscode/settings.json", ".husky/pre-commit", "docs/mcp.json.md", "AGENTS.md"])
+@pytest.mark.parametrize("api", [1, 2])
+def test_what_claude_codes_write_is_not_asked_about_gets_no_answer(someone, path, api):
+    assert opencode_hook.decide(_edit([path], api=api)) is None
+
+
+def test_an_opencode_config_keeps_its_answer_beside_such_a_file(someone):
+    out = opencode_hook.decide(_edit([".git/hooks/pre-commit", "opencode.json"]))
+    assert out["decision"] == "ask" and "OpenCode config" in out["reason"]
+    out = opencode_hook.decide(_edit([".mcp.json", "opencode.json"], api=1))
+    assert out["decision"] == "deny" and "OpenCode config" in out["reason"]
+
+
 def test_an_ordinary_change_gets_no_answer(someone):
     assert opencode_hook.decide(_edit(["notes.txt", "src/a.ts"])) is None
     assert opencode_hook.decide(_edit(["notes.txt"], api=1)) is None
@@ -418,10 +482,13 @@ def test_a_glob_asks_for_the_opencode_config_it_matches(someone, tmp_path, comma
     assert out["decision"] == "ask" and "OpenCode config" in out["reason"], out
 
 
-def test_claude_code_does_not_ask_about_opencode_configs():
+def test_claude_code_asks_about_an_opencode_config_as_its_file_tools_do():
+    # Until the shell was asked what a file tool is (`settings_paths.writes_for_another`), this line got no
+    # decision in Claude Code, while `Write` of the same file was asked about.
     out = command_hook.decide({"tool_name": "Bash", "tool_input": {"command": "echo x > opencode.json"},
                                "cwd": _CWD, "permission_mode": "default"})
-    assert out is None
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert command_hook.last_rules() == {"opencode.settings"}
 
 
 # --- inputs the guard cannot read ---------------------------------------------------------------

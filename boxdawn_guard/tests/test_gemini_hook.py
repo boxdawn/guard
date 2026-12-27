@@ -365,14 +365,18 @@ def test_a_powershell_line_changing_one_is_refused(someone, line):
 
 def test_only_gemini_cli_judges_its_files(monkeypatch):
     where = {"cwd": "/work/proj", "home": "/home/me", "rules": default_command_rules()}
-    for line in ("echo '{}' > .gemini/settings.json", "gemini extensions disable boxdawn-guard"):
-        for host in (None, "opencode"):
-            if host:
-                monkeypatch.setenv("BDX_GUARD_HOST", host)
-            assert evaluate(line, **where).decision is None, (line, host)
-            v = evaluate_powershell(line, **where)
-            assert v is None or "gemini.settings" not in {f.rule for f in v.findings}
-        monkeypatch.delenv("BDX_GUARD_HOST")
+    for host in (None, "opencode"):
+        if host:
+            monkeypatch.setenv("BDX_GUARD_HOST", host)
+        line = "gemini extensions disable boxdawn-guard"
+        assert evaluate(line, **where).decision is None, (line, host)
+        v = evaluate_powershell(line, **where)
+        assert v is None or "gemini.settings" not in {f.rule for f in v.findings}
+        # Its settings file in the project is another agent's file in every host, asked about as a file tool
+        # writing it is (`settings_paths.writes_for_another`); outside the project it is a change outside.
+        v = evaluate("echo '{}' > .gemini/settings.json", **where)
+        assert v.decision == "ask" and {f.rule for f in v.findings} == {"gemini.settings"}, host
+    monkeypatch.delenv("BDX_GUARD_HOST")
 
 
 @pytest.mark.parametrize("tool, args", [

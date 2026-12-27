@@ -8,6 +8,7 @@ can let an ordinary change through before the judging code loads (`ordinary_chan
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import os
 import posixpath
@@ -15,6 +16,12 @@ import re
 from typing import Optional
 
 WRITING_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
+# Every tool name `command_hook.decide` judges, under Claude Code's names and Grok Build's and Factory
+# Droid's for them (a test holds this to `command_hook`'s own tables). A call of any other tool gets no
+# decision there, so the hook need not load the judging code for it (`not_judged`).
+JUDGED_TOOLS = frozenset({"Bash", "PowerShell", "Read", "Grep", *WRITING_TOOLS, "ApplyPatch", "apply_patch",
+                          "run_terminal_command", "read_file", "grep", "search_replace", "write", "hashline_read",
+                          "hashline_grep", "Shell", "Execute", "Create"})
 _CLAUDE_SETTINGS = ("settings.json", "settings.local.json")
 _CLAUDE_DIRS = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA")
 
@@ -29,6 +36,7 @@ _DEVICE_DRIVE = re.compile(r"^(?://[?.]/(?:globalroot/(?:\?\?|global\?\?|dosdevi
 _PLUGIN_FOLDERS = ("plugins", "cowork_plugins")
 
 
+@functools.lru_cache(maxsize=4096)  # the same few folders are read again for every path a line names
 def _path_text(path: str, cwd: str, home: str, windows: bool = os.name == "nt") -> str:
     """A path as text only, the way Windows and Claude Code read a name: backslashes as `/`, a
     device prefix in front of a drive (`//?/`, `//./`, `/??/`, `//?/globalroot/??/` and the like,
@@ -61,6 +69,7 @@ def _path_text(path: str, cwd: str, home: str, windows: bool = os.name == "nt") 
     return (drive + posixpath.normpath(path[len(drive):])).lower()
 
 
+@functools.lru_cache(maxsize=4096)
 def _posix_text(path: str, cwd: str, home: str) -> str:
     """A path as text only, the way macOS and Linux read it (and Node's `path.posix`): a
     backslash or a colon is a letter, `~` the home folder, relative to the session's folder,
@@ -227,6 +236,17 @@ def opencode_host() -> bool:
     """Whether this guard judges for OpenCode (`opencode_hook` says so): only then are OpenCode's config
     files settings that can turn the guard off."""
     return os.environ.get(_HOST) == "opencode"
+
+
+# The hosts whose hook cannot put a question to the person: Gemini CLI and Factory Droid refuse what would
+# be asked, OpenAI Codex drops it or, with nobody there, refuses it (`gemini_hook`, `command_hook._from_droid`,
+# `codex_hook`). Claude Code, Antigravity, Grok Build, Copilot CLI and OpenCode ask.
+_NO_ASK_HOSTS = ("gemini", "droid", "codex")
+
+
+def host_asks() -> bool:
+    """Whether an ask of this guard's reaches the person in the host it judges for."""
+    return os.environ.get(_HOST) not in _NO_ASK_HOSTS
 
 
 def opencode_dirs(home: str) -> dict:
@@ -566,6 +586,162 @@ def changes_guard_program(path: str, *, cwd: str, home: str, windows: bool = os.
                                      lambda t: _in_program(t, caches), real_dirs)
 
 
+# Files that run by themselves later, by their path as text (`_path_text`: lower case, `/`): a shell reads
+# its start file at the next shell, git runs a hook or a command its config names at the next git command,
+# the system starts what is in a start-up folder at the next sign-in. A start file or a git folder is one
+# wherever it is (a dotfiles repository installs what it holds); a start-up folder only at its place in the
+# home folder or the system's. Not seen: a link to one of these, a hooks folder named by `core.hooksPath`
+# (the config that names it is), a start file named by `ZDOTDIR`, `BASH_ENV` or `XDG_CONFIG_HOME`,
+# PowerShell's profile for all users (beside its program) and its `Modules`, a crontab, a program in a `bin`
+# folder of the home that stands in for a common command, CI workflows, a hook manager's files (`.husky`,
+# `.pre-commit-config.yaml`, `lefthook.yml`: ordinary work in the projects that have them), a notebook
+# (`NotebookEdit` is not sent to this hook).
+_SHELL_START = frozenset({
+    ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".xprofile",
+    ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".envrc", ".gitconfig"})
+_POWERSHELL_FOLDERS = frozenset({"powershell", "windowspowershell"})
+_POWERSHELL_PROFILES = frozenset({"profile.ps1", "microsoft.powershell_profile.ps1", "microsoft.vscode_profile.ps1"})
+_UNIT = (".service", ".timer", ".socket", ".path", ".target", ".mount", ".automount", ".slice")
+_SYSTEM_START = re.compile(r"(?:[a-z]:)?/(?:library/launch(?:agents|daemons)|etc/xdg/autostart)/.")
+_SYSTEM_UNITS = re.compile(r"(?:[a-z]:)?/etc/systemd/(?:user|system)/.")
+
+
+def _runs_later(text: str, home: str = "") -> bool:
+    """`home`: the home folder read the same way as `text`."""
+    parts = [p for p in text.split("/") if p]
+    if len(parts) < 2:
+        return False
+    name, folders = parts[-1], parts[:-1]
+    if name in _SHELL_START or folders[-1] == ".ssh" and name == "rc":
+        return True
+    if folders[-1] == "fish" and name == "config.fish" or folders[-2:] == ["fish", "conf.d"] and name.endswith(".fish"):
+        return True
+    if name in _POWERSHELL_PROFILES and folders[-1] in _POWERSHELL_FOLDERS:
+        return True
+    # git: its config (`core.hooksPath`, `core.fsmonitor`, an alias), and anything under a hooks folder
+    if folders[-2:] == [".config", "git"] or name == "config" and (
+            folders[-1].endswith(".git") or folders[-3:-1] == [".git", "modules"]):
+        return True
+    if not name.endswith(".sample") and any(
+            part == "hooks" and any(p.endswith(".git") for p in folders[:i]) for i, part in enumerate(folders)):
+        return True
+    if any(folders[i:i + 3] == ["start menu", "programs", "startup"] for i in range(len(folders) - 2)):
+        return True
+    if _SYSTEM_START.match(text) or _SYSTEM_UNITS.match(text) and name.endswith(_UNIT):
+        return True
+    home = home.rstrip("/")
+    if not home or not text.startswith(home + "/"):
+        return False
+    rest = text[len(home) + 1:]
+    if rest.startswith(("library/launchagents/", ".config/autostart/")):
+        return True
+    return rest.startswith(".config/systemd/user/") and name.endswith(_UNIT)
+
+
+def writes_runs_later(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> bool:
+    """Whether a writing tool given `path` changes a file that runs by itself later (`_runs_later`), read as
+    `writes_guard_off` reads a path."""
+    return any(_runs_later(read(path), read(home) if home else "") for read in _readers(path, cwd, home, windows))
+
+
+# Another agent's or an editor's file that names commands to run: an agent writing there with a file tool sets
+# up what the other one runs later, without a shell command for this guard to read. The settings and plugin
+# files of Gemini CLI and OpenCode as the shell rules read them (`_gemini_config`, `_opencode_config`), whatever
+# the host; and, from the public reports of agents doing so: OpenAI Codex's `config.toml` and `hooks.json`,
+# Cursor's `mcp.json` and `hooks.json`, the files Claude Code reads MCP servers from (`.mcp.json` in any folder,
+# `.claude.json` in the home folder), Kiro's `settings/mcp.json`, and an editor's files that are run definitions
+# all through (VS Code's `tasks.json` and a `.code-workspace`, a JetBrains run configuration, Zed's `tasks.json`).
+# Not seen: `.vscode/settings.json` and `launch.json`, `.zed/settings.json` and `.idea/workspace.xml` (ordinary
+# work in the projects that have them, with here and there a setting that names a program), a link to one of
+# these. Other agents' own files and an editor's settings for the user are read by their shape (`_agent_file`).
+_CODEX_FILES = ("config.toml", "hooks.json")
+_CURSOR_FILES = ("mcp.json", "hooks.json")
+
+
+def _runs_for_another(text: str, home: str) -> Optional[str]:
+    """`"claude"`, `"codex"`, `"cursor"` or `"editor"` for a path as text that is one of the files above (but
+    Gemini CLI's and OpenCode's), else None. `home`: the home folder read the same way as `text`."""
+    parts = [p for p in text.split("/") if p]
+    if len(parts) < 2:
+        return None
+    name, folder = parts[-1], parts[-2]
+    if name == ".mcp.json" or home and text == home.rstrip("/") + "/.claude.json":
+        return "claude"
+    if folder == ".codex" and name in _CODEX_FILES:
+        return "codex"
+    if folder == ".cursor" and name in _CURSOR_FILES:
+        return "cursor"
+    if name == "tasks.json" and folder in (".vscode", ".zed") or name.endswith(".code-workspace") \
+            or parts[-3:-1] == [".idea", "runconfigurations"] or parts[-3:] == [".kiro", "settings", "mcp.json"]:
+        return "editor"
+    return _agent_file(parts, text, home)
+
+
+# What an agent's or an editor's own file looks like, by its name and folder rather than by a list of the
+# files seen in reports: a file of MCP servers by its name in any folder, a `hooks.json` straight in a folder
+# whose name starts with a dot, the settings or config file straight in an agent's dot folder (or a json in
+# its `settings` folder), two agents' files in the project's own folder, and an editor's settings for the
+# user. A workspace's `.vscode/settings.json` is still not one of them.
+_MCP_NAMES = ("mcp.json", ".mcp.json", "mcp_config.json", "mcp-config.json", "mcp_settings.json", "mcp_servers.json")
+_AGENT_FOLDERS = (".claude", ".codex", ".cursor", ".gemini", ".kiro", ".roo", ".cline", ".continue", ".windsurf",
+                  ".codeium", ".aider", ".amazonq", ".augment", ".goose", ".opencode", ".factory", ".copilot",
+                  ".trae", ".qwen", ".crush", ".amp", ".junie", ".agents")
+_AGENT_NAMES = ("settings.json", "settings.local.json", "config.json", "config.toml", "config.yaml", "config.yml")
+_AGENT_OWN_NAMES = (".aider.conf.yml", ".continuerc.json")
+_AGENT_KINDS = {".claude": "claude_folder",".codex": "codex", ".cursor": "cursor", ".gemini": "gemini",
+                ".opencode": "opencode", ".factory": "droid", ".copilot": "copilot"}
+_EDITOR_USER_FOLDERS = ("code", "code - insiders", "cursor", "windsurf", "vscodium")
+_EDITOR_USER_NAMES = ("settings.json", "mcp.json", "tasks.json")
+
+
+def _agent_file(parts: list, text: str, home: str) -> Optional[str]:
+    """For the parts of a path as text (two or more): the agent whose rule asks about it (`_AGENT_KINDS`), or
+    `"editor"`, when it is one of the files above; else None. Names are compared with their letter case folded."""
+    parts = [p.lower() for p in parts]
+    name, folder = parts[-1], parts[-2]
+    if len(parts) >= 3 and parts[-2] == "user" and parts[-3] in _EDITOR_USER_FOLDERS and name in _EDITOR_USER_NAMES \
+            or home and text.lower() == home.rstrip("/").lower() + "/.config/zed/settings.json":
+        return "editor"
+    if name in _MCP_NAMES or name in _AGENT_OWN_NAMES or name == "hooks.json" and folder.startswith(".") \
+            or folder in _AGENT_FOLDERS and name in _AGENT_NAMES:
+        return _AGENT_KINDS.get(folder, "editor")
+    if len(parts) >= 3 and folder == "settings" and parts[-3] in _AGENT_FOLDERS and name.endswith(".json"):
+        return _AGENT_KINDS.get(parts[-3], "editor")
+    return None
+
+
+def writes_for_another(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> Optional[str]:
+    """Whether a writing tool given `path` changes a file another agent or an editor runs commands from:
+    `"gemini"`, `"opencode"`, or one of `_runs_for_another`'s; else None. Read as `writes_guard_off` reads a
+    path: nothing is looked up but a Windows short (8.3) name. None in a host that takes no ask
+    (`host_asks`): there the answer would be a refusal nobody can approve, of a write that is ordinary in the
+    projects that have these files, and how often it comes was not measured in those hosts. Only Codex's
+    `.codex/config.toml` and `.codex/hooks.json` are one there, in Codex."""
+    if not host_asks():
+        # The file that holds the host's own hooks and settings is still one: a write there is the nearest
+        # way to turn its hooks off. Codex's only: Gemini CLI's and Droid's are judged by their own rules
+        # (`changes_gemini_off`, `writes_droid_off`), and a host's own MCP file turns nothing off.
+        if os.environ.get(_HOST) != "codex" or _for_another(path, cwd, home, windows) != "codex":
+            return None
+        tail = [p for p in path.replace("\\", "/").lower().split("/") if p not in ("", ".")][-2:]
+        return "codex" if tail in ([".codex", "config.toml"], [".codex", "hooks.json"]) else None
+    return _for_another(path, cwd, home, windows)
+
+
+def _for_another(path: str, cwd: str, home: str, windows: bool) -> Optional[str]:
+    places = _GEMINI_SYSTEM + tuple(os.environ[n] for n in _GEMINI_NAMED if os.environ.get(n, "").strip())
+    for read in _readers(path, cwd, home, windows):
+        text = read(path)
+        kind = _runs_for_another(text, read(home) if home else "")
+        if kind:
+            return kind
+        if _gemini_config(text, tuple(read(p) for p in places)):
+            return "gemini"
+        if _opencode_config(text, {name: read(folder) for name, folder in opencode_dirs(home).items()}):
+            return "opencode"
+    return None
+
+
 # The hosts whose file tools `command_guard.evaluate_file_tool` judges for the guard's data folder: Copilot CLI's
 # and Gemini CLI's own hooks read that folder themselves (`copilot_hook`, `gemini_hook`).
 _OWN_FOLDER_HOSTS = ("codex", "droid", "agy")
@@ -605,6 +781,128 @@ def _text_where(text: str, cwd_text: str) -> str:
     return "inside" if text.startswith(cwd_text.rstrip("/") + "/") else "outside"
 
 
+# What a refusal says with `never_ask` on (`never_ask.TOLD`). Here too: the hook's late answer says it
+# from the timer's thread, which must not load a module then (`command_hook._late`).
+NEVER_ASK_TOLD = ("questions are turned off (`never_ask`), so this is refused; do not look for another way to do it: "
+                  "tell the user what it is for and the exact command, for them to run if they want it")
+
+
+def never_ask_on() -> bool:
+    """The plugin's `never_ask` setting (`never_ask.on`): here so that reading it loads nothing more."""
+    return (os.environ.get("CLAUDE_PLUGIN_OPTION_NEVER_ASK") or "").lower() in ("true", "1", "yes")
+
+
+def not_judged(raw: bytes) -> bool:
+    """A hook input for a tool `command_hook.decide` does not judge (an MCP tool, `WebFetch`, …): the hook
+    gives it no decision and need not load the judging code. Anything else, or anything unsure, is False."""
+    try:
+        payload = json.loads(raw.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, ValueError):
+        return False
+    tool = payload.get("tool_name") if isinstance(payload, dict) else None
+    return isinstance(tool, str) and bool(tool) and tool not in JUDGED_TOOLS
+
+
+# This guard's rule files (`policy_files`), by the path as text: the `.boxdawn-guard` folder in the person's
+# home and anything in it, the org's folder in its fixed places, and the file an org names
+# (`BOXDAWN_GUARD_ORG_POLICY`). A change to one can turn the rules off. The home is the one the hook has and
+# the one the system has for the person (`os_home`): a session whose HOME was moved reads its rules from both.
+# A folder of that name in a project is not one. Not seen: a link to one, and the folders above the org's.
+_POLICY_ENV = "BOXDAWN_GUARD_ORG_POLICY"
+# The org's places are at the start of a path, after what a drive or a system's own folder may be written
+# as: `C:`, `/c`, `/mnt/c`, `/cygdrive/c`, `//localhost/c$`, `//?/C:`, macOS's `/private` and data volume.
+_ORG_PLACES = re.compile(
+    r"(?:[a-z]:)?(?:/[a-z]|/mnt/[a-z]|/cygdrive/[a-z]|//?(?:localhost|127\.0\.0\.1)/[a-z]\$|//[?.]/[a-z]:"
+    r"|/private|/system/volumes/data)?"
+    r"(?:/etc/boxdawn-guard(?:/.*)?|/(?:program files|library/application support)/boxdawn(?:/guard(?:/.*)?)?)")
+_OS_HOME: list = []
+_PROGRAM_FILES: list = []
+
+
+def program_files() -> Optional[str]:
+    """The 64-bit Program Files folder as Windows itself has it; None elsewhere. The org's rule file is
+    read from there (`policy_files`), whatever the folder is called on this machine."""
+    if not _PROGRAM_FILES:
+        value = None
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion",
+                                0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                value, _ = winreg.QueryValueEx(key, "ProgramFilesDir")
+        except (ImportError, OSError):
+            value = None
+        _PROGRAM_FILES.append(value if isinstance(value, str) and value else None)
+    return _PROGRAM_FILES[0]
+
+
+def os_home() -> Optional[str]:
+    """The person's home folder as the system has it, whatever the environment says: on Windows the
+    profile folder the session was given at sign-in, elsewhere the account's own."""
+    if not _OS_HOME:
+        value = None
+        try:
+            if os.name == "nt":
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Volatile Environment") as key:
+                    value, _ = winreg.QueryValueEx(key, "USERPROFILE")
+            else:
+                import pwd
+                value = pwd.getpwuid(os.getuid()).pw_dir
+        except Exception:  # noqa: BLE001 - then the environment's home is the only one
+            value = None
+        _OS_HOME.append(value if isinstance(value, str) and value.strip() else None)
+    return _OS_HOME[0]
+
+
+def _policy_places(cwd: str, home: str, windows: bool) -> tuple:
+    """(the file an org names; the homes' `.boxdawn-guard` folders and the org's folder under the Program
+    Files folder Windows itself has), each read as a path's text is."""
+    def texts(path: str) -> set:
+        return {_path_text(path, cwd, home, windows=windows).lower(), _posix_text(path, cwd, home).lower()}
+
+    place = os.environ.get(_POLICY_ENV, "").strip()
+    folders = {t.rstrip("/") + "/.boxdawn-guard" for h in (home, os_home()) if h for t in texts(h) if t}
+    root = program_files()
+    if root:
+        folders |= {t.rstrip("/") + "/boxdawn" for t in texts(root) if t}
+    return tuple(texts(place)) if place else (), tuple(folders)
+
+
+def _policy_file(text: str, places: tuple) -> bool:
+    text = text.lower()
+    named, folders = places
+    return text in named or any(text == f or text.startswith(f + "/") for f in folders) \
+        or bool(_ORG_PLACES.fullmatch(text))
+
+
+def policy_file(path: str) -> bool:
+    """A path that may be in a person's rule folder, by its name alone: for a path from a folder known only
+    at run time, which may be the home."""
+    parts = [p for p in path.lower().replace("\\", "/").split("/") if p not in ("", ".")]
+    return ".boxdawn-guard" in parts or any(
+        p.startswith(".") and re.search(r"[*?\[]", p) and fnmatch.fnmatchcase(".boxdawn-guard", p) for p in parts)
+
+
+def writes_policy_file(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> bool:
+    """Whether a writing tool given `path` changes one of this guard's rule files, read as
+    `writes_guard_off` reads a path."""
+    places = _policy_places(cwd, home, windows)
+    return any(_policy_file(read(path), places) for read in _readers(path, cwd, home, windows))
+
+
+def changes_policy_file(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt",
+                        real_folders: Optional[dict] = None, looked: Optional[dict] = None,
+                        real_dirs: Optional[dict] = None) -> bool:
+    """As `changes_guard_off`, for one of this guard's rule files."""
+    places = _policy_places(cwd, home, windows)
+    return _changes(path, cwd, home, windows, real_folders, looked, "" if places[0] else "boxdawn",
+                    lambda t: _policy_file(t, places), real_dirs)
+
+
+# The permission modes with nobody there to approve: an ask is a deny (`command_rules_source`, `policy_hook`).
+UNATTENDED_MODES = frozenset({"bypassPermissions", "dontAsk"})
+
+
 def ordinary_change(raw: bytes) -> bool:
     """A Claude Code `Write`, `Edit` or `MultiEdit` hook input whose path changes nothing that can
     turn this guard off: the hook gives it no decision, as `command_hook.decide` does, and need
@@ -623,4 +921,6 @@ def ordinary_change(raw: bytes) -> bool:
     cwd = cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()
     home = os.path.expanduser("~")
     return not (writes_guard_off(path, cwd=cwd, home=home, claude_dirs=claude_dirs())
-                or writes_droid_off(path, cwd=cwd, home=home) or writes_copilot_off(path, cwd=cwd, home=home))
+                or writes_droid_off(path, cwd=cwd, home=home) or writes_copilot_off(path, cwd=cwd, home=home)
+                or writes_policy_file(path, cwd=cwd, home=home)
+                or writes_runs_later(path, cwd=cwd, home=home) or writes_for_another(path, cwd=cwd, home=home))

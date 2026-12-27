@@ -177,6 +177,47 @@ def test_copilots_file_tools_elsewhere_get_no_answer(place, path):
     assert copilot("create", {"path": path.format(**place), "file_text": "x"}, place) is None
 
 
+# What Claude Code's `Write` is asked about (`test_write_runs_later`, `test_write_for_another`): Copilot CLI asks.
+@pytest.mark.parametrize("tool, args, says", [
+    ("create", {"path": ".git/hooks/pre-commit", "file_text": "x"}, "runs by itself later"),
+    ("edit", {"path": "{home}/.bashrc", "old_str": "a", "new_str": "b"}, "runs by itself later"),
+    ("str_replace_editor", {"command": "create", "path": "{cwd}/.git/config", "file_text": "x"}, "runs by itself later"),
+    ("create", {"path": ".vscode/tasks.json", "file_text": "x"}, "an editor"),
+    ("create", {"path": ".mcp.json", "file_text": "x"}, "MCP servers"),
+    ("edit", {"path": ".cursor/hooks.json", "old_str": "a", "new_str": "b"}, "a Cursor MCP or hooks file"),
+    ("create", {"path": "{home}/.codex/config.toml", "file_text": "x"}, "Codex"),
+    ("apply_patch", "*** Begin Patch\n*** Add File: .roo/mcp.json\n+{{}}\n*** End Patch", "runs commands from"),
+    ("apply_patch", "*** Begin Patch\n*** Update File: src/a.py\n@@\n-a\n+b\n*** Add File: .git/hooks/pre-push\n+x\n"
+                    "*** End Patch", "runs by itself later"),
+])
+def test_copilots_file_tools_ask_for_a_file_that_runs_later_or_another_agents(place, monkeypatch, tool, args, says):
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "English")
+    monkeypatch.setattr(os.path, "expanduser", lambda p: place["home"] + p[1:] if p.startswith("~") else p)
+    given = args.format(**place) if isinstance(args, str) else {k: v.format(**place) for k, v in args.items()}
+    out = copilot(tool, given, place)
+    assert out["permissionDecision"] == "ask", (tool, args)
+    reason = out["permissionDecisionReason"]
+    assert says in reason and reason.startswith("Boxdawn guard") and "`Write`" not in reason, reason
+    assert set(out) == {"permissionDecision", "permissionDecisionReason"}
+
+
+def test_the_korean_line_names_copilots_tool(place, monkeypatch):
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
+    reason = copilot("create", {"path": ".git/hooks/pre-commit", "file_text": "x"}, place)["permissionDecisionReason"]
+    assert reason.startswith("Boxdawn guard: `create`: 나중에 저절로 실행되는 파일을 바꿉니다") and "Write" not in reason
+
+
+def test_copilots_view_of_such_a_file_gets_no_answer(place):
+    assert copilot("str_replace_editor", {"command": "view", "path": ".git/hooks/pre-commit"}, place) is None
+    assert copilot("view", {"path": ".mcp.json"}, place) is None
+
+
+@pytest.mark.parametrize("path", [".vscode/settings.json", ".husky/pre-commit", ".git/hooks/pre-commit.sample",
+                                  "docs/mcp.json.md", "CLAUDE.md"])
+def test_copilots_file_tools_get_no_answer_where_claude_codes_get_none(place, path):
+    assert copilot("create", {"path": path, "file_text": "x"}, place) is None
+
+
 def test_the_reasons_have_korean_lines():
     for reason in ("`edit` changes `x`, a Copilot CLI settings or plugin file: a change there can turn hooks, "
                    "plugins and this guard off",
