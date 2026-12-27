@@ -40,6 +40,18 @@ def places(host: str, env, home: str) -> tuple[str, str, str]:
     return os.path.join(base, "settings.json"), root, os.path.join(root, "scripts", "gemini-hook.js")
 
 
+def not_written(root: str) -> str | None:
+    """Why no line is written for a plugin in `root`, or None. The place goes into a shell's line between
+    double quotes (Antigravity: `sh` and `cmd`), or into a value Gemini CLI fills names of the environment
+    into (`$NAME`). A place holding a character one of them reads as its own would be read as something
+    else than the place; a blank, or a letter of any writing, is read as itself."""
+    for ch in root:
+        if ch in '"$`%' or ord(ch) < 0x20 or ord(ch) == 0x7f:
+            return "the folder the plugin is in has a character in its name (%s) that a shell reads as its own" % (
+                ch if ch in '"$`%' else "a control character")
+    return None
+
+
 def line(host: str, root: str) -> dict:
     """The line as it is written: for Antigravity what stands under `NAME`, for Gemini CLI one group of
     `hooks.BeforeTool`."""

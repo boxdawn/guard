@@ -145,6 +145,33 @@ def test_places(tmp_path):
     assert root == os.path.join("/elsewhere", ".gemini", "extensions", "boxdawn-guard")
 
 
+@pytest.mark.parametrize("root", ['/h/a"b', "/h/$HOME", "/h/${x}", "/h/a`id`", "C:/Users/%USERNAME%/p", "/h/a\nb",
+                                  "/h/a\rb", "/h/a\tb", "/h/a\x00b", "/h/a\x7fb"])
+def test_a_place_a_shell_would_read_as_something_else_is_not_written(root):
+    assert policy_hosts.not_written(root)
+
+
+@pytest.mark.parametrize("root", ["/h/plugin", "C:/Users/First Last/.gemini/config/plugins/boxdawn-guard",
+                                  "C:\\Users\\세원\\.gemini\\extensions\\boxdawn-guard", "/h/it's (a) & b; c #d!/p", "/h/a^b~c"])
+def test_a_blank_or_another_writing_in_the_place_is_written(root):
+    assert policy_hosts.not_written(root) is None
+    command = policy_hosts.line("antigravity", root)["PreToolUse"][0]["hooks"][0]["command"]
+    assert command.count('"') == 4 and root.replace("\\", "/") + "/scripts/agy-hook" in command
+    assert policy_hosts.line("gemini", root)["hooks"][0]["env"]["BDX_GEMINI_EXT"] == root.replace("\\", "/")
+
+
+@pytest.mark.parametrize("host", HOSTS)
+@pytest.mark.parametrize("name", ["a$b", "a`b", "a%b%"])
+def test_cli_on_writes_nothing_for_a_home_a_shell_would_read_as_something_else(host, name, tmp_path):
+    home = tmp_path / name
+    home.mkdir()
+    path, _ = _install(host, home)
+    code, said = _run(["policy", "on", "--host", host], home)
+    assert code == 1 and "was not changed" in said and "a shell reads as its own" in said
+    assert not os.path.exists(path) and not os.path.exists(os.path.join(str(home), ".boxdawn-guard"))
+    assert _run(["policy", "off", "--host", host], home)[0] == 0   # taking a line out is still done
+
+
 # The command, on files.
 
 def _run(argv, home, env=None):

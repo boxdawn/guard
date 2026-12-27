@@ -560,6 +560,10 @@ def _host_cli(on: bool, host: str, env, home: str, out) -> int:
         out.write(f"Boxdawn guard: {path} was not changed: the plugin is not installed for this agent ({launcher} is "
                   "not there), and the line would name a program that is not there.\n")
         return 1
+    wrong = policy_hosts.not_written(root)
+    if wrong:
+        out.write(f"Boxdawn guard: {path} was not changed: {wrong}.\n")
+        return 1
     mended = policy_hosts.differs(host, value, root)
     changed = policy_hosts.turn_on(host, value, root)
     if changed:
