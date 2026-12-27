@@ -51,7 +51,10 @@ def rules_of(verdict):
     r"powershell -ExecutionPolicy Bypass -File scripts\wipe.ps1", r"cd scripts; .\wipe.ps1",
     r".\scripts\bom.ps1",
 ])
-def test_a_ps1_that_would_wipe_the_home_folder_asks(project, command):
+def test_a_ps1_that_would_wipe_the_home_folder_asks(project, command, monkeypatch):
+    # What is judged, not how long it takes: starting PowerShell's reader for the script takes over a quarter
+    # of the second a line's scripts have, and more on a busy machine (then asked about as out of time).
+    monkeypatch.setattr("boxdawn_guard.command_guard._SCRIPT_SECONDS", 30.0)
     v = ps(project, command)
     assert v.decision == "ask", v.reasons
     assert {"script.refused", "rm.outside"} <= rules_of(v), v.reasons

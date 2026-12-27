@@ -133,6 +133,7 @@ def test_a_call_with_nothing_to_judge_stays_quiet(command, monkeypatch):
     # What is judged, not how long it takes: the line of 200 calls takes 1.2 of the 2 seconds its reading with
     # the bodies put in has, and on a busy machine ran out of them (asked about, as a line out of time is).
     monkeypatch.setattr("boxdawn_guard.command_guard._INLINE_SECONDS", 30.0)
+    monkeypatch.setattr("boxdawn_guard.hook_time.LINE_SECONDS", 60.0)  # the line of 200 takes a quarter of its 8 too
     assert judged(command) == (None, set())
 
 

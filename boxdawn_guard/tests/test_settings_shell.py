@@ -80,6 +80,9 @@ def test_many_matches_look_their_folder_up_once(tmp_path, monkeypatch):
     """What a glob matches is looked up on disk by its folder, once: a script that removes a build
     folder's files is read within its time, and what else it does is judged."""
     import boxdawn_guard.settings_paths as sp
+    # What is judged, not how long it takes: on a busy machine the script ran out of the second a line's
+    # scripts have (asked about, as one out of time is).
+    monkeypatch.setattr("boxdawn_guard.command_guard._SCRIPT_SECONDS", 30.0)
     proj = tmp_path / "proj"
     (proj / "build").mkdir(parents=True)
     for n in range(1200):
@@ -99,6 +102,9 @@ def test_many_named_paths_that_are_not_there_look_their_folder_up_once(tmp_path,
     """A path with nothing at it is looked up by its folder, once: a script that removes many build
     folders by name costs a look at each, not a look up of each."""
     import boxdawn_guard.settings_paths as sp
+    # What is judged, not how long it takes: on a busy machine the two scripts ran out of the second a line's
+    # scripts have, and the second one was asked about unread (WSL, 12-28).
+    monkeypatch.setattr("boxdawn_guard.command_guard._SCRIPT_SECONDS", 30.0)
     proj = tmp_path / "proj"
     proj.mkdir()
     (proj / "clean.sh").write_text("".join(f"rm -rf ./build/d{n}\n" for n in range(400)))
