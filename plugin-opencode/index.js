@@ -22,6 +22,10 @@
 //   its own `required` question and wait for the answer (measured: the change goes on once the person
 //   allows it, and is refused when they do not, with `--auto` too, or when nobody is there). In 1 the
 //   `write`, `edit` and `apply_patch` tools are judged before they run.
+// - In 2 the shell tool's calls from Code Mode and from a subagent come through the same hook, and OpenCode
+//   waits for the hook however long it takes (measured with 2.6.7, 12-27). So the guard program takes a
+//   snapshot of the project in the same call, after its decision and within its own time, before a shell
+//   command it does not refuse (`opencode_hook.py`). A line the person types comes through no hook. 1 has none.
 // - A plugin that fails to load is passed over and the commands run: nothing here can change that.
 //   Anything that goes wrong once it has loaded stops the command.
 import { spawn } from "node:child_process"
@@ -192,6 +196,19 @@ function serverTool(ev) {
   return { server, tools: [...new Set([name, name.replace(/[^a-zA-Z0-9_-]/g, "_")])] }
 }
 
+// OpenCode 2: the project's first snapshot and the clean-up of old ones, by the guard program in the
+// background (`bdxguard opencode-start`). Not waited for, and nothing it does or fails to do is said.
+function startUndo(project) {
+  if (program.error) return
+  try {
+    const child = spawn(program.file, ["opencode-start"], { windowsHide: true, stdio: ["pipe", "ignore", "ignore"] })
+    child.on("error", () => {})
+    child.stdin.on("error", () => {})
+    child.stdin.end(JSON.stringify({ project }))
+    child.unref()
+  } catch {}
+}
+
 function folder(base, workdir) {
   return typeof workdir === "string" && workdir.trim() ? path.resolve(base, workdir) : base
 }
@@ -200,6 +217,7 @@ function folder(base, workdir) {
 
 async function setup(ctx) {
   const base = () => (ctx.location && ctx.location.directory) || process.cwd()
+  startUndo(base())
 
   await ctx.tool.hook("execute.before", async (ev) => {
     const input = ev.input || {}
@@ -221,7 +239,8 @@ async function setup(ctx) {
       return
     }
     if (typeof command !== "string") throw new Error("Boxdawn guard: no command to judge; refusing")
-    const answer = await judge(2, kind, command, cwd, base())
+    // `session`: named on the snapshot the guard takes before a shell command it does not refuse.
+    const answer = await judge(2, kind, command, cwd, base(), kind === "shell" ? { session: ev.sessionID } : {})
     if (!answer) return
     if (answer.decision === "deny") throw new Error(answer.reason || "Boxdawn guard: refused")
     if (answer.decision === "ask") {

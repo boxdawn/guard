@@ -332,6 +332,22 @@ def test_the_program_in_the_package_finds_the_data_folder(project, monkeypatch, 
     assert os.path.isfile(os.path.join(project, "notes.txt"))
 
 
+# --- the plugin ---------------------------------------------------------------------------------------
+
+def test_the_plugin_names_the_session_and_starts_undo_in_2_only():
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    with open(os.path.join(root, "plugin-opencode", "index.js"), encoding="utf-8") as f:
+        source = f.read()
+    with open(os.path.join(root, "packaging", "guard_entry.py"), encoding="utf-8") as f:
+        entry = f.read()
+    two, one = source.split("// --- OpenCode 1.x ---")
+    assert '["opencode-start"]' in two and '["opencode-start"]' in entry and '["opencode-undo"]' in entry
+    assert two.count("startUndo(base())") == 1 and "{ session: ev.sessionID }" in two
+    assert "startUndo" not in one and "session" not in one
+    # The start's input is the one `start_main` reads.
+    assert "JSON.stringify({ project })" in two
+
+
 # --- what is decided is as it was ---------------------------------------------------------------------
 
 _LINES = ["ls -la", "python wipe.py", _REFUSED, "rm -rf ../elsewhere", "cat .env", "git stash", "git reset --hard",
