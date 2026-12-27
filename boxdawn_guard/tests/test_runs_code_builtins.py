@@ -171,8 +171,15 @@ def test_reading_these_takes_steps_in_line_with_the_line_length(shape, monkeypat
     "compgen_", "BASH_EN", "sh\t", "systemctl enable -f", "systemctl -q enable ./", "BASH_''EN", "'",
 ])
 def test_the_floor_reads_a_long_line_in_time(piece):
-    text = piece * 50_000
-    start = time.monotonic()
-    command_guard._rare(text)
-    command_guard._rare(text + "\nENV=x")
-    assert time.monotonic() - start < 2.0
+    # By two lengths, in turn and the faster of two, not by a number of seconds: four times the text takes about
+    # four times the time (3.3 to 4.8, measured on Windows), where a look back over the line at each piece would
+    # take sixteen. 50,000 pieces took up to a second on one machine and 2.1 on a macOS runner.
+    took = {12_500: [], 50_000: []}
+    for turn in "ab":
+        for n in took:
+            text = f"{turn} " + piece * n
+            start = time.perf_counter()
+            command_guard._rare(text)
+            command_guard._rare(text + "\nENV=x")
+            took[n].append(time.perf_counter() - start)
+    assert min(took[50_000]) < 12 * max(min(took[12_500]), 0.005), took
