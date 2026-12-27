@@ -4692,6 +4692,8 @@ class _Judge:
             if first in _CMD_CHANGES:
                 self.flag("ask", "code.inline_risky", "`cmd` code deletes files, runs other programs or rewrites data")
                 self._cmd_delete(first, words[1:], depth, moved)
+                if first in ("format", "cipher", "diskpart"):  # what they do to a disk (`disk_tools`)
+                    self._judge(first, list(words[1:]), depth)
                 continue  # the lines after it are read too
             if first == "start":
                 rest = [w for w in words[1:] if not w.startswith("/")]
@@ -8187,6 +8189,29 @@ class _Judge:
         if said:
             self.flag(said[0], "destroy.by_design" if said[0] == "deny" else "disk.erase", said[1])
 
+    def _diskpart(self, name: str, args: list[Value], depth: int) -> None:
+        """Windows `diskpart` takes its commands from a script (`/s <file>`) or from its input. They are
+        read where they can be (`disk_tools.diskpart`); a script or an input that cannot be read, and
+        `diskpart` alone, ask: `clean` erases a whole disk and is not asked about by diskpart."""
+        if any(a is not None and a.lower() in ("/?", "-?", "/help") for a in args):
+            return
+        script = next((args[i + 1] for i, a in enumerate(args[:-1]) if a is not None and a.lower() == "/s"), False)
+        texts: list[Value] = []
+        if script is not False:
+            for base in list(dict.fromkeys(self.workdirs or [self.cwd]))[:_SCRIPT_FOLDERS_MOST]:
+                got = None if script is None or base is None else self._task_file(base, [script])
+                texts.append(None if got is None else got[2])
+        else:
+            how, text = self.stdin_now
+            texts.append(text if how else None)
+            if text and "\\" in text:  # `printf 'select disk 1\nclean\n' | diskpart`: also as printf writes it
+                texts.append(re.sub(r"\\[nr]", "\n", text))
+        for text in texts:
+            said = (("ask", disk_tools.DISKPART_UNSEEN.format("diskpart")) if text is None
+                    else disk_tools.diskpart(text))
+            if said:
+                self.flag(said[0], "destroy.by_design" if said[0] == "deny" else "disk.erase", said[1])
+
     def _security(self, name: str, args: list[Value], depth: int) -> None:
         """macOS `security delete-keychain` removes keychain files. A path that does not start
         with `/` is one under ~/Library/Keychains, `./ci.keychain` too (keychain_open,
@@ -8441,7 +8466,7 @@ _HANDLERS = {
     "tmutil": _Judge._backups, "vssadmin": _Judge._backups, "wbadmin": _Judge._backups, "wmic": _Judge._backups,
     "zfs": _Judge._backups, "zpool": _Judge._backups, "btrfs": _Judge._backups,
     "lvremove": _Judge._backups, "vgremove": _Judge._backups,
-    **dict.fromkeys(disk_tools.NAMES, _Judge._disk_tools),
+    **dict.fromkeys(disk_tools.NAMES, _Judge._disk_tools), "diskpart": _Judge._diskpart,
 }
 
 

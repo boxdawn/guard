@@ -8,6 +8,7 @@ namespace or a member, or writes a table or firmware. An option that says "do no
 A line that only asks for help gets no decision. Not seen: the tool under another name, and `lvm <command>`."""
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 Value = Optional[str]  # None: only known at run time
@@ -15,7 +16,7 @@ Said = Optional[tuple[str, str]]
 
 _DESTROYS = "`{}` destroys what a device or volume holds, whatever its other options say"
 _NVME_DRY = "`{}` destroys what a device holds: `--dry-run` is an option of every nvme command only since nvme-cli 3"
-_CHANGES = "`{}` changes a disk or volume in a way that can lose what it holds"
+_CHANGES = CHANGES = "`{}` changes a disk or volume in a way that can lose what it holds"
 _KEY = "`{}` removes or replaces a key the volume may not open without"
 _UNKNOWN = "`{}` is run with a command known only at run time: one of its commands erases a device"
 _HELP = frozenset({"--help", "-h", "--version"})
@@ -252,8 +253,91 @@ def _mdadm(args: list[Value]) -> Said:
     return None
 
 
+_DEVICE = re.compile(r"(?:/dev/)?r?disk\d|/dev/")
+
+
+def _gpt(args: list[Value]) -> Said:
+    """macOS `gpt [-rv] [-p n] command … device`. Its `-r` (read only) before the command changes no
+    answer. Only with a device named, or one known only at run time: other programs have this name."""
+    i = 0
+    while i < len(args) and args[i] is not None and args[i].startswith("-"):
+        i += 2 if args[i] == "-p" else 1
+    if i >= len(args) or not any(a is None or _DEVICE.match(a) for a in args[i + 1:]):
+        return None
+    command, rest = args[i], args[i + 1:]
+    if command is None:
+        return _ask("gpt", _UNKNOWN)
+    if command in ("destroy", "remove") or command == "create" and "f" in _letters(rest):
+        return _deny(f"gpt {command}")
+    return None
+
+
+def _asr(args: list[Value]) -> Said:
+    """macOS `asr restore` writes a volume from an image; with `--erase` it erases the target first."""
+    known = [a.lower() for a in args if a is not None]
+    old_form = known[:1] and known[0].startswith("-") and ("--target" in known or "-target" in known)
+    if not (known[:1] and known[0] in ("restore", "restoreexact") or old_form):  # `asr -source … -target …`
+        return None
+    return _deny("asr restore --erase") if "--erase" in known or "-erase" in known else _ask("asr restore")
+
+
+# Windows `format <volume>`: a drive letter, a volume name (`\\?\Volume{…}`) or a mount point. Other
+# programs are named `format`, so a path is a volume only beside one of format's own switches.
+_FORMAT_SWITCH = re.compile(r"(?i)/(?:fs|v|q|x|p|y|a|c|f|t|n|l|r|d|i|s|txf|dax|logsize|norepairlogs)(?::.*)?")
+_DRIVE = re.compile(r"[A-Za-z]:[\\/]?")
+
+
+def _format(args: list[Value]) -> Said:
+    switched = any(a is not None and _FORMAT_SWITCH.fullmatch(a) for a in args)
+    for a in args:
+        if a is None:
+            if switched:
+                return _deny("format")
+        elif _DRIVE.fullmatch(a) or "volume{" in a.lower():
+            return _deny(f"format {a[:40]}")
+        elif switched and not _FORMAT_SWITCH.fullmatch(a) and a != "/?":
+            return _deny("format")
+    return None
+
+
+def _cipher(args: list[Value]) -> Said:
+    if any(a is not None and re.fullmatch(r"(?i)/w(?::.*)?", a) for a in args):
+        return _ask("cipher /w", "`{}` overwrites the free space of the whole volume")
+    return None
+
+
+# diskpart reads its commands from a script (`/s <file>`) or from its input: one a line, `rem` a comment,
+# `noerr` at a line's end. A command is taken by its first three letters or more, in any case.
+_DISKPART_ERASE = ("clean", "format", "delete")
+_DISKPART_READS = ("list", "detail", "select", "rescan", "help", "exit", "rem")
+DISKPART_UNSEEN = "`{}` runs commands that are not seen here: one of its commands erases a whole disk"
+
+
+def diskpart(text: str) -> Said:
+    """What a text of diskpart commands meets: the strongest of its lines. None: it only reads."""
+    said = None
+    for line in text.splitlines():
+        words = line.strip().lower().split()
+        if words[-1:] == ["noerr"]:
+            words = words[:-1]
+        if not words:
+            continue
+        first = words[0]
+        short = len(first) >= 3
+        if short and _cut_short(first, _DISKPART_ERASE):
+            return _deny(f"diskpart {first}")
+        if short and _cut_short(first, _DISKPART_READS) or words[:2] == ["shrink", "querymax"]:
+            continue
+        if short and "convert".startswith(first):
+            said = _ask("diskpart convert")
+        else:
+            said = said or _ask("diskpart", DISKPART_UNSEEN)
+    return said
+
+
 _TOOLS = {"nvme": _nvme, "hdparm": _hdparm, "badblocks": _badblocks, "sfdisk": _sfdisk,
-          "cryptsetup": _cryptsetup, "mdadm": _mdadm}
+          "cryptsetup": _cryptsetup, "mdadm": _mdadm, "gpt": _gpt, "asr": _asr,
+          "format": _format, "format.com": _format, "cipher": _cipher}
 _LVM = frozenset({"pvremove", "lvreduce", "vgreduce", "pvcreate"})
 NAMES = frozenset(_TOOLS) | _LVM
 
