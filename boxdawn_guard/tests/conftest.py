@@ -50,6 +50,11 @@ def _no_settings_of_this_machine(tmp_path_factory, monkeypatch):
                  "CLAUDE_PLUGIN_OPTION_NEVER_ASK", "CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG", "BDX_GUARD_HOST"):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
+    # The places the machine's environment names for files that run later (`settings_paths._start_places`),
+    # and OpenCode's global folder: a runner sets some of these. A test about one sets it itself.
+    for name in ("XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_DATA_DIRS", "SYSTEMD_UNIT_PATH",
+                 "GIT_CONFIG_GLOBAL", "BASH_ENV"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

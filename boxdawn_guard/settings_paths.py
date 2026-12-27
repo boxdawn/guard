@@ -592,7 +592,10 @@ def changes_guard_program(path: str, *, cwd: str, home: str, windows: bool = os.
 # wherever it is (a dotfiles repository installs what it holds); a start-up folder only at its place in the
 # home folder or the system's (systemd's units of a user: `~/.config/systemd/user` and
 # `~/.local/share/systemd/user`). Not seen: a link to one of these, a hooks folder named by `core.hooksPath`
-# (the config that names it is), a start file named by `ZDOTDIR`, `BASH_ENV` or `XDG_CONFIG_HOME`,
+# (the config that names it is), a place named by a variable the hook's environment does not have
+# (`_start_places` follows `XDG_CONFIG_HOME` and the like when it has them; a start file in `ZDOTDIR` is
+# seen by its name), a file `ENV` names, git config given by `GIT_CONFIG_COUNT` or pulled in by `include`,
+# systemd's units of this boot only (`$XDG_RUNTIME_DIR/systemd`),
 # PowerShell's profile for all users (beside its program) and its `Modules`, a crontab, a program in a `bin`
 # folder of the home that stands in for a common command, CI workflows, a hook manager's files (`.husky`,
 # `.pre-commit-config.yaml`, `lefthook.yml`: ordinary work in the projects that have them), a notebook
@@ -607,8 +610,36 @@ _SYSTEM_START = re.compile(r"(?:[a-z]:)?/(?:library/launch(?:agents|daemons)|etc
 _SYSTEM_UNITS = re.compile(r"(?:[a-z]:)?/etc/systemd/(?:user|system)/.")
 
 
-def _runs_later(text: str, home: str = "") -> bool:
-    """`home`: the home folder read the same way as `text`."""
+_START_FOLDERS = ("XDG_CONFIG_HOME", "XDG_CONFIG_DIRS"), ("XDG_DATA_HOME", "XDG_DATA_DIRS"), ("SYSTEMD_UNIT_PATH",)
+_START_FILES = ("BASH_ENV", "GIT_CONFIG_GLOBAL")
+
+
+def _start_places(read) -> tuple:
+    """The places the hook's own environment adds to those `_runs_later` knows, each read with `read`: the
+    folders `autostart`, `systemd/user` and `git` are looked for in (`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`),
+    those `systemd/user` is looked for in (`XDG_DATA_HOME`, `XDG_DATA_DIRS`), folders of units
+    (`SYSTEMD_UNIT_PATH`), and the files `BASH_ENV` and `GIT_CONFIG_GLOBAL` name. They are added: the places
+    without them are still seen, since the program that reads the file later may not have this environment.
+    A value that is not a whole path is not followed (the XDG specification calls it not valid, and the
+    folder it would be read from is that program's, not this hook's). Empty: none of the names is set."""
+    if not any(os.environ.get(name) for names in (*_START_FOLDERS, _START_FILES) for name in names):
+        return ()
+
+    def whole(names) -> tuple:
+        found = []
+        for name in names:
+            for piece in os.environ.get(name, "").split(";"):
+                for value in [piece] if re.match(r"[A-Za-z]:[\\/]", piece) else piece.split(":"):
+                    value = value.strip()
+                    if value.startswith("/") or re.match(r"[A-Za-z]:[\\/]", value):
+                        found.append(read(value).rstrip("/"))
+        return tuple(f for f in found if f)
+
+    return (*(whole(names) for names in _START_FOLDERS), whole(_START_FILES))
+
+
+def _runs_later(text: str, home: str = "", places: tuple = ()) -> bool:
+    """`home`: the home folder read the same way as `text`. `places`: `_start_places`, read that way too."""
     parts = [p for p in text.split("/") if p]
     if len(parts) < 2:
         return False
@@ -630,6 +661,18 @@ def _runs_later(text: str, home: str = "") -> bool:
         return True
     if _SYSTEM_START.match(text) or _SYSTEM_UNITS.match(text) and _unit(folders, name):
         return True
+    if places:
+        config, data, units, files = places
+        if text in files:
+            return True
+        for folder in config:  # as `~/.config` below and `.config/git` above
+            rest = text[len(folder) + 1:] if text.startswith(folder + "/") else ""
+            if (rest.startswith("autostart/") or rest.startswith("systemd/user/") and _unit(folders, name)
+                    or rest.startswith("git/") and "/" not in rest[4:]):
+                return True
+        if _unit(folders, name) and (any(text.startswith(folder + "/systemd/user/") for folder in data)
+                                     or any(text.startswith(folder + "/") for folder in units)):
+            return True
     home = home.rstrip("/")
     if not home or not text.startswith(home + "/"):
         return False
@@ -652,7 +695,8 @@ def _unit(folders: list, name: str) -> bool:
 def writes_runs_later(path: str, *, cwd: str, home: str, windows: bool = os.name == "nt") -> bool:
     """Whether a writing tool given `path` changes a file that runs by itself later (`_runs_later`), read as
     `writes_guard_off` reads a path."""
-    return any(_runs_later(read(path), read(home) if home else "") for read in _readers(path, cwd, home, windows))
+    return any(_runs_later(read(path), read(home) if home else "", _start_places(read))
+               for read in _readers(path, cwd, home, windows))
 
 
 # Another agent's or an editor's file that names commands to run: an agent writing there with a file tool sets
