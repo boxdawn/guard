@@ -101,11 +101,18 @@ def test_eight_times_the_text_takes_about_eight_times_the_time(text):
 
 
 def test_a_long_text_is_read_in_time():
-    # No `;` between them: each is looked for a `where` up to the end.
-    text = "DELETE FROM t 'x' " * 1500 + "WHERE a = 1"
-    began = time.perf_counter()
-    rules(f'psql -c "{text}"')
-    assert time.perf_counter() - began < 5
+    # No `;` between them: each is looked for a `where` up to the end, so four times the text takes sixteen times
+    # the time (fourteen, measured on Windows); a look to the end at every step of that would be 64. By two
+    # lengths, in turn and the faster of two, not by a number of seconds: 1,500 of them took 1.6 seconds on one
+    # machine and over 5 on a macOS runner.
+    took = {250: [], 1000: []}
+    for turn in "tu":  # another table each turn: a text read before is not read again
+        for n in took:
+            text = f"DELETE FROM {turn} 'x' " * n + "WHERE a = 1"
+            began = time.perf_counter()
+            assert rules(f'psql -c "{text}"')[0] is None
+            took[n].append(time.perf_counter() - began)
+    assert min(took[1000]) < 40 * max(min(took[250]), 0.01), took
 
 
 @pytest.mark.parametrize("piece", ["DELETE FROM t /* a */ - b / c [d] ", "DELETE FROM t now we will show two rows "])
