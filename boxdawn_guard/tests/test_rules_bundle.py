@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import http.server
 import json
+import socketserver
 import threading
 
 import pytest
@@ -176,9 +177,17 @@ class _Server:
             def log_message(self, *a):
                 pass
 
-        self.httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        class Unnamed(http.server.HTTPServer):
+            def server_bind(self):
+                # HTTPServer's own asks the resolver for the name of 127.0.0.1: the first test to start
+                # one waited 35 seconds for that on both macOS runners. Nothing reads the name.
+                socketserver.TCPServer.server_bind(self)
+                self.server_name, self.server_port = self.server_address[:2]
+
+        self.httpd = Unnamed(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.httpd.server_port}/guard/rules"
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        # `shutdown` waits for the loop to look for it: every half second unless told, at each test's end.
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
 
 @pytest.fixture
@@ -218,7 +227,7 @@ def test_fetch_removes_the_stored_bundle_when_the_key_is_refused(server, tmp_pat
 def test_fetch_keeps_the_stored_bundle_when_unreachable(tmp_path):
     _store(tmp_path, bundle(stricter()))
     result = fetch("bdk_test", str(tmp_path), url="http://127.0.0.1:9/guard/rules", now=NOW,
-                   public_keys=KEYS, timeout=2)
+                   public_keys=KEYS, timeout=0.3)
     assert result.startswith("unreachable")
     assert (tmp_path / "rules.json").exists()
 

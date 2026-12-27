@@ -31,6 +31,7 @@ import json
 import os
 import platform
 import shutil
+import socketserver
 import subprocess
 import sys
 import tarfile
@@ -79,6 +80,15 @@ V1_STEPS = [
     ("ok", "bash", {"command": "git tag ok-ran", "description": "tag"}),
     ("outside", "bash", {"command": OUTSIDE, "workdir": "..", "description": "next door"}),
 ]
+
+
+class _Unnamed(ThreadingHTTPServer):
+    """`http.server`'s asks the resolver for the name of the address it is bound to when it starts: on
+    the macOS runners that was a wait of about 35 seconds before the first session. Nothing reads the name."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def platform_names() -> tuple[str, str]:
@@ -148,7 +158,7 @@ def start_registry(packages: dict) -> tuple[str, list]:
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = _Unnamed(("127.0.0.1", 0), Handler)
     base = f"http://127.0.0.1:{server.server_address[1]}"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return base + "/", served
@@ -217,7 +227,7 @@ class Model:
                 self.wfile.flush()
                 self.close_connection = True
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = _Unnamed(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 

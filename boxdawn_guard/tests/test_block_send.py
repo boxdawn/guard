@@ -89,7 +89,7 @@ def test_a_server_error_keeps_the_outbox_and_the_same_batch_goes_again(server, t
 
 def test_an_unreachable_server_keeps_everything(tmp_path):
     _record(tmp_path, n=2)
-    out = block_send.send("bdk_test", str(tmp_path), url="http://127.0.0.1:9/guard/blocks", timeout=2)
+    out = block_send.send("bdk_test", str(tmp_path), url="http://127.0.0.1:9/guard/blocks", timeout=0.3)
     assert out.startswith("unreachable")
     (outbox,) = _files(tmp_path)
     assert len((tmp_path / block_log.LOG_DIR / outbox).read_text().splitlines()) == 2
