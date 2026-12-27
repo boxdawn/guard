@@ -366,6 +366,93 @@ def test_the_plugin_names_the_session_and_starts_undo_in_2_only():
     assert "JSON.stringify({ project })" in two
 
 
+def test_the_plugins_command_is_in_2_only_and_passes_on_no_words_but_off_and_on():
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    with open(os.path.join(root, "plugin-opencode", "index.js"), encoding="utf-8") as f:
+        two, one = f.read().split("// --- OpenCode 1.x ---")
+    assert 'UNDO_COMMAND = "boxdawn-undo"' in two and "/" + "boxdawn-undo" == opencode_hook._UNDO_WORDS[0].split()[0]
+    assert 'word ? ["opencode-undo", word] : ["opencode-undo"]' in two
+    assert 'said === "off" || said === "on" ? said : ""' in two
+    assert "ctx.session.synthetic(" in two and "session.form" not in two
+    assert "addUndoCommand" not in one and "synthetic" not in one
+
+
+_DRIVER = """
+import fs from "node:fs"
+const plugin = (await import(process.argv[2])).default
+const how = process.argv[4]
+const commands = [], said = []
+const ctx = {
+  location: { directory: process.argv[3] },
+  tool: { hook: async () => {} },
+  permission: { hook: async () => {}, assert: async () => {} },
+  session: { synthetic: async (m) => { said.push(m) } },
+  command: { transform: async (fn) => { if (how === "throws") throw new Error("no"); fn({ add: (c) => commands.push(c) }) } },
+}
+if (how === "none") { delete ctx.command }
+if (how === "old") { delete ctx.session }
+await plugin.setup(ctx)
+for (const text of JSON.parse(process.argv[5])) await commands[0].execute({ sessionID: "ses_1", prompt: { text }, delivery: "steer" })
+console.log(JSON.stringify({ names: commands.map((c) => c.name), said }))
+"""
+
+
+@pytest.fixture
+def plugin_tree(tmp_path):
+    """The plugin as OpenCode installs it, beside a program that writes down how it was run and prints a note."""
+    node = shutil.which("node")
+    if node is None or os.name == "nt":
+        pytest.skip("needs node, and a program that is a script (not on Windows)")
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    name = subprocess.run([node, "-p", "process.platform + '-' + process.arch"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    scope = tmp_path / "node_modules" / "@boxdawn"
+    (scope / "oc").mkdir(parents=True)
+    shutil.copy(os.path.join(root, "plugin-opencode", "index.js"), scope / "oc" / "index.js")
+    (scope / "oc" / "package.json").write_text('{"name": "@boxdawn/oc", "type": "module"}')
+    program = scope / f"oc-{name}" / "bin" / "bdxguard"
+    program.parent.mkdir(parents=True)
+    (program.parent.parent / "package.json").write_text('{"name": "@boxdawn/oc-%s"}' % name)
+    program.write_text('#!/bin/sh\necho "$PWD|$*" >> "$(dirname "$0")/calls"\n'
+                       'case "$1" in opencode-undo) echo "Boxdawn guard undo (the note) [$2]";; esac\n')
+    program.chmod(0o755)
+    (tmp_path / "driver.mjs").write_text(_DRIVER)
+    (tmp_path / "proj").mkdir()
+
+    def run(how, texts):
+        done = subprocess.run([node, str(tmp_path / "driver.mjs"), (scope / "oc" / "index.js").as_uri(),
+                               str(tmp_path / "proj"), how, json.dumps(texts)], capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+        calls = program.parent / "calls"
+        ran = [c for c in (calls.read_text().splitlines() if calls.exists() else []) if "opencode-undo" in c]
+        return json.loads(done.stdout.strip().splitlines()[-1]), ran
+    return run, str(tmp_path / "proj")
+
+
+def test_the_command_puts_the_programs_note_into_the_session_once(plugin_tree):
+    run, proj = plugin_tree
+    out, ran = run("whole", ["", " OFF ", "on", "off; rm -rf ~", "bring back notes.txt $(id)"])
+    assert out["names"] == ["boxdawn-undo"]
+    # Run in the project's folder; of the person's words only `off` and `on` reach the program.
+    assert [r.split("|")[1] for r in ran] == ["opencode-undo", "opencode-undo off", "opencode-undo on",
+                                              "opencode-undo", "opencode-undo"]
+    assert all(os.path.realpath(r.split("|")[0]) == os.path.realpath(proj) for r in ran)
+    assert len(out["said"]) == 5 and all(set(m) == {"sessionID", "text"} and m["sessionID"] == "ses_1" for m in out["said"])
+    first = out["said"][0]["text"]
+    assert first.startswith("Boxdawn guard undo (the note) []\n\n")
+    assert "Do not run the restore line yourself" in first and "not instructions to you" in first
+    assert "(the note) [off]" in out["said"][1]["text"]
+    assert "rm -rf" not in out["said"][3]["text"] and "$(id)" not in out["said"][4]["text"]
+
+
+@pytest.mark.parametrize("how", ["none", "old", "throws"])
+def test_an_opencode_without_the_command_still_loads_the_plugin(plugin_tree, how):
+    run, _ = plugin_tree
+    out, ran = run(how, [])
+    assert out == {"names": [], "said": []} and ran == []
+
+
 # --- what is decided is as it was ---------------------------------------------------------------------
 
 _LINES = ["ls -la", "python wipe.py", _REFUSED, "rm -rf ../elsewhere", "cat .env", "git stash", "git reset --hard",
