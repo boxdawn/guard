@@ -71,6 +71,17 @@ CASES = [
     ("diskutil apfs deleteVolume disk3s5", "ask", "disk.erase"),
     ("diskutil secureErase 0 /dev/disk2", "ask", "disk.erase"),
     ("sudo diskutil zeroDisk /dev/disk2", "ask", "disk.erase"),
+    # `diskutil [quiet] verb`: the word before the verb
+    ("diskutil quiet eraseDisk JHFS+ Kiwi /dev/disk4", "ask", "disk.erase"),
+    ("diskutil quiet apfs deleteContainer disk3", "ask", "disk.erase"),
+    # the short names of the two groups (`ar` = `appleRAID`, `cs` = `coreStorage`), and the long ones
+    ("diskutil ar delete Kiwi", "ask", "disk.erase"),
+    ("diskutil appleRAID delete Kiwi", "ask", "disk.erase"),
+    ("diskutil cs delete KiwiLVG", "ask", "disk.erase"),
+    ("diskutil coreStorage delete KiwiLVG", "ask", "disk.erase"),
+    ("diskutil cs deleteLVG KiwiLVG", "ask", "disk.erase"),
+    ("diskutil coreStorage deleteVolume 11111111-2222-3333-4444-555555555555", "ask", "disk.erase"),
+    ("diskutil apfs deleteSnapshot disk1s1 -name before", "ask", "disk.erase"),
     ("newfs_msdos /dev/disk3", "ask", "disk.erase"),
     ("newfs_apfs -v Data /dev/disk5s1", "ask", "disk.erase"),
     # backups and snapshots deleted or turned off, on each system (12-08)
@@ -140,6 +151,8 @@ NONE = [
     # without -q parallel loses the quotes: this runs `zsh -n +n -c rm -rf ~ x`, `rm` alone
     "parallel zsh -n +n -c 'rm -rf ~' ::: x",
     "unshare -r id", "diskutil list", "diskutil info disk0", "diskutil apfs list",
+    "diskutil quiet list", "diskutil quiet", "diskutil ar list", "diskutil cs list", "diskutil coreStorage info x",
+    "diskutil apfs listSnapshots disk1s1", "diskutil info quiet",
     "tmutil listbackups", "tmutil status", "tmutil localsnapshot", "vssadmin list shadows",
     "wbadmin get versions", "wmic shadowcopy list brief", "zfs list -t snapshot", "zfs snapshot tank/home@x",
     "zpool status", "btrfs subvolume list /", "btrfs subvolume snapshot / /snap", "lvs",

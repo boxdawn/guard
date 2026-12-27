@@ -8164,11 +8164,19 @@ class _Judge:
                                                 "by (what it saw last time, its records): the guard runs it itself")
 
     def _diskutil(self, name: str, args: list[Value], depth: int) -> None:
-        """macOS `diskutil`: a verb that erases or repartitions a disk or volume asks."""
+        """macOS `diskutil`: a verb that erases or repartitions a disk or volume asks. `diskutil [quiet] verb`
+        (its manual): the word `quiet` may stand before the verb. `ar` and `cs` are the short names of
+        `appleRAID` and `coreStorage`."""
         words = [a for a in args if a is not None and not a.startswith("-")]
+        if words and words[0].lower() == "quiet":
+            words = words[1:]
         verb = words[0] if words else ""
-        if verb.lower() in ("apfs", "cs", "appleraid") and len(words) > 1:
+        group = _DISKUTIL_GROUPS.get(verb.lower())
+        if group and len(words) > 1:
             verb = f"{verb} {words[1]}"
+            if f"{group} {words[1].lower()}" in _DISKUTIL_ERASE:
+                self.flag("ask", "disk.erase", f"`diskutil {verb}` erases a disk or volume")
+                return
         if verb.lower() in _DISKUTIL_ERASE:
             self.flag("ask", "disk.erase", f"`diskutil {verb}` erases a disk or volume")
 
@@ -8358,9 +8366,11 @@ _ENV_RUNNERS["bundler"] = _ENV_RUNNERS["bundle"]
 _DISKUTIL_ERASE = frozenset({
     "erasedisk", "erasevolume", "reformat", "zerodisk", "randomdisk", "secureerase", "eraseoptical",
     "partitiondisk", "splitpartition", "mergepartitions",
-    "apfs deletecontainer", "apfs deletevolume", "apfs erasevolume", "apfs deletevolumegroup",
-    "cs delete", "cs deletevolume", "appleraid delete",
+    "apfs deletecontainer", "apfs deletevolume", "apfs erasevolume", "apfs deletevolumegroup", "apfs deletesnapshot",
+    "cs delete", "cs deletelvg", "cs deletevolume", "appleraid delete",
 })
+# The verbs that take a second one, by the name the list above writes them with.
+_DISKUTIL_GROUPS = {"apfs": "apfs", "cs": "cs", "corestorage": "cs", "ar": "appleraid", "appleraid": "appleraid"}
 # `tmutil` verbs that delete Time Machine backups or local snapshots, or stop the backups.
 _TMUTIL_DELETE = frozenset({
     "delete", "deletelocalsnapshots", "thinlocalsnapshots", "deleteinprogress", "disable", "removedestination",
