@@ -281,7 +281,7 @@ def _rules_for_server_tool(name: str, context) -> dict | None:
         names = [(server, tool)] if named else None
     else:
         names = None if "..." in name else mcp_cuts(name)
-    said = policy_hook.answer_mcp(names, unattended=False, asks=False)
+    said = policy_hook.answer_mcp(names, unattended=False, asks=False, given=isinstance(context, dict))
     return None if said is None else _deny(said[1])
 
 

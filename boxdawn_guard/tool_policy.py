@@ -268,14 +268,19 @@ def _folded(name: str) -> str:
     return name.strip().casefold().replace("-", "_")
 
 
-def met_mcp(policy: Policy, server: str, tool: Optional[str], *, fold: bool = False) -> Optional[Met]:
+def met_mcp(policy: Policy, server: str, tool: Optional[str], *, fold: bool = False,
+            given: bool = False) -> Optional[Met]:
     """What a call to `tool` of `server` meets in this file. None: the file says nothing about it.
     `tool` None: the server itself, not one of its tools (its resources): the rules for all its tools.
 
     `fold`: the names are as the model wrote them (an argument of the call), not as the agent has them. A
     rule is then met whatever the case of the letters and the blanks around the name, and with `-` and
     `_` as one; the known servers are still met letter for letter. Both ways the stronger: `Prod_DB`
-    meets the rule for `prod-db`, and is not the known server `prod-db`."""
+    meets the rule for `prod-db`, and is not the known server `prod-db`.
+
+    `given`: the server's name is the name itself (the agent gives it beside the call), not one cut from
+    a tool's name. A known server is then that name only: `my.srv` among the known servers is not the
+    server `my_srv` or `my srv`, which are other servers there. A rule is still met either way."""
     def tool_fits(pattern: str, folded: bool) -> bool:
         if tool is None:
             return pattern == "*"
@@ -284,7 +289,8 @@ def met_mcp(policy: Policy, server: str, tool: Optional[str], *, fold: bool = Fa
     found = [Met(r.level, "policy.mcp", r.note) for r in policy.mcp.rules
              if _server_fits(r.name, server) and tool_fits(r.tool, False)
              or fold and _server_fits(_folded(r.name), _folded(server)) and tool_fits(r.tool, True)]
-    if policy.mcp.unlisted and not any(_server_fits(k, server) for k in policy.mcp.known):
+    if policy.mcp.unlisted and not any(_fits(k, server) if given else _server_fits(k, server)
+                                       for k in policy.mcp.known):
         found.append(Met(policy.mcp.unlisted, "policy.mcp_unlisted"))
     return strongest(*found)
 

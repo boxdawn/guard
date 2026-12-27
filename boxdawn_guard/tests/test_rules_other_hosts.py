@@ -275,6 +275,38 @@ def test_gemini_what_is_not_such_a_call_is_judged_as_before(rules):
 
 # ── the parts every agent's hook shares ──────────────────────────────────────
 
+DOTTED = {"v": 1, "mcp": {"known": ["my.srv"], "unlisted": "deny",
+                          "rules": [{"server": "their.srv", "level": "deny"}]}}
+
+
+@pytest.mark.parametrize("server", ["my srv", "my_srv", "my:srv", "my/srv", "my@srv"])
+def test_a_server_whose_name_is_given_is_a_known_server_by_that_name_alone(rules, monkeypatch, server):
+    """In Claude Code a server is told from its tools' names, where `my.srv` and `my_srv` are written the
+    same. These two agents give the name itself, and there the two are two servers."""
+    from boxdawn_guard import gemini_hook
+    monkeypatch.setitem(FILES, "DOTTED", (None, DOTTED))
+    monkeypatch.setattr(agy_hook, "_nobody_asks", lambda cwd: False)
+    rules("DOTTED")
+    assert gemini_hook.decide(gemini("mcp_my_srv_query", "my.srv", "query")) is None
+    assert agy_hook.decide(agy(ServerName="my.srv", ToolName="query")) is None
+    assert gemini_hook.decide(gemini("mcp_my_srv_query", server, "query"))["decision"] == "deny"
+    assert agy_hook.decide(agy(ServerName=server, ToolName="query"))["decision"] == "deny"
+    assert agy_hook.decide(agy("read_resource", ServerName=server, Uri="x://y"))["decision"] == "deny"
+    # a rule is met either way, as before: the stronger
+    assert gemini_hook.decide(gemini("mcp_x", server.replace("my", "their"), "query"))["decision"] == "deny"
+
+
+def test_a_server_cut_from_a_tools_name_is_a_known_server_as_before(rules, monkeypatch):
+    """Claude Code's way, and the way of a name these agents give no server beside: unchanged."""
+    policy = tool_policy.parse(json.dumps(DOTTED))
+    met = tool_policy.met_mcp
+    for server in ("my.srv", "my_srv", "my srv"):
+        assert met(policy, server, "query") is None, server
+    assert met(policy, "my.srv", "query", given=True) is None
+    assert met(policy, "my_srv", "query", given=True).rule == "policy.mcp_unlisted"
+    assert tool_policy.met_mcp_name(policy, "mcp__my_srv__query") is None
+
+
 def test_where_an_ask_does_not_reach_the_person_a_rule_that_asks_refuses_and_says_so():
     ask = tool_policy.Met("ask", "policy.mcp_unlisted")
     decision, reason, _, findings, escalated = policy_hook.ruling([("org", ask)], unattended=False, asks=False)

@@ -285,7 +285,7 @@ def _rules_for_server_tool(name: str, args, payload: dict) -> dict | None:
         names = mcp_cuts(name)
 
     def judged(unattended: bool):
-        return policy_hook.answer_mcp(names, unattended=unattended, fold=written)
+        return policy_hook.answer_mcp(names, unattended=unattended, fold=written, given=written)
 
     # `force_ask` is put to the person for these calls as for a command (agy 1.6.0), and is run unasked
     # only where `_nobody_asks` says so: there the rule that asks refuses.

@@ -211,13 +211,14 @@ def ruling(met: list, *, unattended: bool, never_ask: bool = False, korean: bool
             ("Boxdawn guard: " + " · ".join(dict.fromkeys(notes))) if notes else None, findings, escalated)
 
 
-def answer_mcp(names, *, unattended: bool, asks: bool = True, fold: bool = False, env=None, home: str | None = None,
-               platform: str | None = None, other_home: str | None = None):
+def answer_mcp(names, *, unattended: bool, asks: bool = True, fold: bool = False, given: bool = False, env=None,
+               home: str | None = None, platform: str | None = None, other_home: str | None = None):
     """`ruling` for a call to a connected server's tool in an agent that is not Claude Code, or None: no
     rule file anywhere, or none says anything about it. `names`: the (server, tool) pairs the call may
     be, each asked and the strongest standing; None or empty when which server cannot be told, which
     meets the strongest thing each file says about any. `fold`: the names are the model's own writing
-    (`tool_policy.met_mcp`). Never `never_ask`: that is Claude Code's."""
+    (`tool_policy.met_mcp`); `given`: the server's name is given beside the call, not cut from a tool's
+    name (the same). Never `never_ask`: that is Claude Code's."""
     from boxdawn_guard.tool_policy import met_mcp, met_mcp_any, strongest
     env = os.environ if env is None else env
     home, other_home = _homes(home, other_home)
@@ -231,7 +232,8 @@ def answer_mcp(names, *, unattended: bool, asks: bool = True, fold: bool = False
         elif not names:
             found = met_mcp_any(rules.policy)
         else:
-            found = strongest(*(met_mcp(rules.policy, server, tool, fold=fold) for server, tool in names))
+            found = strongest(*(met_mcp(rules.policy, server, tool, fold=fold, given=given)
+                                for server, tool in names))
         if found is not None:
             met.append((rules.whose, found))
     return ruling(met, unattended=unattended, korean=_korean(env), asks=asks)
