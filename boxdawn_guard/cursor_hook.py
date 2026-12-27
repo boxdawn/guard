@@ -261,6 +261,9 @@ def decide(payload: dict) -> dict:
     global _went_on
     _went_on = False
     event = payload.get("hook_event_name")
+    if not isinstance(event, str) or not event.strip():
+        # Which line of the hooks file this came by is not known, so it may be the one for a command.
+        return _answer("deny", "Boxdawn guard: Grok Build did not say which event this is; refusing")
     if event not in ("beforeShellExecution", "beforeReadFile"):
         return _answer("allow")
     project = _project(payload)

@@ -152,6 +152,17 @@ def test_another_event_is_let_through():
     assert cursor_hook.decide({**_common("afterFileEdit", ["/C:/work/proj"])}) == {"permission": "allow"}
 
 
+@pytest.mark.parametrize("event", [None, 3, ["beforeShellExecution"], "", "  "])
+def test_an_input_that_does_not_say_which_event_it_is_is_refused(event, monkeypatch, capsys):
+    """It may have come by the line for a command: what is in it is not judged, and it is not let through."""
+    payload = _shell("rm -rf ~")
+    payload["hook_event_name"] = event
+    assert cursor_hook.decide(payload)["permission"] == "deny"
+    del payload["hook_event_name"]
+    out = _run(monkeypatch, capsys, json.dumps(payload))
+    assert out["permission"] == "deny" and "which event" in out["agent_message"] + out.get("user_message", "")
+
+
 @pytest.mark.parametrize("root, want", [
     ("/C:/Users/me/proj", "C:/Users/me/proj"),
     ("/c:/Users/me/proj", "c:/Users/me/proj"),
