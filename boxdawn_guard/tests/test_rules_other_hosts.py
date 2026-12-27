@@ -32,10 +32,10 @@ def expected(file: str, call: str, asks: bool) -> str:
 
 
 def test_the_table_has_the_numbers_written_down_before_the_code():
-    with_asks = [expected(f, c, asks) for f in FILES for c in CALLS for asks in (True, False)]
-    assert (with_asks.count("-"), with_asks.count("a"), with_asks.count("d")) == (20, 14, 22)   # Antigravity: 56
+    with_asks = [expected(f, c, True) for f in FILES for c in CALLS]
+    assert (with_asks.count("-"), with_asks.count("a"), with_asks.count("d")) == (10, 14, 4)    # where an ask is put
     without = [expected(f, c, False) for f in FILES for c in CALLS]
-    assert (without.count("-"), without.count("a"), without.count("d")) == (10, 0, 18)          # per mode, no ask
+    assert (without.count("-"), without.count("a"), without.count("d")) == (10, 0, 18)          # Antigravity: 28
 
 
 @pytest.fixture
@@ -79,12 +79,13 @@ def test_antigravity_answers_as_the_table_says(rules, monkeypatch, file, call, p
     rules(file)
     monkeypatch.setattr(agy_hook, "_nobody_asks", lambda cwd: not present)
     out = agy_hook.decide(AGY_CALLS[call])
-    want = AGY_SAYS[expected(file, call, present)]
+    want = AGY_SAYS[expected(file, call, present)]   # with nobody there to approve, a rule that asks refuses
     assert (out or {}).get("decision") == want, out
     if out is not None:
         assert set(out) == {"decision", "reason"} and out["reason"].startswith("Boxdawn guard: ")
         assert NOTE not in out["reason"]                       # the model reads this text
         assert ("nobody is present" in out["reason"]) == (want == "deny" and expected(file, call, True) == "a")
+        assert policy_hook.CANNOT_ASK not in out["reason"]
 
 
 @pytest.mark.parametrize("args", [
@@ -101,7 +102,7 @@ def test_antigravity_names_that_are_not_there_meet_the_strongest_thing_a_file_sa
         assert agy_hook.decide(payload)["decision"] == "deny"
 
 
-@pytest.mark.parametrize("server", ["Prod-DB", "PROD-DB", " prod-db", "prod-db ", "Prod-Db\t"])
+@pytest.mark.parametrize("server", ["Prod-DB", "PROD-DB", " prod-db", "prod-db ", "Prod-Db\t", "prod_db", "PROD_DB "])
 def test_antigravity_a_name_the_model_wrote_another_way_meets_the_rule_and_is_not_the_known_server(rules, monkeypatch, server):
     monkeypatch.setattr(agy_hook, "_nobody_asks", lambda cwd: False)
     rules("F2")
@@ -109,12 +110,12 @@ def test_antigravity_a_name_the_model_wrote_another_way_meets_the_rule_and_is_no
     assert agy_hook.decide(agy(ServerName="prod-dbx", ToolName="query")) is None
 
 
-@pytest.mark.parametrize("server", ["GitHub", "GITHUB", " github", "github "])
+@pytest.mark.parametrize("server", ["GitHub", "GITHUB", " github", "github ", "git_hub", "git-hub"])
 def test_antigravity_a_known_server_is_known_letter_for_letter(rules, monkeypatch, server):
     monkeypatch.setattr(agy_hook, "_nobody_asks", lambda cwd: False)
     rules("F1")
     assert agy_hook.decide(agy(ServerName="github", ToolName="list")) is None
-    assert agy_hook.decide(agy(ServerName=server, ToolName="list"))["decision"] == "force_ask"
+    assert agy_hook.decide(agy(ServerName=server, ToolName="list"))["decision"] == "force_ask"   # not among the known
 
 
 def test_antigravity_a_tool_named_with_its_server_is_every_server_the_name_may_be(rules, monkeypatch):
@@ -144,6 +145,41 @@ def test_antigravity_who_is_present_is_looked_for_only_when_a_rule_asks(rules, m
     assert agy_hook.decide(AGY_CALLS["C3"])["decision"] == "force_ask" and looked == ["/work/proj"]
 
 
+TOOL_RULE = {"v": 1, "mcp": {"rules": [{"server": "prod-db", "tool": "drop_*", "level": "deny"}]}}
+
+
+@pytest.mark.parametrize("tool", ["drop_table", "Drop_Table", "drop-table", "DROP-TABLE ", " drop_all"])
+def test_antigravity_a_tools_name_the_model_wrote_another_way_meets_the_tools_rule(rules, monkeypatch, tool):
+    """agy passes the tool's name on to the server as the model wrote it (1.6.0)."""
+    monkeypatch.setitem(FILES, "T", (None, TOOL_RULE))
+    monkeypatch.setattr(agy_hook, "_nobody_asks", lambda cwd: False)
+    rules("T")
+    assert agy_hook.decide(agy(ServerName="prod-db", ToolName=tool))["decision"] == "deny"
+    assert agy_hook.decide(agy(ServerName="prod-db", ToolName="select")) is None
+
+
+@pytest.mark.parametrize("name", ["list_resources", "read_resource"])
+def test_antigravity_a_servers_resources_meet_the_rules_for_the_server(rules, monkeypatch, name):
+    monkeypatch.setattr(agy_hook, "_nobody_asks", lambda cwd: False)
+    monkeypatch.setitem(FILES, "T", (None, TOOL_RULE))
+    rules("F2")
+    assert agy_hook.decide(agy(name, ServerName="prod-db", Uri="x://y"))["decision"] == "deny"
+    assert agy_hook.decide(agy(name, ServerName="Prod_DB"))["decision"] == "deny"
+    assert agy_hook.decide(agy(name, ServerName="github")) is None
+    assert agy_hook.decide(agy(name))["decision"] == "deny" and agy_hook.decide(agy(name, ServerName=""))["decision"] == "deny"
+
+
+@pytest.mark.parametrize("name", ["list_resources", "read_resource"])
+def test_antigravity_a_servers_resources_meet_the_known_servers_and_no_tools_rule(rules, monkeypatch, name):
+    monkeypatch.setattr(agy_hook, "_nobody_asks", lambda cwd: False)
+    monkeypatch.setitem(FILES, "T", (None, TOOL_RULE))
+    rules("T")
+    assert agy_hook.decide(agy(name, ServerName="prod-db")) is None        # the rule is for some of its tools
+    rules("F1")
+    assert agy_hook.decide(agy(name, ServerName="github")) is None
+    assert agy_hook.decide(agy(name, ServerName="other"))["decision"] == "force_ask"
+
+
 def test_antigravity_what_is_not_such_a_call_is_judged_as_before(rules, monkeypatch):
     rules("F4")
     monkeypatch.setattr(agy_hook, "_nobody_asks", lambda cwd: False)
@@ -167,17 +203,87 @@ def test_with_no_rule_file_a_servers_tool_loads_no_judging_code():
     assert done.stdout.strip() == "[]", done.stdout + done.stderr
 
 
+# ── Gemini CLI ───────────────────────────────────────────────────────────────
+
+def gemini(name, server=None, tool=None, **more):
+    payload = {"hook_event_name": "BeforeTool", "tool_name": name, "tool_input": {"sql": "select 1"}, "cwd": "/work/proj",
+               **more}
+    if server is not None:
+        payload["mcp_context"] = {"server_name": server, "tool_name": tool, "command": "npx", "args": ["x"]}
+    return payload
+
+
+GEMINI_CALLS = {"C1": gemini("mcp_prod-db_query", "prod-db", "query"), "C2": gemini("mcp_github_list", "github", "list"),
+                "C3": gemini("mcp_other_run", "other", "run"), "C4": gemini("mcp_x")}
+
+
+@pytest.mark.parametrize("file", list(FILES))
+@pytest.mark.parametrize("call", CALLS)
+def test_gemini_answers_as_the_table_says(rules, monkeypatch, file, call):
+    from boxdawn_guard import gemini_hook
+    rules(file)
+    monkeypatch.setattr(gemini_hook, "_nobody_there", lambda argv: pytest.fail("who is there is not looked for"))
+    out = gemini_hook.decide(GEMINI_CALLS[call])
+    want = {"-": None, "d": "deny"}[expected(file, call, False)]
+    assert (out or {}).get("decision") == want, out
+    if out is not None:
+        assert set(out) == {"decision", "reason"} and NOTE not in out["reason"]
+        assert (policy_hook.CANNOT_ASK in out["reason"]) == (expected(file, call, True) == "a")
+
+
+def test_gemini_what_it_says_of_the_call_is_the_call_whatever_the_name_is(rules):
+    from boxdawn_guard import gemini_hook
+    rules("F2")
+    # the name Gemini CLI makes: other characters `_`, the middle cut out past 63 characters, no second `mcp_`
+    for name in ("mcp_prod-db_query", "mcp_prod_db_run_a_query", "mcp_" + "a" * 26 + "..." + "b" * 30, "mcp_prod-db", "anything"):
+        assert gemini_hook.decide(gemini(name, "prod-db", "query"))["decision"] == "deny", name
+        assert gemini_hook.decide(gemini(name, "github", "query")) is None, name
+    # a name that looks like the refused server's, of a server that is not it
+    assert gemini_hook.decide(gemini("mcp_prod-db_query", "github", "prod-db_query")) is None
+
+
+@pytest.mark.parametrize("context", [{}, {"server_name": "prod-db"}, {"tool_name": "query"}, {"server_name": 3, "tool_name": "q"},
+                                     {"server_name": " ", "tool_name": "q"}, {"server_name": "prod-db", "tool_name": None}])
+def test_gemini_a_context_that_does_not_name_the_call_meets_the_strongest_thing_a_file_says(rules, context):
+    from boxdawn_guard import gemini_hook
+    rules("F2")
+    assert gemini_hook.decide({**gemini("mcp_github_list"), "mcp_context": context})["decision"] == "deny"
+
+
+def test_gemini_without_the_context_the_name_is_every_server_it_may_be(rules):
+    from boxdawn_guard import gemini_hook
+    rules("F2")
+    assert gemini_hook.decide(gemini("mcp_prod-db_query"))["decision"] == "deny"
+    assert gemini_hook.decide(gemini("mcp_github_list")) is None
+    assert gemini_hook.decide(gemini("mcp_" + "a" * 26 + "..." + "b" * 30))["decision"] == "deny"   # its middle cut out
+    assert gemini_hook.decide(gemini("mcp_x"))["decision"] == "deny"
+    for not_a_context in (None, "prod-db", ["github"]):
+        assert gemini_hook.decide({**gemini("mcp_github_list"), "mcp_context": not_a_context}) is None
+    rules("F1")   # known: github; `mcp_github_list_all` may be a tool of `github_list`
+    assert gemini_hook.decide(gemini("mcp_github_list")) is None
+    assert gemini_hook.decide(gemini("mcp_github_list_all"))["decision"] == "deny"
+    assert gemini_hook.decide(gemini("mcp_github_list_all", "github", "list_all")) is None
+
+
+def test_gemini_what_is_not_such_a_call_is_judged_as_before(rules):
+    from boxdawn_guard import gemini_hook
+    rules("F4")
+    assert gemini_hook.decide(gemini("web_fetch")) is None and gemini_hook.decide(gemini("google_web_search")) is None
+    assert gemini_hook.decide({**gemini("mcp_github_list", "github", "list"), "hook_event_name": "AfterTool"}) is None
+    assert gemini_hook.decide({**gemini("mcp_github_list"), "tool_name": 3})["decision"] == "deny"   # as before
+
+
 # ── the parts every agent's hook shares ──────────────────────────────────────
 
 def test_where_an_ask_does_not_reach_the_person_a_rule_that_asks_refuses_and_says_so():
     ask = tool_policy.Met("ask", "policy.mcp_unlisted")
-    decision, reason, _, findings, escalated = policy_hook.decided([("org", ask)], unattended=False, asks=False)
+    decision, reason, _, findings, escalated = policy_hook.ruling([("org", ask)], unattended=False, asks=False)
     assert (decision, escalated) == ("deny", True) and policy_hook.CANNOT_ASK in reason
     assert findings == (("policy.mcp_unlisted", "ask"),)
-    assert "물을 수 없어" in policy_hook.decided([("person", ask)], unattended=False, asks=False, korean=True)[1]
+    assert "닿는지 알 수 없어" in policy_hook.ruling([("person", ask)], unattended=False, asks=False, korean=True)[1]
     deny = tool_policy.Met("deny", "policy.mcp")
-    assert policy_hook.CANNOT_ASK not in policy_hook.decided([("person", deny)], unattended=False, asks=False)[1]
-    assert policy_hook.decided([("person", ask)], unattended=False)[0] == "ask"      # Claude Code: as it was
+    assert policy_hook.CANNOT_ASK not in policy_hook.ruling([("person", deny)], unattended=False, asks=False)[1]
+    assert policy_hook.ruling([("person", ask)], unattended=False)[0] == "ask"      # Claude Code: as it was
 
 
 def test_the_cuts_of_a_name_with_one_underscore():

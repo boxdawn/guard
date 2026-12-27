@@ -105,8 +105,10 @@ _SAID = {
 }
 _WHOSE = {"org": ("the organization's", "회사"), "person": ("your", "내")}
 _NOBODY_KO = "승인할 사람이 없습니다"
-CANNOT_ASK = "this agent cannot put the question to you, so a rule that asks refuses here"
-_CANNOT_ASK_KO = "이 도구에서는 물을 수 없어, 묻는 규칙이 여기서는 거절합니다"
+CANNOT_ASK = ("a question is not known to reach you in this agent, so a rule that asks refuses here; to let the "
+              "call through, change the rule file")
+_CANNOT_ASK_KO = ("이 도구에서는 물음이 사용자에게 닿는지 알 수 없어, 묻는 규칙이 여기서는 거절합니다. 호출을 "
+                  "통과시키려면 규칙 파일을 고치세요")
 _TOLD_KO = ("묻지 않기(`never_ask`)가 켜져 있어 거절했습니다. 다른 길로 돌아가지 말고, 무엇을 하려는지와 호출을 "
             "그대로 사용자에게 알리세요")
 
@@ -175,11 +177,11 @@ def judge(payload, files: list, *, never_ask: bool = False, korean: bool = False
         unattended = payload.get("permission_mode") in UNATTENDED_MODES
     else:
         return None
-    return decided([(rules.whose, found) for rules in files for found in [_met(rules, kind, payload)]
+    return ruling([(rules.whose, found) for rules in files for found in [_met(rules, kind, payload)]
                     if found is not None], unattended=unattended, never_ask=never_ask, korean=korean)
 
 
-def decided(met: list, *, unattended: bool, never_ask: bool = False, korean: bool = False, asks: bool = True):
+def ruling(met: list, *, unattended: bool, never_ask: bool = False, korean: bool = False, asks: bool = True):
     """`judge`'s answer for what each file said of a call (`met`: whose file, the `Met`), or None when no
     file said anything. Nothing here knows which agent is asking or how the call was written. `asks`:
     whether an ask reaches the person in that agent; where it does not, a rule that asks refuses."""
@@ -211,7 +213,7 @@ def decided(met: list, *, unattended: bool, never_ask: bool = False, korean: boo
 
 def answer_mcp(names, *, unattended: bool, asks: bool = True, fold: bool = False, env=None, home: str | None = None,
                platform: str | None = None, other_home: str | None = None):
-    """`decided` for a call to a connected server's tool in an agent that is not Claude Code, or None: no
+    """`ruling` for a call to a connected server's tool in an agent that is not Claude Code, or None: no
     rule file anywhere, or none says anything about it. `names`: the (server, tool) pairs the call may
     be, each asked and the strongest standing; None or empty when which server cannot be told, which
     meets the strongest thing each file says about any. `fold`: the names are the model's own writing
@@ -232,7 +234,7 @@ def answer_mcp(names, *, unattended: bool, asks: bool = True, fold: bool = False
             found = strongest(*(met_mcp(rules.policy, server, tool, fold=fold) for server, tool in names))
         if found is not None:
             met.append((rules.whose, found))
-    return decided(met, unattended=unattended, korean=_korean(env), asks=asks)
+    return ruling(met, unattended=unattended, korean=_korean(env), asks=asks)
 
 
 def _data_dir(env) -> str | None:
