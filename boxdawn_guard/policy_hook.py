@@ -220,6 +220,26 @@ def answer_mcp(names, *, unattended: bool, asks: bool = True, fold: bool = False
     (`tool_policy.met_mcp`); `given`: the server's name is given beside the call, not cut from a tool's
     name (the same). Never `never_ask`: that is Claude Code's."""
     from boxdawn_guard.tool_policy import met_mcp, met_mcp_any, strongest
+
+    def said(policy):
+        if not names:
+            return met_mcp_any(policy)
+        return strongest(*(met_mcp(policy, server, tool, fold=fold, given=given) for server, tool in names))
+    return _answer_each(said, unattended=unattended, asks=asks, env=env, home=home, platform=platform,
+                        other_home=other_home)
+
+
+def answer_web(url, *, unattended: bool, asks: bool = True, env=None, home: str | None = None,
+               platform: str | None = None, other_home: str | None = None):
+    """`ruling` for a fetch of `url` in an agent that is not Claude Code, or None (as `answer_mcp`). A
+    `url` that is not a text, or whose host cannot be told, meets the strongest thing each file says
+    about any host (`tool_policy.met_web`)."""
+    return _answer_each(lambda policy: met_web(policy, url), unattended=unattended, asks=asks, env=env, home=home,
+                        platform=platform, other_home=other_home)
+
+
+def _answer_each(said, *, unattended: bool, asks: bool, env, home, platform, other_home):
+    """`ruling` for what each rule file says of a call: `said(policy)` is the `Met` of one file, or None."""
     env = os.environ if env is None else env
     home, other_home = _homes(home, other_home)
     files = policy_files.found(env, home, platform=platform or sys.platform, other_home=other_home)
@@ -229,11 +249,8 @@ def answer_mcp(names, *, unattended: bool, asks: bool = True, fold: bool = False
             found = Met("ask", FILE_UNREADABLE, rules.why)
         elif rules.state != policy_files.READ or rules.policy is None:
             continue
-        elif not names:
-            found = met_mcp_any(rules.policy)
         else:
-            found = strongest(*(met_mcp(rules.policy, server, tool, fold=fold, given=given)
-                                for server, tool in names))
+            found = said(rules.policy)
         if found is not None:
             met.append((rules.whose, found))
     return ruling(met, unattended=unattended, korean=_korean(env), asks=asks)

@@ -6,6 +6,8 @@ program once per command with `{"host": "opencode", "api": 1|2, "kind": "shell"|
 "reason": ...}` stops the call, `{"decision": "ask", "reason": ...}` asks the person,
 `{"decision": "allow", "command": ...}` runs the command rewritten, and no answer lets it run. Anything else, a failure
 to start, an exit code other than 0 or 30 seconds without an answer stops the call (the plugin).
+The person's and the org's rule files (`tool_policy`) are asked with `"kind": "rules"` (`_decide_rules`),
+and where they are with `"kind": "rule-places"` (`_rule_places`).
 
 As read in OpenCode 2.4.5 (`@opencode/cli`, "api 2") and 1.19.6 (`opencode-ai`, "api 1"), and
 measured with both on Windows and Linux against a stand-in model (12-07, 12-08):
@@ -196,10 +198,55 @@ def _decide_runs_later(files: list[str], api: int, cwd: str, home: str) -> dict 
     return None
 
 
+def _rule_places() -> dict:
+    """Where the person's and the org's rule files (`tool_policy`) are, for the plugin: it looks whether
+    one is there before it asks this program about a server's tool or a fetch, so that a machine with no
+    rule file pays no process at those calls. `always`: a file is named (the org's own setting), and one
+    that is named and not there is still asked about."""
+    from boxdawn_guard import policy_files, policy_hook
+    home, other_home = policy_hook._homes(None, None)
+    places = policy_files.places(os.environ, home, platform=sys.platform, other_home=other_home)
+    return {"places": [path for path, _, _ in places if path], "always": any(named for _, _, named in places)}
+
+
+def _decide_rules(payload: dict) -> dict | None:
+    """The person's and the org's rule files for a call to a connected server's tool (`mcp`) or a fetch
+    (`web`). No judging code is loaded: these are not commands.
+
+    `mcp`: `{"server": the name OpenCode 2 has the server under (`info.options.namespace`), "tools": the
+    tool's name as the server has it and as OpenCode writes it}`; anything else is a call whose server
+    cannot be told, which meets the strongest thing a file says about any. The server's name is given
+    beside the call, as Gemini CLI's is (`tool_policy.met_mcp`, `given`): a known server is that name
+    only. OpenCode writes other characters of a server's name as `_`, so `my.srv` among the known
+    servers is not the server it has as `my_srv`; a rule is met either way.
+
+    A rule that asks refuses, as in Gemini CLI: setting a permission to ask is run without a person by
+    `run --auto` (measured, 2.6.7), and the plugin's own question was not seen on a screen for these
+    calls. The rule's note is not passed on: the model reads this text."""
+    from boxdawn_guard import policy_hook
+    if "mcp" in payload:
+        mcp, names = payload["mcp"], None
+        if isinstance(mcp, dict):
+            server, tools = mcp.get("server"), mcp.get("tools")
+            if isinstance(server, str) and server.strip() and isinstance(tools, list) and tools \
+                    and all(isinstance(t, str) and t.strip() for t in tools):
+                names = [(server, tool) for tool in tools]
+        said = policy_hook.answer_mcp(names, unattended=False, asks=False, given=True)
+    elif "web" in payload:
+        said = policy_hook.answer_web(payload["web"], unattended=False, asks=False)
+    else:
+        return _deny(_CANNOT_READ)
+    return None if said is None else _deny(said[1])
+
+
 def decide(payload: dict) -> dict | None:
     if payload.get("host") != "opencode":
         return _deny(_CANNOT_READ)
     api, kind = payload.get("api"), payload.get("kind")
+    if api in (1, 2) and kind == "rule-places":
+        return _rule_places()
+    if api in (1, 2) and kind == "rules":
+        return _decide_rules(payload)
     if api not in (1, 2) or kind not in ("shell", "automation", "edit"):
         return _deny(_CANNOT_READ)
     if kind == "edit":

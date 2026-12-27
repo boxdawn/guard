@@ -47,9 +47,11 @@ def rules(tmp_path, monkeypatch):
     env = {"CLAUDE_PLUGIN_OPTION_LANGUAGE": "English"}
     whole = policy_hook.answer_mcp
     monkeypatch.setattr(policy_hook, "answer_mcp", functools.partial(whole, env=env, home=str(home), platform="linux"))
+    monkeypatch.setattr(policy_hook, "answer_web",
+                        functools.partial(policy_hook.answer_web, env=env, home=str(home), platform="linux"))
 
-    def put(file: str):
-        of_org, of_person = FILES[file]
+    def put(file):
+        of_org, of_person = FILES[file] if isinstance(file, str) else file
         if of_org is not None:
             org.write_text(json.dumps(of_org), encoding="utf-8")
             env[policy_files.ORG_ENV] = str(org)
@@ -324,6 +326,130 @@ def test_the_cuts_of_a_name_with_one_underscore():
     for name in ("mcp_", "mcp_a", "mcp_a_", "mcp__a", "mcp_" + "_".join("abcdefghij"), "mcp_a_" + "b" * 300, "a_b", 3, None):
         assert tool_policy.mcp_cuts(name) is None or name == "mcp__a", name
     assert tool_policy.mcp_cuts("mcp__a") is None
+
+
+# ── OpenCode ─────────────────────────────────────────────────────────────────
+# What the plugin sends (`plugin-opencode/index.js`): in 2 the server as OpenCode has it and the tool's two
+# names; `None` for a call whose server cannot be told. No ask reaches the person: the table's `a` is `d`.
+
+def opencode(**what):
+    return {"host": "opencode", "api": 2, "kind": "rules", **what}
+
+
+OPENCODE_CALLS = {"C1": opencode(mcp={"server": "prod-db", "tools": ["query"]}),
+                  "C2": opencode(mcp={"server": "github", "tools": ["list"]}),
+                  "C3": opencode(mcp={"server": "other", "tools": ["run"]}),
+                  "C4": opencode(mcp=None)}
+WEB = {"v": 1, "web": {"known": ["good.example"], "unlisted": "ask", "rules": [{"host": "evil.example", "level": "deny"}]}}
+
+
+@pytest.mark.parametrize("file", list(FILES))
+@pytest.mark.parametrize("call", CALLS)
+def test_opencode_answers_as_the_table_says(rules, file, call):
+    from boxdawn_guard import opencode_hook
+    rules(file)
+    out = opencode_hook.decide(OPENCODE_CALLS[call])
+    want = expected(file, call, False)
+    assert (out is None) == (want == "-"), out
+    if out is not None:
+        assert out["decision"] == "deny" and set(out) == {"decision", "reason"} and NOTE not in out["reason"]
+        assert (policy_hook.CANNOT_ASK in out["reason"]) == (expected(file, call, True) == "a")
+
+
+@pytest.mark.parametrize("mcp", [
+    None, {}, "prod-db", ["prod-db", "query"], {"server": "prod-db"}, {"server": "prod-db", "tools": []},
+    {"server": "prod-db", "tools": "query"}, {"server": "prod-db", "tools": ["query", 3]}, {"server": "", "tools": ["q"]},
+    {"server": " ", "tools": ["q"]}, {"server": ["prod-db"], "tools": ["q"]}, {"server": "prod-db", "tools": [""]},
+])
+def test_opencode_a_call_whose_server_cannot_be_told_meets_the_strongest_thing_a_file_says(rules, mcp):
+    from boxdawn_guard import opencode_hook
+    rules("F2")
+    assert opencode_hook.decide(opencode(mcp=mcp))["decision"] == "deny"
+
+
+def test_opencode_a_call_whose_server_cannot_be_told_meets_no_rule_about_fetching(rules):
+    from boxdawn_guard import opencode_hook
+    rules((None, WEB))
+    assert opencode_hook.decide(opencode(mcp=None)) is None
+
+
+def test_opencode_the_name_it_has_a_server_under_is_not_the_known_server_written_another_way(rules):
+    from boxdawn_guard import opencode_hook
+    rules((None, {"v": 1, "mcp": {"known": ["my.srv", "git_hub"], "unlisted": "ask",
+                                  "rules": [{"server": "a.b", "tool": "drop_table_x", "level": "deny"}]}}))
+    assert opencode_hook.decide(opencode(mcp={"server": "git_hub", "tools": ["query"]})) is None
+    assert opencode_hook.decide(opencode(mcp={"server": "my_srv", "tools": ["query"]}))["decision"] == "deny"   # unlisted
+    assert opencode_hook.decide(opencode(mcp={"server": "git-hub", "tools": ["query"]}))["decision"] == "deny"
+    # a rule is met by either writing of the server, and by either name of the tool
+    said = opencode_hook.decide(opencode(mcp={"server": "a_b", "tools": ["drop.table x", "drop_table_x"]}))
+    assert said["decision"] == "deny" and policy_hook.CANNOT_ASK not in said["reason"]
+
+
+@pytest.mark.parametrize("api", [1, 2])
+@pytest.mark.parametrize("url,want", [
+    ("https://evil.example/x", "d"), ("https://a.evil.example/", "d"), ("https://good.example/page", "-"),
+    ("https://other.example/", "d"),                       # unlisted asks: no ask reaches the person
+    ("ftp://good.example/", "d"), (None, "d"), (3, "d"), ("", "d"), ("https://good.example\\@evil.example/", "d"),
+])
+def test_opencode_a_fetch_meets_the_rules_about_hosts(rules, api, url, want):
+    from boxdawn_guard import opencode_hook
+    rules((None, WEB))
+    out = opencode_hook.decide({**opencode(web=url), "api": api})
+    assert (out is None) == (want == "-"), out
+    if out is not None:
+        assert out["decision"] == "deny"
+
+
+def test_opencode_a_fetch_meets_no_rule_about_servers_and_a_broken_file_refuses_both(rules):
+    from boxdawn_guard import opencode_hook
+    rules("F2")
+    assert opencode_hook.decide(opencode(web="https://evil.example/")) is None
+    rules("F4")
+    assert opencode_hook.decide(opencode(web="https://evil.example/"))["decision"] == "deny"
+    assert opencode_hook.decide(opencode(mcp={"server": "github", "tools": ["list"]}))["decision"] == "deny"
+
+
+@pytest.mark.parametrize("payload", [
+    opencode(), {**opencode(mcp=None), "api": 3}, {**opencode(mcp=None), "host": "x"}, {**opencode(mcp=None), "kind": "rule"},
+])
+def test_opencode_an_input_that_is_not_one_of_these_is_refused(rules, payload):
+    from boxdawn_guard import opencode_hook
+    assert opencode_hook.decide(payload)["decision"] == "deny"
+
+
+def test_opencode_is_told_where_the_rule_files_are(tmp_path, monkeypatch):
+    from boxdawn_guard import opencode_hook
+    home, other = str(tmp_path / "home"), str(tmp_path / "other")
+    monkeypatch.setattr(policy_hook, "_homes", lambda h, o: (home, other))
+    monkeypatch.delenv(policy_files.ORG_ENV, raising=False)
+    said = opencode_hook.decide({"host": "opencode", "api": 2, "kind": "rule-places"})
+    want = [p for p, _, _ in policy_files.places({}, home, platform=sys.platform, other_home=other) if p]
+    assert said == {"places": want, "always": False} and len(want) >= 2
+    assert all(p.endswith("policy.json") for p in want) and sum(p.startswith(str(tmp_path)) for p in want) == 2
+    monkeypatch.setenv(policy_files.ORG_ENV, str(tmp_path / "named.json"))
+    said = opencode_hook.decide({"host": "opencode", "api": 1, "kind": "rule-places"})
+    assert said["always"] is True and str(tmp_path / "named.json") in said["places"]
+
+
+def test_opencode_the_rules_load_no_judging_code():
+    code = ("import sys, os, tempfile, json\n"
+            "home = tempfile.mkdtemp()\n"
+            "os.environ['HOME'] = os.environ['USERPROFILE'] = home\n"
+            "os.environ.pop('BOXDAWN_GUARD_ORG_POLICY', None)\n"
+            "os.mkdir(os.path.join(home, '.boxdawn-guard'))\n"
+            "open(os.path.join(home, '.boxdawn-guard', 'policy.json'), 'w').write(json.dumps("
+            "{'v': 1, 'mcp': {'rules': [{'server': 'a', 'level': 'deny'}]}, 'web': {'unlisted': 'deny'}}))\n"
+            "from boxdawn_guard import opencode_hook, policy_hook\n"
+            "policy_hook.os_home = lambda: None\n"
+            "ask = lambda **what: opencode_hook.decide({'host': 'opencode', 'api': 2, 'kind': 'rules', **what})\n"
+            "assert ask(mcp={'server': 'a', 'tools': ['b']})['decision'] == 'deny'\n"
+            "assert ask(web='https://x.example/')['decision'] == 'deny'\n"
+            "assert opencode_hook.decide({'host': 'opencode', 'api': 2, 'kind': 'rule-places'})['places']\n"
+            "print(sorted(m for m in sys.modules if m in ('boxdawn_guard.command_guard', 'boxdawn_guard.command_hook', "
+            "'tree_sitter', 'boxdawn_guard.judgment_log')))\n")
+    import subprocess
+    done = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True)
+    assert done.stdout.strip() == "[]", done.stdout + done.stderr
 
 
 def test_folding_is_for_rules_alone_and_changes_nothing_where_it_is_not_asked_for():
