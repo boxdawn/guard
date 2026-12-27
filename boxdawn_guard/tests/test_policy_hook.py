@@ -462,7 +462,9 @@ def test_the_hook_answers_a_deeply_nested_input(place, tmp_path):
     put(person_file(home), DENIES)
     code, out, _ = run(["policy-hook"], DEEP, home, {"CLAUDE_PLUGIN_DATA": str(tmp_path / "data")})
     assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert [(line["decision"], line["findings"][0]["rule"]) for line in judgment_log.read(str(tmp_path / "data"))] == [
+    # Both lines, in whatever order: `read` orders them by the wall clock's second, and the two hooks are two
+    # processes, so a clock set back between them (seen under WSL) puts the second line first.
+    assert sorted((line["decision"], line["findings"][0]["rule"]) for line in judgment_log.read(str(tmp_path / "data"))) == [
         ("ask", "policy.input_unreadable"), ("deny", "policy.input_unreadable")]
 
 
