@@ -360,6 +360,50 @@ def test_cli_another_way_of_writing_it_changes_nothing(argv, tmp_path, capsys):
         assert not os.path.exists(policy_hosts.places(host, {}, str(tmp_path))[0])
 
 
+HOOKS_OFF = [({"hooksConfig": {"enabled": False}}, "hooksConfig.enabled"),
+             ({"hooksConfig": {"disabled": ["another", policy_hosts.NAME]}}, "hooksConfig.disabled"),
+             ({"hooksConfig": {"disabled": [policy_hosts._GEMINI_COMMAND]}}, "hooksConfig.disabled")]
+HOOKS_ON = [{}, {"hooksConfig": {}}, {"hooksConfig": {"enabled": True}}, {"hooksConfig": {"disabled": ["another"]}},
+            {"hooksConfig": {"disabled": policy_hosts.NAME}}, {"hooksConfig": "enabled"}, {"hooksConfig": None},
+            {"hooksConfig": {"enabled": None, "disabled": None}}]
+
+
+@pytest.mark.parametrize("theirs,setting", HOOKS_OFF)
+def test_cli_on_says_so_where_gemini_runs_no_hook_or_not_this_line(theirs, setting, tmp_path):
+    path, root = _install("gemini", tmp_path)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(theirs, f)
+    for added in ("was added to", "is already in"):
+        code, said = _run(["policy", "on", "--host", "gemini"], tmp_path)
+        assert code == 0 and added in said
+        assert f"But hooks are turned off there (`{setting}`): the line does nothing until they are on again." in said
+    assert policy_hosts.found("gemini", _read(path)) == [policy_hosts.line("gemini", root)]
+    assert {k: v for k, v in _read(path).items() if k != "hooks"} == theirs  # the setting is the person's: it stays
+    first, second = _state_lines(tmp_path)[0], _run(["policy"], tmp_path)[1].splitlines()
+    assert first == f"  In Gemini CLI: on in {path}"
+    assert f"    hooks are turned off there (`{setting}`): the line does nothing until they are on again" in second
+    code, said = _run(["policy", "off", "--host", "gemini"], tmp_path)
+    assert code == 0 and "turned off there" not in said and _read(path) == theirs
+
+
+@pytest.mark.parametrize("theirs", HOOKS_ON)
+def test_cli_on_says_nothing_of_hooks_where_they_are_not_turned_off(theirs, tmp_path):
+    path, _ = _install("gemini", tmp_path)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(theirs, f)
+    code, said = _run(["policy", "on", "--host", "gemini"], tmp_path)
+    assert code == 0 and "was added to" in said and "turned off there" not in said
+    assert "turned off there" not in _run(["policy"], tmp_path)[1]
+
+
+def test_nothing_is_said_of_hooks_turned_off_where_the_line_is_not_there_or_for_antigravity(tmp_path):
+    path, _ = _install("gemini", tmp_path)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"hooksConfig": {"enabled": False}}, f)
+    assert "turned off there" not in _run(["policy"], tmp_path)[1]
+    assert policy_hosts.hooks_off("antigravity", {"hooksConfig": {"enabled": False}}) is None
+
+
 # What `policy` says of the other agents.
 
 def _state_lines(home):

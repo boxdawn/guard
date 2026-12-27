@@ -124,6 +124,22 @@ def found(host: str, value: dict) -> list:
             for group in value.get("hooks", {}).get("BeforeTool", []) if any(_ours(h) for h in group.get("hooks", []))]
 
 
+def hooks_off(host: str, value: dict) -> str | None:
+    """The setting in `value` by which the agent runs no hook, or not this guard's line, or None. Gemini
+    CLI alone has one in this file; another file of its settings may say the same and is not read here."""
+    if host != "gemini":
+        return None
+    config = value.get("hooksConfig")
+    if not isinstance(config, dict):
+        return None
+    if config.get("enabled") is False:
+        return "hooksConfig.enabled"
+    turned_off = config.get("disabled")
+    if isinstance(turned_off, list) and any(name in (NAME, _GEMINI_COMMAND) for name in turned_off):
+        return "hooksConfig.disabled"
+    return None
+
+
 def differs(host: str, value: dict, root: str) -> bool:
     """Whether the line is there and is not the line `turn_on` writes."""
     there = found(host, value)

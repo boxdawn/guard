@@ -511,6 +511,9 @@ _HOST_GONE = ("If the plugin is removed, this line names a program that is gone 
               "`bdxguard policy off --host {0}` first.")
 
 
+_HOST_HOOKS_OFF = "hooks are turned off there (`{0}`): the line does nothing until they are on again"
+
+
 _NAME_TAKEN = ("a line that is not this guard's goes by the name this guard's line has there (`boxdawn-guard-rules`); "
                "give that line another name")
 
@@ -538,6 +541,9 @@ def _host_states(env, home: str, out) -> None:
         else:
             state = "on"
         out.write(f"  In {'Antigravity' if host == 'antigravity' else 'Gemini CLI'}: {state} in {path}\n")
+        off = value is not None and policy_hosts.found(host, value) and policy_hosts.hooks_off(host, value)
+        if off:
+            out.write(f"    {_HOST_HOOKS_OFF.format(off)}\n")
 
 
 def _host_cli(on: bool, host: str, env, home: str, out) -> int:
@@ -599,6 +605,9 @@ def _host_cli(on: bool, host: str, env, home: str, out) -> int:
                   "written again.\n")
     else:
         out.write(f"Boxdawn guard: the rules' hook line {'was added to' if changed else 'is already in'} {path}.\n")
+    off = policy_hosts.hooks_off(host, value)
+    if off:
+        out.write(f"But {_HOST_HOOKS_OFF.format(off)}.\n")
     out.write((f"An empty rule file was made: {person}\n" if made else f"Your rule file: {person}\n")
               + _HOST_SAYS[host] + "\n" + _HOST_GONE.format(host) + "\n")
     return 0
