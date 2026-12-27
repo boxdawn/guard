@@ -8185,9 +8185,14 @@ class _Judge:
     def _disk_tools(self, name: str, args: list[Value], depth: int) -> None:
         """A tool that erases a device or volume by a subcommand or an option (`disk_tools`): what erases
         a whole device is denied, what removes a key or a member or writes a table asks."""
-        said = disk_tools.judge(name, args)
-        if said:
-            self.flag(said[0], "destroy.by_design" if said[0] == "deny" else "disk.erase", said[1])
+        self._disk_said(disk_tools.judge(name, args))
+
+    def _disk_said(self, said) -> None:
+        """What `disk_tools` said, under the rule of its level."""
+        if said and said[0] == "deny":
+            self.flag("deny", "destroy.by_design", said[1])
+        elif said:
+            self.flag("ask", "disk.erase", said[1])
 
     def _diskpart(self, name: str, args: list[Value], depth: int) -> None:
         """Windows `diskpart` takes its commands from a script (`/s <file>`) or from its input. They are
@@ -8207,10 +8212,8 @@ class _Judge:
             if text and "\\" in text:  # `printf 'select disk 1\nclean\n' | diskpart`: also as printf writes it
                 texts.append(re.sub(r"\\[nr]", "\n", text))
         for text in texts:
-            said = (("ask", disk_tools.DISKPART_UNSEEN.format("diskpart")) if text is None
-                    else disk_tools.diskpart(text))
-            if said:
-                self.flag(said[0], "destroy.by_design" if said[0] == "deny" else "disk.erase", said[1])
+            self._disk_said(("ask", disk_tools.DISKPART_UNSEEN.format("diskpart")) if text is None
+                            else disk_tools.diskpart(text))
 
     def _security(self, name: str, args: list[Value], depth: int) -> None:
         """macOS `security delete-keychain` removes keychain files. A path that does not start
