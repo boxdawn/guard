@@ -115,13 +115,21 @@ def test_a_lock_file_that_cannot_be_opened_says_so(project):
 
 
 def test_a_long_record_lists_quickly(project, capsys):
+    # By two lengths, in turn and the faster of two, not by a number of seconds (16,000 rows took 0.5 of a
+    # 2-second bound on one Windows machine): eight times the rows take six to ten times the time, where each
+    # row going back over all the others would take 64.
     store = _store(project)
     os.makedirs(store.root, exist_ok=True)
     now = time.time()
-    with open(store.log, "w", encoding="utf-8") as f:
-        for i in range(1, 16001):
-            f.write(json.dumps({"at": now, "n": i, "commit": "a" * 40, "tree": "b" * 40, "before": f"echo {i}"}) + "\n")
-    started = time.perf_counter()
-    assert undo._cli(["undo", "list", project]) == 0
-    assert time.perf_counter() - started < 2.0
-    assert "before: echo 16000" in capsys.readouterr().out
+    took = {2000: [], 16000: []}
+    for _ in range(2):
+        for rows in took:
+            with open(store.log, "w", encoding="utf-8") as f:
+                for i in range(1, rows + 1):
+                    f.write(json.dumps({"at": now, "n": i, "commit": "a" * 40, "tree": "b" * 40,
+                                        "before": f"echo {i}"}) + "\n")
+            started = time.perf_counter()
+            assert undo._cli(["undo", "list", project]) == 0
+            took[rows].append(time.perf_counter() - started)
+            assert f"before: echo {rows}" in capsys.readouterr().out
+    assert min(took[16000]) < 40 * max(min(took[2000]), 0.01), took

@@ -84,12 +84,19 @@ def test_a_script_reached_twice_on_the_line_is_read_once(project, command):
 
 
 def test_a_script_with_many_folder_changes_stays_within_its_time(project):
+    # By two lengths, in turn and the faster of two, not by a number of seconds (400 took 1.1 of a 4-second bound
+    # on one Windows machine): eight times the folder changes take four to five times the time (the reader's
+    # start is in both), where each one going back over all the others would take over thirty.
     import time
-    (project / "scripts" / "cd400.ps1").write_text(
-        "".join(f"Set-Location d{i}\n" for i in range(400)) + "Write-Host done\n", encoding="utf-8")
-    started = time.monotonic()
-    ps(project, r".\scripts\cd400.ps1")
-    assert time.monotonic() - started < 4
+    took = {50: [], 400: []}
+    for turn in "ab":
+        for n in took:
+            (project / "scripts" / f"cd{n}{turn}.ps1").write_text(
+                "".join(f"Set-Location d{i}\n" for i in range(n)) + "Write-Host done\n", encoding="utf-8")
+            started = time.perf_counter()
+            ps(project, rf".\scripts\cd{n}{turn}.ps1")
+            took[n].append(time.perf_counter() - started)
+    assert min(took[400]) < 16 * max(min(took[50]), 0.01), took
 
 
 @pytest.mark.parametrize("command", ["pwsh -File scripts/wipe.ps1", "powershell.exe -File scripts/wipe.ps1"])
