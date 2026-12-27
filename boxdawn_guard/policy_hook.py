@@ -550,7 +550,7 @@ def _host_cli(on: bool, host: str, env, home: str, out) -> int:
             out.write(f"Boxdawn guard: there was no rules' hook line in {path}.\n")
             return 0
         out.write(f"Boxdawn guard: taking the rules' hook line out of {path} ({_REWRITTEN}).\n")
-        wrong = _save_settings(path, value, form)
+        wrong = _save_settings(path, value, form, out)
         if wrong:
             out.write(f"Boxdawn guard: {path} was not changed: {wrong}.\n")
             return 1
@@ -570,7 +570,7 @@ def _host_cli(on: bool, host: str, env, home: str, out) -> int:
         if form[2]:
             out.write(f"Boxdawn guard: {'writing the rules\' hook line again in' if mended else 'adding the rules\' hook line to'} "
                       f"{path} ({_REWRITTEN}).\n")
-        wrong = _save_settings(path, value, form)
+        wrong = _save_settings(path, value, form, out)
         if wrong:
             out.write(f"Boxdawn guard: {path} was not changed: {wrong}.\n")
             return 1
