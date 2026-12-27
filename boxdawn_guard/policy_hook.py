@@ -335,6 +335,16 @@ def _ours(hook) -> bool:
     return not hook.get("args") and bool(_SHELL_FORM.search(hook["command"]))
 
 
+def _claude_form(value) -> str | None:
+    if not isinstance(value, dict):
+        return "it is not a JSON object"
+    hooks = value.get("hooks", {})
+    if not isinstance(hooks, dict) or not isinstance(hooks.get("PreToolUse", []), list) or not all(
+            isinstance(g, dict) and isinstance(g.get("hooks", []), list) for g in hooks.get("PreToolUse", [])):
+        return "its `hooks` are not in the form Claude Code reads"
+    return None
+
+
 class _Twice(ValueError):
     pass
 
@@ -357,9 +367,10 @@ def _written_at(path: str) -> str:
         return path
 
 
-def _load_settings(path: str):
+def _load_settings(path: str, wrong_form=_claude_form):
     """(settings, None, how the file was written), or (None, what is wrong, None). No file is empty settings.
-    How it was written: (whether a mark stood before the text, its line ends, whether there was a file)."""
+    How it was written: (whether a mark stood before the text, its line ends, whether there was a file).
+    `wrong_form`: why a value is not what the agent reads as this file, or None."""
     try:
         with open(path, "rb") as f:
             raw = f.read()
@@ -381,12 +392,9 @@ def _load_settings(path: str):
         if "Out of range float" in str(e):  # `1e999`: read as a number that JSON has no way to write
             return None, "it holds a number too large to be written again", None
         return None, "it is not JSON", None
-    if not isinstance(value, dict):
-        return None, "it is not a JSON object", None
-    hooks = value.get("hooks", {})
-    if not isinstance(hooks, dict) or not isinstance(hooks.get("PreToolUse", []), list) or not all(
-            isinstance(g, dict) and isinstance(g.get("hooks", []), list) for g in hooks.get("PreToolUse", [])):
-        return None, "its `hooks` are not in the form Claude Code reads", None
+    wrong = wrong_form(value)
+    if wrong:
+        return None, wrong, None
     return value, None, (raw.startswith(b"\xef\xbb\xbf"), "\r\n" if b"\r\n" in raw else "\n", True)
 
 
@@ -489,11 +497,105 @@ _HOOKS_OFF = "hooks are turned off there (`disableAllHooks`): the line does noth
 _REWRITTEN = "the file is written again, so its indentation and the way its numbers are written may change"
 
 
+_HOST_SAYS = {
+    "antigravity": "Antigravity sessions started from now on ask the rule files before a connected server's tool and "
+                   "before reading a server's resources. A rule that asks is put to you; with nobody there to approve, "
+                   "it refuses.",
+    "gemini": "Gemini CLI sessions started from now on ask the rule files before a connected server's tool. A rule "
+              "that asks refuses there: no question of a hook's is known to reach you in Gemini CLI. Reading a "
+              "server's resources is not asked about.",
+}
+_HOST_GONE = ("If the plugin is removed, this line names a program that is gone and the calls go on unasked: run "
+              "`bdxguard policy off --host {0}` first.")
+
+
+def _host_states(env, home: str, out) -> None:
+    """One line for each other agent this plugin is installed in, or whose settings hold the rules' line.
+    Nothing for an agent that is neither: a machine without it is told what it was told before."""
+    from boxdawn_guard import policy_hosts
+    for host in policy_hosts.HOSTS:
+        path, root, launcher = policy_hosts.places(host, env, home)
+        value, wrong, _ = _load_settings(path, lambda v, host=host: policy_hosts.wrong_form(host, v))
+        installed = os.path.isfile(launcher)
+        if value is None:
+            state = f"cannot be told ({wrong})"
+        elif not policy_hosts.found(host, value):
+            if not installed:
+                continue
+            state = f"off (`bdxguard policy on --host {host}` turns them on)"
+        elif not installed:
+            state = "on, but the plugin is not installed there: the line names a program that is gone, and the calls go on"
+        elif policy_hosts.differs(host, value, root):
+            state = f"on, not as `policy on --host {host}` writes it"
+        else:
+            state = "on"
+        out.write(f"  In {'Antigravity' if host == 'antigravity' else 'Gemini CLI'}: {state} in {path}\n")
+
+
+def _host_cli(on: bool, host: str, env, home: str, out) -> int:
+    """`policy on|off --host <agent>` (`policy_hosts`)."""
+    from boxdawn_guard import policy_hosts
+    if host not in policy_hosts.HOSTS:
+        print("usage: bdxguard policy on|off --host " + "|".join(policy_hosts.HOSTS), file=sys.stderr)
+        return 2
+    path, root, launcher = policy_hosts.places(host, env, home)
+    value, wrong, form = _load_settings(path, lambda v: policy_hosts.wrong_form(host, v))
+    if value is None:
+        out.write(f"Boxdawn guard: {path} was not changed: {wrong}.\n")
+        return 1
+    if not on:
+        if not policy_hosts.turn_off(host, value):
+            out.write(f"Boxdawn guard: there was no rules' hook line in {path}.\n")
+            return 0
+        out.write(f"Boxdawn guard: taking the rules' hook line out of {path} ({_REWRITTEN}).\n")
+        wrong = _save_settings(path, value, form)
+        if wrong:
+            out.write(f"Boxdawn guard: {path} was not changed: {wrong}.\n")
+            return 1
+        out.write("Boxdawn guard: the rules' hook line was taken out of " + path + ". The rule file stays.\n")
+        return 0
+    if not os.path.isfile(launcher):
+        out.write(f"Boxdawn guard: {path} was not changed: the plugin is not installed for this agent ({launcher} is "
+                  "not there), and the line would name a program that is not there.\n")
+        return 1
+    mended = policy_hosts.differs(host, value, root)
+    changed = policy_hosts.turn_on(host, value, root)
+    if changed:
+        if form[2]:
+            out.write(f"Boxdawn guard: {'writing the rules\' hook line again in' if mended else 'adding the rules\' hook line to'} "
+                      f"{path} ({_REWRITTEN}).\n")
+        wrong = _save_settings(path, value, form)
+        if wrong:
+            out.write(f"Boxdawn guard: {path} was not changed: {wrong}.\n")
+            return 1
+    person = policy_files.person_path(home)
+    made = False
+    if person and not os.path.exists(person):
+        try:
+            os.makedirs(os.path.dirname(person), exist_ok=True)
+            with open(person, "x", encoding="utf-8", newline="\n") as f:
+                f.write('{"v": 1}\n')
+            made = True
+        except OSError as e:
+            out.write(f"Boxdawn guard: the rule file {person} could not be made ({type(e).__name__}).\n")
+            return 1
+    if mended:
+        out.write(f"Boxdawn guard: the rules' hook line in {path} was not as `policy on --host {host}` writes it: it was "
+                  "written again.\n")
+    else:
+        out.write(f"Boxdawn guard: the rules' hook line {'was added to' if changed else 'is already in'} {path}.\n")
+    out.write((f"An empty rule file was made: {person}\n" if made else f"Your rule file: {person}\n")
+              + _HOST_SAYS[host] + "\n" + _HOST_GONE.format(host) + "\n")
+    return 0
+
+
 def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | None = None,
         exe: str | None = None, out=None, other_home: str | None = None) -> int:
     env = os.environ if env is None else env
     home, other_home = _homes(home, other_home)
     out = sys.stdout if out is None else out
+    if len(argv) == 4 and argv[:1] == ["policy"] and argv[1] in ("on", "off") and argv[2] == "--host":
+        return _host_cli(argv[1] == "on", argv[3], env, home, out)
     if argv not in (["policy"], ["policy", "on"], ["policy", "off"]):
         print("usage: bdxguard policy [on|off]", file=sys.stderr)
         return 2
@@ -517,6 +619,7 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
                     policy_files.BROKEN: f"cannot be used: {_plain(rules.why)}"}[rules.state]
             out.write(f"  {_WHOSE[rules.whose][0]} file {place}: {said}\n")
         out.write("  This hook does not get the plugin's `never_ask` setting: where a rule asks, you are asked.\n")
+        _host_states(env, home, out)
         return 0
     if settings is None:
         out.write(f"Boxdawn guard: {path} was not changed: {wrong}.\n")

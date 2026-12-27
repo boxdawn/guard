@@ -1,0 +1,279 @@
+"""`bdxguard policy on|off --host <agent>`: the rule files' hook line in a person's Antigravity or Gemini
+CLI settings. What is promised of a person's file: what was there stays, the line is there once, `off`
+takes out this guard's line alone, and a file the agent would not read is not touched."""
+import copy
+import io
+import json
+import os
+
+import pytest
+
+from boxdawn_guard import policy_hook, policy_hosts
+
+HOSTS = policy_hosts.HOSTS
+ROOT = "/h/plugin"
+
+# What a person may already have in the file, by agent: (name, value).
+THEIRS = {
+    "antigravity": [
+        ("empty", {}),
+        ("another plugin's hooks", {"other": {"PreToolUse": [{"matcher": "run_command", "hooks": [
+            {"type": "command", "command": "their-hook", "timeout": 5}]}]}}),
+        ("this plugin's own key", {"boxdawn-guard": {"PreToolUse": [{"matcher": "run_command", "hooks": [
+            {"type": "command", "command": "sh scripts/agy-hook", "timeout": 30}]}]}}),
+    ],
+    "gemini": [
+        ("empty", {}),
+        ("other settings", {"theme": "dark", "mcpServers": {"s": {"command": "x"}}}),
+        ("another hook", {"hooks": {"BeforeTool": [{"matcher": "^mcp_", "hooks": [
+            {"name": "theirs", "type": "command", "command": "their-hook"}]}], "AfterTool": []}}),
+        ("a hook with no name", {"hooks": {"BeforeTool": [{"hooks": [{"type": "command", "command": "x"}]}]}}),
+    ],
+}
+CASES = [(host, name, value) for host in HOSTS for name, value in THEIRS[host]]
+IDS = [f"{host}: {name}" for host, name, _ in CASES]
+
+
+@pytest.mark.parametrize("host,name,theirs", CASES, ids=IDS)
+def test_on_adds_the_line_and_keeps_what_was_there(host, name, theirs):
+    value = copy.deepcopy(theirs)
+    assert policy_hosts.turn_on(host, value, ROOT) is True
+    assert policy_hosts.found(host, value) == [policy_hosts.line(host, ROOT)]
+    assert not policy_hosts.differs(host, value, ROOT)
+    if host == "antigravity":
+        assert {k: v for k, v in value.items() if k != policy_hosts.NAME} == theirs
+    else:
+        assert {k: v for k, v in value.items() if k != "hooks"} == {k: v for k, v in theirs.items() if k != "hooks"}
+        before = theirs.get("hooks", {}).get("BeforeTool", [])
+        assert value["hooks"]["BeforeTool"][:len(before)] == before
+        assert {k: v for k, v in value["hooks"].items() if k != "BeforeTool"} == {
+            k: v for k, v in theirs.get("hooks", {}).items() if k != "BeforeTool"}
+
+
+@pytest.mark.parametrize("host,name,theirs", CASES, ids=IDS)
+def test_on_twice_is_one_line(host, name, theirs):
+    value = copy.deepcopy(theirs)
+    policy_hosts.turn_on(host, value, ROOT)
+    once = copy.deepcopy(value)
+    assert policy_hosts.turn_on(host, value, ROOT) is False
+    assert value == once and len(policy_hosts.found(host, value)) == 1
+
+
+@pytest.mark.parametrize("host,name,theirs", CASES, ids=IDS)
+def test_on_then_off_is_the_file_as_it_was(host, name, theirs):
+    value = copy.deepcopy(theirs)
+    policy_hosts.turn_on(host, value, ROOT)
+    assert policy_hosts.turn_off(host, value) is True
+    assert value == theirs
+    assert policy_hosts.turn_off(host, value) is False and value == theirs
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_a_line_that_is_not_as_written_is_written_again_once(host):
+    value = {}
+    policy_hosts.turn_on(host, value, "/h/an-old-place")
+    assert policy_hosts.differs(host, value, ROOT)
+    assert policy_hosts.turn_on(host, value, ROOT) is True
+    assert policy_hosts.found(host, value) == [policy_hosts.line(host, ROOT)]
+
+
+def test_gemini_line_in_a_group_with_another_hook_leaves_the_other():
+    ours = policy_hosts.line("gemini", ROOT)["hooks"][0]
+    theirs = {"name": "theirs", "type": "command", "command": "x"}
+    value = {"hooks": {"BeforeTool": [{"matcher": "^mcp_", "hooks": [theirs, ours]}]}}
+    assert policy_hosts.turn_off("gemini", value) is True
+    assert value == {"hooks": {"BeforeTool": [{"matcher": "^mcp_", "hooks": [theirs]}]}}
+
+
+def test_gemini_line_there_twice_becomes_one():
+    value = {"hooks": {"BeforeTool": [policy_hosts.line("gemini", ROOT), policy_hosts.line("gemini", ROOT)]}}
+    assert policy_hosts.differs("gemini", value, ROOT)
+    assert policy_hosts.turn_on("gemini", value, ROOT) is True
+    assert value["hooks"]["BeforeTool"] == [policy_hosts.line("gemini", ROOT)]
+
+
+@pytest.mark.parametrize("host,value", [
+    ("antigravity", []), ("antigravity", {"other": []}), ("antigravity", {"other": "x"}),
+    ("gemini", []), ("gemini", {"hooks": []}), ("gemini", {"hooks": {"BeforeTool": {}}}),
+    ("gemini", {"hooks": {"BeforeTool": ["x"]}}), ("gemini", {"hooks": {"BeforeTool": [{"hooks": {}}]}}),
+])
+def test_a_file_the_agent_would_not_read_is_said_to_be_wrong(host, value):
+    assert policy_hosts.wrong_form(host, value)
+
+
+@pytest.mark.parametrize("host,name,theirs", CASES, ids=IDS)
+def test_what_a_person_has_is_in_the_form_the_agent_reads(host, name, theirs):
+    assert policy_hosts.wrong_form(host, theirs) is None
+
+
+# The line itself.
+
+def test_antigravity_line_names_the_launcher_both_ways_and_the_three_calls():
+    group, = policy_hosts.line("antigravity", "C:\\Users\\u\\.gemini\\config\\plugins\\boxdawn-guard")["PreToolUse"]
+    assert group["matcher"].split("|") == ["call_mcp_tool", "list_resources", "read_resource", "mcp_.*"]
+    hook, = group["hooks"]
+    assert hook == {"type": "command", "timeout": 30,
+                    "command": 'sh "C:/Users/u/.gemini/config/plugins/boxdawn-guard/scripts/agy-hook" || '
+                               '"C:\\Users\\u\\.gemini\\config\\plugins\\boxdawn-guard\\scripts\\agy-hook.cmd"'}
+
+
+def test_gemini_line_is_the_extensions_own_line_with_the_place_written_out():
+    """The command and its environment are those of the line the extension ships, so that what holds for
+    that line (a refusal when the program gives no answer, nothing taken from the environment) holds here."""
+    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    with open(os.path.join(here, "plugin-gemini", "hooks", "hooks.json"), encoding="utf-8") as f:
+        shipped, = json.load(f)["hooks"]["BeforeTool"][0]["hooks"]
+    group = policy_hosts.line("gemini", "/h/.gemini/extensions/boxdawn-guard")
+    hook, = group["hooks"]
+    assert group["matcher"] == "^mcp_"
+    assert hook["command"] == shipped["command"] and hook["timeout"] == shipped["timeout"] == 30000
+    assert hook["type"] == shipped["type"] and hook["name"] == policy_hosts.NAME != shipped["name"]
+    assert hook["env"] == {**shipped["env"], "BDX_GEMINI_EXT": "/h/.gemini/extensions/boxdawn-guard"}
+    assert "${" not in json.dumps(hook)
+
+
+def test_places(tmp_path):
+    home = str(tmp_path)
+    path, root, launcher = policy_hosts.places("antigravity", {}, home)
+    assert path == os.path.join(home, ".gemini", "config", "hooks.json")
+    assert launcher == os.path.join(home, ".gemini", "config", "plugins", "boxdawn-guard", "scripts", "agy-hook")
+    path, root, launcher = policy_hosts.places("gemini", {}, home)
+    assert path == os.path.join(home, ".gemini", "settings.json")
+    assert launcher == os.path.join(home, ".gemini", "extensions", "boxdawn-guard", "scripts", "gemini-hook.js")
+    path, root, _ = policy_hosts.places("gemini", {"GEMINI_CLI_HOME": "/elsewhere"}, home)
+    assert path == os.path.join("/elsewhere", ".gemini", "settings.json")
+    assert root == os.path.join("/elsewhere", ".gemini", "extensions", "boxdawn-guard")
+
+
+# The command, on files.
+
+def _run(argv, home, env=None):
+    out = io.StringIO()
+    code = policy_hook.cli(argv, env=env or {}, home=str(home), platform="linux", out=out, other_home=str(home))
+    return code, out.getvalue()
+
+
+def _install(host, home):
+    path, root, launcher = policy_hosts.places(host, {}, str(home))
+    os.makedirs(os.path.dirname(launcher), exist_ok=True)
+    with open(launcher, "w", encoding="utf-8") as f:
+        f.write("")
+    return path, root
+
+
+def _read(path):
+    with open(path, encoding="utf-8-sig") as f:
+        return json.load(f)
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_cli_on_writes_the_line_and_off_takes_it_out(host, tmp_path):
+    path, root = _install(host, tmp_path)
+    theirs = THEIRS[host][1][1]
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(theirs, f)
+    code, said = _run(["policy", "on", "--host", host], tmp_path)
+    assert code == 0 and "was added to" in said and f"policy off --host {host}" in said
+    assert policy_hosts.found(host, _read(path)) == [policy_hosts.line(host, root)]
+    assert os.path.isfile(os.path.join(str(tmp_path), ".boxdawn-guard", "policy.json"))
+    code, said = _run(["policy", "on", "--host", host], tmp_path)
+    assert code == 0 and "is already in" in said
+    assert len(policy_hosts.found(host, _read(path))) == 1
+    code, said = _run(["policy", "off", "--host", host], tmp_path)
+    assert code == 0 and "taken out" in said and _read(path) == theirs
+    code, said = _run(["policy", "off", "--host", host], tmp_path)
+    assert code == 0 and "there was no" in said and _read(path) == theirs
+    assert os.path.isfile(os.path.join(str(tmp_path), ".boxdawn-guard", "policy.json"))
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_cli_on_makes_the_file_where_there_is_none(host, tmp_path):
+    path, root = _install(host, tmp_path)
+    assert _run(["policy", "on", "--host", host], tmp_path)[0] == 0
+    assert policy_hosts.found(host, _read(path)) == [policy_hosts.line(host, root)]
+
+
+@pytest.mark.parametrize("host", HOSTS)
+@pytest.mark.parametrize("text", ["{not json", "[]", '{"hooks": []}', '{"other": 3}'])
+@pytest.mark.parametrize("turn", ["on", "off"])
+def test_cli_does_not_touch_a_file_the_agent_would_not_read(host, text, turn, tmp_path):
+    path, _ = _install(host, tmp_path)
+    try:
+        wrong = policy_hosts.wrong_form(host, json.loads(text))
+    except ValueError:
+        wrong = "it is not JSON"
+    if not wrong:
+        pytest.skip("this agent reads that")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    code, said = _run(["policy", turn, "--host", host], tmp_path)
+    assert code == 1 and "was not changed" in said and wrong in said
+    with open(path, encoding="utf-8") as f:
+        assert f.read() == text
+    assert not [n for n in os.listdir(os.path.dirname(path)) if n.endswith(".tmp")]
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_cli_on_without_the_plugin_writes_nothing(host, tmp_path):
+    path, _, _ = policy_hosts.places(host, {}, str(tmp_path))
+    code, said = _run(["policy", "on", "--host", host], tmp_path)
+    assert code == 1 and "not installed" in said and not os.path.exists(path)
+    assert not os.path.exists(os.path.join(str(tmp_path), ".boxdawn-guard"))
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_cli_keeps_the_mark_and_the_line_ends(host, tmp_path):
+    path, _ = _install(host, tmp_path)
+    with open(path, "wb") as f:
+        f.write(b"\xef\xbb\xbf{\r\n}\r\n")
+    assert _run(["policy", "on", "--host", host], tmp_path)[0] == 0
+    with open(path, "rb") as f:
+        raw = f.read()
+    assert raw.startswith(b"\xef\xbb\xbf") and b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")
+
+
+@pytest.mark.parametrize("argv", [
+    ["policy", "on", "--host"], ["policy", "on", "--host", "codex"], ["policy", "--host", "gemini"],
+    ["policy", "on", "gemini"], ["policy", "on", "--host", "gemini", "x"], ["policy", "--host", "gemini", "on"],
+])
+def test_cli_another_way_of_writing_it_changes_nothing(argv, tmp_path, capsys):
+    for host in HOSTS:
+        _install(host, tmp_path)
+    assert _run(argv, tmp_path)[0] == 2
+    assert "usage" in capsys.readouterr().err
+    for host in HOSTS:
+        assert not os.path.exists(policy_hosts.places(host, {}, str(tmp_path))[0])
+
+
+# What `policy` says of the other agents.
+
+def _state_lines(home):
+    code, said = _run(["policy"], home)
+    assert code == 0
+    return [line for line in said.splitlines() if line.startswith("  In ")]
+
+
+def test_state_says_nothing_of_an_agent_that_is_not_there(tmp_path):
+    assert _state_lines(tmp_path) == []
+
+
+@pytest.mark.parametrize("host,called", [("antigravity", "Antigravity"), ("gemini", "Gemini CLI")])
+def test_state_of_an_agent(host, called, tmp_path):
+    path, root = _install(host, tmp_path)
+    line, = _state_lines(tmp_path)
+    assert line.startswith(f"  In {called}: off (") and f"policy on --host {host}" in line and path in line
+    _run(["policy", "on", "--host", host], tmp_path)
+    assert _state_lines(tmp_path) == [f"  In {called}: on in {path}"]
+    value = _read(path)
+    policy_hosts.turn_on(host, value, "/h/an-old-place")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(value, f)
+    line, = _state_lines(tmp_path)
+    assert "not as `policy on --host" in line
+    os.remove(policy_hosts.places(host, {}, str(tmp_path))[2])
+    line, = _state_lines(tmp_path)
+    assert "the plugin is not installed there" in line and "the calls go on" in line
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("{nope")
+    line, = _state_lines(tmp_path)
+    assert "cannot be told (it is not JSON)" in line
