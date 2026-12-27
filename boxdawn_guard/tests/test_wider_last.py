@@ -51,7 +51,8 @@ def slow(monkeypatch):
 @pytest.fixture
 def counted(monkeypatch):
     """A clock that goes on a ten-thousandth of a second each time it is looked at: a line takes as long on any
-    computer."""
+    computer. The line's time is the shipped one on any system too (on macOS the tests have a longer one)."""
+    monkeypatch.setattr(hook_time, "LINE_SECONDS", 8.0)
     now = [0.0]
 
     def monotonic():
