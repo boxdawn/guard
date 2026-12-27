@@ -42,7 +42,7 @@ from typing import Any, Callable, NamedTuple, Optional
 import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
 
-from boxdawn_guard import grep_walk, hook_time, secret_files
+from boxdawn_guard import disk_tools, grep_walk, hook_time, secret_files
 from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apart to load fast
     _CLAUDE_SETTINGS, _DEVICE_DRIVE, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS,
     _path_text, _posix_text, _text_where, _turns_guard_off, changes_copilot_off, changes_droid_off, changes_gemini_off,
@@ -8180,6 +8180,13 @@ class _Judge:
         if verb.lower() in _DISKUTIL_ERASE:
             self.flag("ask", "disk.erase", f"`diskutil {verb}` erases a disk or volume")
 
+    def _disk_tools(self, name: str, args: list[Value], depth: int) -> None:
+        """A tool that erases a device or volume by a subcommand or an option (`disk_tools`): what erases
+        a whole device is denied, what removes a key or a member or writes a table asks."""
+        said = disk_tools.judge(name, args)
+        if said:
+            self.flag(said[0], "destroy.by_design" if said[0] == "deny" else "disk.erase", said[1])
+
     def _security(self, name: str, args: list[Value], depth: int) -> None:
         """macOS `security delete-keychain` removes keychain files. A path that does not start
         with `/` is one under ~/Library/Keychains, `./ci.keychain` too (keychain_open,
@@ -8434,6 +8441,7 @@ _HANDLERS = {
     "tmutil": _Judge._backups, "vssadmin": _Judge._backups, "wbadmin": _Judge._backups, "wmic": _Judge._backups,
     "zfs": _Judge._backups, "zpool": _Judge._backups, "btrfs": _Judge._backups,
     "lvremove": _Judge._backups, "vgremove": _Judge._backups,
+    **dict.fromkeys(disk_tools.NAMES, _Judge._disk_tools),
 }
 
 
