@@ -466,9 +466,11 @@ class _Line:
         if name_node is not None:
             yield self._word(name_node)
         name, args = self.j._name_args(node)
-        words = []
-        for part in _arguments(node):
+        words, parts = [], _arguments(node, more=True)
+        for part in parts:
             words.append((yield self._word(part)))
+        if len(parts) != len(_arguments(node)):  # words after a here-document's mark (`env <<EOF ls`)
+            args = [w.value for w in words]
         text, self.stdin_text = self.stdin_text, None
         if name == "xargs":
             for flag, w in zip(words, words[1:]):  # `xargs -a /proc/1/environ`
