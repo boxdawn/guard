@@ -8,7 +8,7 @@ import re
 
 import pytest
 
-from boxdawn_guard import codex_hook, command_guard, command_hook, copilot_hook, messages_ko, powershell_guard
+from boxdawn_guard import codex_hook, command_guard, command_hook, copilot_hook, env_secrets, messages_ko, powershell_guard
 
 SAID = ("a path known only at run time", "`x` outside the project")
 
@@ -68,6 +68,8 @@ def test_every_reason_has_a_korean_line(reason):
     command_guard._ENV_FUNCTION,
     command_guard._HISTEXPAND,
     command_guard._RARE_FLOOR,
+    env_secrets.SECRET_GOES_IN,  # the reasons `_output` gives for a runner's file
+    env_secrets.OUTSIDE_GOES_IN,
 ])
 def test_the_reasons_built_elsewhere_have_a_korean_line(reason):
     assert re.search("[가-힣]", messages_ko.translate(reason))

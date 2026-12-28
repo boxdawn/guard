@@ -66,8 +66,8 @@ _TABLE = (
     ("`{}` reads the whole environment of a process: `{}`", "`{0}`: 프로세스의 환경 변수 전체를 읽습니다: `{1}`"),
     ("`ps` shows the whole environment of processes, their secrets included",
      "`ps`: 비밀까지 든 프로세스의 환경 변수 전체를 보여 줍니다"),
-    ("the whole environment, its secrets included, is shown in this job's log",
-     "비밀까지 든 환경 변수 전체가 이 작업의 로그에 나옵니다"),
+    ("the whole environment, its secrets included, can end up in this job's log",
+     "비밀까지 든 환경 변수 전체가 이 작업의 로그에 남을 수 있습니다"),
     ("`git {}` would put a real-looking {} key into git, from `{}`: take it out, or list the file in `.gitignore` "
      "and `git rm --cached` it if it is staged; if it belongs in git, the person can run this in their own terminal",
      "`git {0}`: 진짜로 보이는 {1} 키가 git 에 들어갑니다: `{2}`. 키를 빼거나, 그 파일을 `.gitignore` 에 넣고 "
@@ -133,6 +133,10 @@ _TABLE = (
     ("`{}` destroys data by design", "`{0}`: 데이터를 지우는 명령입니다"),
     # writing
     ("output is written to a path known only at run time", "어느 파일에 쓰는지 미리 알 수 없습니다"),
+    ("a secret of the environment may go into this step's output or summary file",
+     "환경 변수에 든 비밀이 이 단계의 출력·요약 파일에 들어갈 수 있습니다"),
+    ("text from outside (a page, an issue, a pull request) may go into this step's output, which later steps can put in their commands",
+     "밖에서 온 글(웹 페이지, 이슈, PR)이 이 단계의 출력에 들어갈 수 있습니다. 뒤 단계가 그 출력을 명령에 넣어 쓸 수 있습니다"),
     ("output overwrites the disk device `{}`", "디스크 장치를 덮어씁니다: `{0}`"),
     ("output is written to `{}` outside the project", "프로젝트 폴더 밖의 파일에 씁니다: `{0}`"),
     ("output is sent over the network to `{}`", "출력을 네트워크로 보냅니다: `{0}`"),

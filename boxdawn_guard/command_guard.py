@@ -1261,6 +1261,8 @@ _LINE_TIME: contextvars.ContextVar[Optional[_LineTime]] = contextvars.ContextVar
 _OPENED: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("bdx_opened", default=None)
 # Those of `evaluate`'s `runner_files` this line only adds to, by name (`_only_added_to`).
 _RUNNER_FILES: contextvars.ContextVar[frozenset] = contextvars.ContextVar("bdx_runner_files", default=frozenset())
+# And those taken out of them for what the line may put in the file, with the reason to give (`env_secrets.held_back`).
+_HELD_BACK: contextvars.ContextVar[dict] = contextvars.ContextVar("bdx_held_back", default={})
 _TOO_LONG ="this line takes too long to read"
 _TOO_MANY_FUNCTIONS = "the functions this line calls are too many or too deep to read"
 
@@ -1565,6 +1567,7 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     token = _PARSED.set({}) if _PARSED.get() is None else None  # a line judged inside another shares its trees
     opened = _OPENED.set(project) if project else None  # none given in a line judged inside another: that one's holds
     added = _RUNNER_FILES.set(frozenset(n for n in runner_files if _only_added_to(n, command)))
+    held = _HELD_BACK.set({})
     try:
         return _in_time(lambda: _evaluate(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                           known_env=known_env), started, unattended,
@@ -1575,6 +1578,7 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
         if opened is not None:
             _OPENED.reset(opened)
         _RUNNER_FILES.reset(added)
+        _HELD_BACK.reset(held)
 
 
 def _only_added_to(name: str, command: str) -> bool:
@@ -3137,7 +3141,9 @@ def _judged_once(command: str, *, cwd: str, home: str, rules: CommandRules,
     cut = False
     try:
         if names := _RUNNER_FILES.get():
-            _RUNNER_FILES.set(names - env_secrets.held_back(judge, command, names))  # `evaluate` puts it back
+            held = env_secrets.held_back(judge, command, names)
+            _RUNNER_FILES.set(names.difference(held))  # `evaluate` puts both back
+            _HELD_BACK.set({**_HELD_BACK.get(), **{name: why for name, why in held.items() if why}})
         judge.run(command, depth=0)
         judge.environment_secrets(env_secrets.read_bash(judge, command))
     except _TooLong:
@@ -4427,7 +4433,7 @@ class _Judge:
             if name not in self.known_changed:
                 env[name] = [(-1, value, None)]
         if self.own_line:  # there, with no value: the name still has the one it came with (`_runner_file`)
-            env.update({name: [(-1, None, None)] for name in _RUNNER_FILES.get()})
+            env.update({name: [(-1, None, None)] for name in (*_RUNNER_FILES.get(), *_HELD_BACK.get())})
         if wide:  # a name the line may change (`for HOME in …`) gives no other name its value from before
             env = {name: values for name, values in env.items() if name not in poisoned}
         else:
@@ -6253,7 +6259,9 @@ class _Judge:
         if dest is not None and re.match(r"/dev/(tcp|udp)/.*/", dest, re.S):
             # bash opens a connection for a name like `/dev/tcp/*/*` in a redirect (`tee` opens a file of that name)
             self.flag("ask", "redirect.network", f"output is sent over the network to `{dest}`", "outside")
-        elif not (op == ">>" and self._stdout_file(node) is not None and self._runner_file(dest_node)):
+        elif op == ">>" and self._stdout_file(node) is not None:
+            self._output(dest, dest_node)
+        else:
             self._output(dest)
         try:
             descriptor = node.child_by_field_name("descriptor")
@@ -6782,15 +6790,22 @@ class _Judge:
             found.append((folders[-1], text))
         return found
 
-    def _runner_file(self, word: Node) -> bool:
-        """The word is one of `evaluate`'s `runner_files`, alone and whole, and nothing on the line can have given
-        the name another value (`_collect_env`)."""
+    def _runner_file(self, word: Node) -> Optional[str]:
+        """The name, where the word is one of `evaluate`'s `runner_files`, alone and whole, and nothing on the line can
+        have given it another value (`_collect_env`)."""
         named = re.fullmatch(r'("?)\$(?:(\w+)|\{(\w+)\})\1', word.text.decode("utf-8", "replace"))
         name = named and (named[2] or named[3])
-        return name in _RUNNER_FILES.get() and self.env.get(name) == [(-1, None, None)]
+        return name if self.env.get(name) == [(-1, None, None)] else None
 
-    def _output(self, dest: Value) -> None:
+    def _output(self, dest: Value, added_to: Optional[Node] = None) -> None:
+        """`added_to`: the word for `dest`, where the line only adds to the file."""
         if dest is None:
+            name = self._runner_file(added_to) if added_to is not None else None
+            if name in _RUNNER_FILES.get():
+                return
+            if name in _HELD_BACK.get():
+                self.flag("ask", "redirect.runtime", _HELD_BACK.get()[name], "unknown")
+                return
             self.flag("ask", "redirect.runtime", "output is written to a path known only at run time", "unknown")
             return
         if dest in self.rules.harmless_devices:
@@ -7457,8 +7472,8 @@ class _Judge:
         if args in (["-a", None], ["--append", None]) and node is not None \
                 and node.child_by_field_name("name").text == b"tee":
             words = _arguments(node)
-            if len(words) == 2 and self._runner_file(words[1]):
-                return
+            if len(words) == 2:
+                return self._output(None, words[1])
         for dest in _operands(args):
             self._output(dest)
 
