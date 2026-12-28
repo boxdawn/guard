@@ -26,7 +26,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable, Optional
 
-from boxdawn_guard import disk_tools, secret_files
+from boxdawn_guard import disk_tools, env_secrets, secret_files
 from boxdawn_guard.command_guard import (
     CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _REREADS_MOST, _STDIN_FILES, _Judge, _OutOfTime,
     _SECOND_LOOK, _TooLong, _cmd_code, _code_or_file, _in_time, _joined, _judged_twice, _noted_in_time, _on_time,
@@ -497,6 +497,7 @@ def _judged_powershell_once(command: str, *, cwd: str, home: str, rules: Command
     cut = False
     try:
         ps.run(command, 0)
+        judge.environment_secrets(env_secrets.read_powershell(judge, command))
     except _TooLong:
         cut = True
     except HelperMissing:

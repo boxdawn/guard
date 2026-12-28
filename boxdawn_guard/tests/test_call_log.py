@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from boxdawn_guard import call_log, settings_paths
+from boxdawn_guard import call_log, definitions_seen, settings_paths
 
 ROOT = os.path.join(os.path.dirname(call_log.__file__), os.pardir)
 ENTRY = os.path.join(ROOT, "packaging", "guard_entry.py")
@@ -68,6 +68,59 @@ def test_no_content_reaches_a_line(tmp_path):
     allowed = {"v", "t", "agent_host", "phase", "kind", "tool", "effect", "server", "server_from", "where", "host",
                "from", "session", "prompt", "call", "agent", "mode", "took_ms", "chars", "hidden", "build"}
     assert all(set(line) <= allowed and line["agent_host"] == "claude" for line in lines(tmp_path))
+
+
+def grok(tool, tool_input, event="PostToolUse", **extra):
+    """A hook input as Grok Build's terminal sends it (2.0.25): its own names, and the event in its spelling too."""
+    own = {"PostToolUse": "post_tool_use", "PostToolUseFailure": "post_tool_use_failure"}[event]
+    return call(tool, tool_input, event, hookEventName=own, workspaceRoot=PROJECT, toolName=tool, **extra)
+
+
+@pytest.mark.parametrize("tool,tool_input,kind,effect,where", [
+    ("run_terminal_command", {"command": "echo hi"}, "shell", "run", None),
+    ("read_file", {"target_file": f"{PROJECT}/notes.txt"}, "file_read", "read", "inside"),
+    ("read_file", {"target_file": OUTSIDE}, "file_read", "read", "outside"),
+    ("read_file", {"target_file": "file:///work/proj/notes.txt"}, "file_read", "read", "unknown"),
+    ("grep", {"pattern": "x", "path": PROJECT}, "search", "read", "inside"),
+    ("grep", {"pattern": "x"}, "search", "read", "unknown"),
+    ("list_dir", {"pattern": "*.txt", "target_directory": PROJECT}, "search", "read", "inside"),
+    ("write", {"file_path": f"{PROJECT}/new.txt", "content": "x"}, "file_write", "write", "inside"),
+    ("search_replace", {"file_path": f"{PROJECT}/notes.txt"}, "file_write", "write", "inside"),
+    ("spawn_subagent", {"prompt": "x"}, "agent", "run", None),
+    ("web_search", {"query": "x"}, "web", "read", "remote"),
+    ("Read", {"path": f"{PROJECT}/notes.txt"}, "file_read", "read", "inside"),
+    ("todo_write", {"todos": []}, "other", "unknown", None),
+    ("something__new", {"text": "x"}, "other", "unknown", None),  # not said to be an MCP call: not guessed
+])
+def test_a_call_in_groks_terminal_is_named_as_groks(tool, tool_input, kind, effect, where):
+    line = call_log.entry(grok(tool, tool_input), now=NOW)
+    assert (line["agent_host"], line["tool"], line["kind"], line["effect"], line.get("where")) == ("grok", tool, kind, effect, where)
+    assert "server" not in line and line.get("from") == ("file_outside" if where == "outside" else "web" if kind == "web" else None)
+
+
+def test_an_mcp_call_in_groks_terminal_names_its_server():
+    given = {"tool_name": "my-srv__fail", "tool_input": {"text": SECRET}}
+    line = call_log.entry(grok("my-srv__fail", given, "PostToolUseFailure"), now=NOW)
+    assert (line["agent_host"], line["phase"], line["kind"], line["server"], line["from"]) == ("grok", "post_failed", "mcp", "my-srv", "mcp")
+    assert "server_from" not in line and SECRET not in json.dumps(line)
+
+
+@pytest.mark.parametrize("language,kept", [("English", "`/boxdawn-guard:log` shows it. This is said once."),
+                                            ("한국어", "`/boxdawn-guard:log` 로 볼 수 있습니다. 이 안내는")])
+def test_the_first_notice_in_groks_terminal_does_not_say_how_to_turn_it_off(tmp_path, monkeypatch, language, kept):
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", language)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    start = {"hook_event_name": "SessionStart", "cwd": str(tmp_path)}
+    said = definitions_seen.answer({**start, "hookEventName": "session_start"}, str(tmp_path / "grok"), home=str(tmp_path))["systemMessage"]
+    assert kept in said and "call_log" not in said and "/plugin" not in said
+    said = definitions_seen.answer(start, str(tmp_path / "claude"), home=str(tmp_path))["systemMessage"]
+    assert "`call_log`" in said and "/plugin" in said
+
+
+def test_groks_names_are_only_groks():
+    line = call_log.entry(call("run_terminal_command", {"command": "x"}), now=NOW)
+    assert (line["agent_host"], line["kind"], line["effect"]) == ("claude", "other", "unknown")
+    assert not set(call_log.GROK_KINDS) & set(call_log.KINDS) and set(call_log.GROK_KINDS.values()) <= set(call_log.EFFECTS)
 
 
 def test_a_subagents_type_is_not_kept():

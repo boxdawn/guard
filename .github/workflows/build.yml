@@ -294,6 +294,31 @@ jobs:
           SHELL: /bin/zsh
         run: python packaging/runtime_test.py assembled
 
+  # Real Claude Code sessions before and after a step with the CI action
+  # (packaging/ci_action_test.py), with the same stand-in. The program is the
+  # one ci/program.json names, a release that is out, and not this build's.
+  # The action's own summary is on this job's page: three denied and one asked
+  # about in the shell, and one denied in a skill.
+  ci-action:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm install -g @anthropic-ai/claude-code
+      - name: without the guard each command runs
+        run: python packaging/ci_action_test.py without
+      - uses: ./ci
+      - name: with the guard
+        run: python packaging/ci_action_test.py with
+
   # Real OpenCode sessions (2 and 1) against the OpenCode packages, installed
   # by OpenCode from a registry inside the test; a stand-in for the model calls
   # the tools, so nothing is paid for (packaging/opencode_runtime_test.py).
@@ -516,7 +541,7 @@ jobs:
           git fetch -q origin main
           git switch -q -c "release/$GITHUB_REF_NAME" origin/main
           python3 - <<'PY'
-          import json, os
+          import hashlib, json, os
           path = ".claude-plugin/marketplace.json"
           m = json.load(open(path))
           tag = os.environ["GITHUB_REF_NAME"]
@@ -529,6 +554,12 @@ jobs:
           }
           with open(path, "w") as f:
               json.dump(m, f, indent=2)
+              f.write("\n")
+          # The CI action (ci/) downloads the program named here, and no other.
+          with open("ci/program.json", "w") as f:
+              json.dump({"tag": tag, "sha256": {
+                  arch: hashlib.sha256(open(f"gemini/linux.{arch}.boxdawn-guard.tar.gz", "rb").read()).hexdigest()
+                  for arch in ("x64", "arm64")}}, f, indent=2)
               f.write("\n")
           # Copilot reads .github/plugin/marketplace.json when there is one.
           if os.environ.get("COPILOT_PUSHED") == "true":
@@ -564,7 +595,7 @@ jobs:
                   }]}, f, indent=2)
                   f.write("\n")
           PY
-          git add -A .claude-plugin
+          git add -A .claude-plugin ci/program.json
           if [ -d .github/plugin ]; then git add -A .github/plugin; fi
           if [ -d .agents/plugins ]; then git add -A .agents/plugins; fi
           if [ -d .factory-plugin ]; then git add -A .factory-plugin; fi

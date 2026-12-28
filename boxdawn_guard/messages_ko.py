@@ -54,6 +54,20 @@ _TABLE = (
     ("`{}` code names the secret file `{}`", "`{0}`: 코드에 비밀 파일 이름이 있습니다: `{1}`"),
     ("a secret file `{}` is fed to a command that sends it out", "비밀 파일이 밖으로 보내는 명령에 들어갑니다: `{0}`"),
     ("the secret file `{}` is read through a redirect", "리다이렉트로 비밀 파일을 읽습니다: `{0}`"),
+    # secrets in the environment
+    ("`{}` posts the value of the secret variable `{}`", "`{0}`: 비밀 변수 `{1}` 의 값을 올립니다"),
+    ("`{}` posts part of the environment, which may hold its secrets",
+     "`{0}`: 환경 변수 일부를 올립니다. 그 안에 비밀이 있을 수 있습니다"),
+    ("`{}` posts the whole environment, its secrets included", "`{0}`: 비밀까지 든 환경 변수 전체를 올립니다"),
+    ("`{}` sends the whole environment, its secrets included, out of this computer",
+     "`{0}`: 비밀까지 든 환경 변수 전체를 이 컴퓨터 밖으로 보냅니다"),
+    ("`{}` sends part of the environment, which may hold its secrets, out of this computer",
+     "`{0}`: 환경 변수 일부를 이 컴퓨터 밖으로 보냅니다. 그 안에 비밀이 있을 수 있습니다"),
+    ("`{}` reads the whole environment of a process: `{}`", "`{0}`: 프로세스의 환경 변수 전체를 읽습니다: `{1}`"),
+    ("`ps` shows the whole environment of processes, their secrets included",
+     "`ps`: 비밀까지 든 프로세스의 환경 변수 전체를 보여 줍니다"),
+    ("the whole environment, its secrets included, is shown in this job's log",
+     "비밀까지 든 환경 변수 전체가 이 작업의 로그에 나옵니다"),
     ("`git {}` would put a real-looking {} key into git, from `{}`: take it out, or list the file in `.gitignore` "
      "and `git rm --cached` it if it is staged; if it belongs in git, the person can run this in their own terminal",
      "`git {0}`: 진짜로 보이는 {1} 키가 git 에 들어갑니다: `{2}`. 키를 빼거나, 그 파일을 `.gitignore` 에 넣고 "

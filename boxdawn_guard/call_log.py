@@ -25,6 +25,7 @@ That the record is kept is said once for a data folder, at a session's start (`n
 screen says so. `TOLD_FILE` in the data folder keeps that it was said, written after the line is out.
 Only Claude Code's manifest (`plugin/hooks/hooks.json`) has the line that says it, and the lines that
 record: the manifests the other agents read (Factory Droid's, Antigravity's, the desktop's) have neither.
+Grok Build's terminal runs Claude Code's plugin, so this record is written there too (`from_grok`).
 
 Only a hook is given the plugin's settings: `bdxguard calls`, run from a shell, is not. So the hooks
 keep an empty `CALLS_OFF` file in the data folder while the record is turned off (`keep_off`: at a
@@ -46,7 +47,7 @@ LOG_DIR = "calls"
 SALT_FILE, SALT_BYTES = "call_salt", 32
 TOLD_FILE = "call_log_told"  # empty: the line that says this record is kept was said
 CALLS_OFF = "calls-off"  # empty: the record was turned off when a hook last ran
-AGENT_HOST = "claude"  # the agent whose hook writes the line: this plugin's manifest is Claude Code's
+AGENT_HOST, GROK_HOST = "claude", "grok"  # the agent whose hook writes the line (`from_grok`)
 HOST_MOST = 253
 KEEP_DAYS = 30
 DAY_FILE = re.compile(r"(\d{8})\.jsonl")
@@ -55,9 +56,17 @@ KINDS = {"Bash": "shell", "PowerShell": "shell", "Read": "file_read", "Grep": "s
          "Write": "file_write", "Edit": "file_write", "MultiEdit": "file_write", "NotebookEdit": "file_write",
          "WebFetch": "web", "WebSearch": "web", "Agent": "agent", "Task": "agent", "Skill": "agent",
          "Workflow": "agent"}
+# Grok Build's own names for the tools the manifest's matcher reaches there. The first two rows were seen in
+# its hooks (grok 2.0.25, Windows); the others are from its guide, not seen.
+GROK_KINDS = {"run_terminal_command": "shell", "read_file": "file_read", "grep": "search", "list_dir": "search",
+              "write": "file_write", "search_replace": "file_write", "spawn_subagent": "agent",
+              "hashline_read": "file_read", "hashline_grep": "search", "hashline_edit": "file_write",
+              "web_search": "web", "web_fetch": "web",
+              "Shell": "shell", "StrReplace": "file_write", "EditNotebook": "file_write"}
 EFFECTS = {"shell": "run", "file_read": "read", "search": "read", "file_write": "write", "web": "read",
            "agent": "run", "mcp": "unknown", "other": "unknown"}
 _PATH_KEYS = ("file_path", "path", "notebook_path")
+_GROK_PATH_KEYS = ("file_path", "target_file", "path", "target_directory", "target_notebook")
 _NAME = re.compile(r"[A-Za-z0-9_.:-]{1,120}")  # a tool's or a server's name, an id, a mode: no free text
 # Characters a reader does not see, by kind. Unicode tags, but not those of a flag (after U+1F3F4);
 # direction overrides and isolates; zero-width characters only eight or more in a row: one alone is
@@ -111,9 +120,12 @@ _NOTICE = (
     "MCP 도구는 서버와 도구의 이름을 적습니다. 플러그인 데이터 폴더에 "
     f"{KEEP_DAYS} 일 동안 두며 어디에도 보내지 않습니다. `/boxdawn-guard:log` 로 볼 수 있고, /plugin 의 `call_log` 로 "
     "끕니다. 이 안내는 한 번만 나옵니다.")
+# Grok Build does not hand the plugin's settings to its hooks: there `call_log` turns nothing off.
+_GROK_NOTICE = (_NOTICE[0].replace("shows it; `call_log` in /plugin turns it off.", "shows it."),
+                _NOTICE[1].replace("볼 수 있고, /plugin 의 `call_log` 로 끕니다.", "볼 수 있습니다."))
 
 
-def notice(data_dir: str | None, korean: bool):
+def notice(data_dir: str | None, korean: bool, grok: bool = False):
     """The line that says this record is kept, and the function that keeps that it was said (to run once
     the line is out: stopped before, the next session's start says it again). None when it was said, when
     the record is turned off, or with no data folder. Never raises."""
@@ -136,15 +148,21 @@ def notice(data_dir: str | None, korean: bool):
         except OSError:
             pass
 
-    return _NOTICE[bool(korean)], keep_it
+    return (_GROK_NOTICE if grok else _NOTICE)[bool(korean)], keep_it
 
 
-def _where(tool_input, cwd) -> str:
+def from_grok(payload: dict) -> bool:
+    """A hook input from Grok Build: it sends the event under `hookEventName` too, in its own spelling."""
+    event = payload.get("hookEventName")
+    return isinstance(event, str) and event in ("session_start", "pre_tool_use", "post_tool_use", "post_tool_use_failure")
+
+
+def _where(tool_input, cwd, keys=_PATH_KEYS) -> str:
     """Inside the project or outside it, by the path as text: nothing is looked up on disk."""
-    path = next((tool_input[k] for k in _PATH_KEYS if isinstance(tool_input.get(k), str) and tool_input[k].strip()),
+    path = next((tool_input[k] for k in keys if isinstance(tool_input.get(k), str) and tool_input[k].strip()),
                 None) if isinstance(tool_input, dict) else None
     project = os.environ.get("CLAUDE_PROJECT_DIR") or (cwd if isinstance(cwd, str) else None)
-    if path is None or not project:
+    if path is None or not project or keys is _GROK_PATH_KEYS and path.strip().lower().startswith("file:"):
         return "unknown"
     base = cwd if isinstance(cwd, str) and cwd.strip() else project
     full = os.path.normcase(os.path.normpath(os.path.join(base, os.path.expanduser(path))))
@@ -245,19 +263,25 @@ def entry(payload, *, build: str | None = None, now: float, salted: bytes | None
         return None
     kind = "mcp" if tool.startswith("mcp__") else KINDS.get(tool, "other")
     tool_input = payload.get("tool_input")
+    grok, grok_server = from_grok(payload), None
+    if grok:
+        kind = GROK_KINDS.get(tool, kind)
+        # An MCP call is named `<server>__<tool>`, with exactly one `__`, and its input holds that name again.
+        if kind == "other" and tool.count("__") == 1 and isinstance(tool_input, dict) and tool_input.get("tool_name") == tool:
+            kind, grok_server = "mcp", tool.split("__")[0]
     # `t` to the millisecond: the hooks of two calls run in the background and may write out of order.
-    line = {"v": LOG_VERSION, "t": round(now, 3), "agent_host": AGENT_HOST, "phase": phase, "kind": kind,
+    line = {"v": LOG_VERSION, "t": round(now, 3), "agent_host": GROK_HOST if grok else AGENT_HOST, "phase": phase, "kind": kind,
             "tool": tool, "effect": EFFECTS[kind]}
     if kind == "mcp":
         given = payload.get("mcp_server") if isinstance(payload.get("mcp_server"), dict) else {}
         parts = tool.split("__")
-        server = _name(given.get("name")) or (parts[1] if len(parts) > 2 and parts[1] else None)
+        server = _name(given.get("name")) or grok_server or (parts[1] if len(parts) > 2 and parts[1] else None)
         if server:
             line["server"] = server
         if _name(given.get("source")):
             line["server_from"] = given["source"]
     if kind in ("file_read", "file_write", "search"):
-        line["where"] = _where(tool_input, payload.get("cwd"))
+        line["where"] = _where(tool_input, payload.get("cwd"), _GROK_PATH_KEYS if grok else _PATH_KEYS)
     elif kind == "web":
         line["where"] = "remote"
         host = _host_hash(tool_input.get("url"), salted) if isinstance(tool_input, dict) else None

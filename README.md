@@ -293,6 +293,41 @@ A headless session has nobody to answer, so there a rule that asks refuses the c
 
 </details>
 
+<details>
+<summary><b>In a GitHub Actions job</b></summary>
+
+For Claude Code in a job on a GitHub-hosted Linux runner. Put this step before the one that starts Claude Code:
+
+```yaml
+- uses: boxdawn/guard/ci@<commit of this repository>
+```
+
+It downloads the guard's Linux program from the release named in [`ci/program.json`](ci/program.json), stops if its sha256 is not the one written there, and turns the guard on in the runner's managed settings. If any of that fails, the step fails. Use a commit of `main` and not a release tag: the file in a tag names the release before it. A step of yours that writes Claude Code's managed settings goes before this one.
+
+What the guard asks about does not run when nobody is there to answer. If your job gives Claude Code something that answers for a person (`--permission-prompt-tool`), that decides.
+
+At the end of the job, the job summary says how many shell commands were denied, how many were asked about, and for which rules. There is a warning when any was, or when no tool call was seen. The commands are not in it, and a refused file read or edit is not counted. By default none of this fails the job; to have it fail when a shell command was denied or asked about:
+
+```yaml
+- uses: boxdawn/guard/ci@<commit of this repository>
+  with:
+    fail-on-refusal: "true"
+```
+
+The job fails when the guard's program or anything in `/etc/claude-code` is not at the end what this step left there, or when the guard's data folder was deleted. A change inside the record is not noticed, and then the numbers, and `fail-on-refusal`, can miss a refusal.
+
+What it does not do:
+
+- It is one more layer, not a sandbox. The agent runs as the same user as the job, and that user can become root on these runners. Give the job no secret it does not need.
+- It reads each command, not what a program or an install script does once it runs.
+- It does not run with managed settings that turn hooks off: with `"disableAllHooks": true` there, this step fails. Settings sent from the claude.ai admin console stand in the place of these by default: then put the hook lines there.
+- Only the hooks for commands and files are set: no snapshots, and no rule file for MCP tools.
+- It is not for self-hosted runners, macOS or Windows, and stops there with an error.
+
+What we measured: WSL Ubuntu 24.04 set up like a runner, Claude Code 2.1.358, guard 0.4.55, `claude -p` sessions with a stand-in model, each case run once. A command the guard denies was refused, with and without `--bare`, and when the checked-out project's settings had `"disableAllHooks": true`; and so was one inside the project's own slash command; `cat .env` and a read of `.env` were refused; `echo` ran. With the program deleted after the step, each call was refused, and the job failed at the end. On GitHub's own runners (`ubuntu-latest` and `ubuntu-24.04-arm`, 2026-12-29, the same Claude Code and guard, a stand-in model), seven sessions each ran their command before this step; after it two harmless ones ran, and four denied commands and one asked about did not, `--bare` and `"disableAllHooks": true` among them. Not measured: `anthropics/claude-code-action` and a real model.
+
+</details>
+
 Using the guard? Tell us in one line: [github.com/boxdawn/guard/discussions/141](https://github.com/boxdawn/guard/discussions/141).
 
 ## Supported agents
@@ -369,6 +404,7 @@ The guard reads the command line that is about to run, not what happens behind i
 - **What a program does once it runs.** `python wipe.py` and `./gradlew clean` get no decision, whatever the file contains.
 - **What `make` or a package runner knows only as it runs.** A value from a make function (`$(shell …)`), a package in another workspace (`--workspace`, `--filter`) and the scripts of a package installed by name (`npm install lodash`) are not read.
 - **A temp folder named where the guard cannot look.** `$TMPDIR`, `$TEMP` and the file `mktemp` makes (`f=$(mktemp)`) are read as the temp folder the guard's own environment names, `/tmp` without one, and a write there gets no decision. A shell start-up file or a session environment file that gives `TMPDIR` another folder is not seen.
+- **What is written to a GitHub Actions step's output or summary.** In Claude Code on a GitHub Actions runner, adding to the file the runner made for it (`>> "$GITHUB_OUTPUT"`, `tee -a "$GITHUB_STEP_SUMMARY"`) gets no decision, but for a secret of the environment and, in an output, text the line fetched (`curl`, `gh`) or took from `$GITHUB_EVENT_PATH`: those are asked about. Text from the repository's own files and commit messages is not looked at. `$GITHUB_ENV` and `$GITHUB_PATH`, which change what later steps run, are still asked about.
 - **A command kept in another tool's settings or flags.** A git alias set earlier (`git x`), `make --eval` and `vim -c '!…'` get no decision.
 - **A skill's own shell commands before Claude Code 2.1.332.** Earlier versions run the commands a skill runs while it loads without asking the guard; the guard's other checks work as usual there.
 - **Another name for a settings or plugin file, given to `Write`, `Edit` or `MultiEdit`.** Their path is read as written and never looked up, so nothing is opened or contacted before you are asked: a link, a hard link, a junction, a Windows short (8.3) name, this machine's drive written as a share (`\\localhost\C$\…`) or a volume path (`\\?\Volume{…}\…`) gets no decision, and so does a Git Bash path (`/c/Users/…`) into a folder set in `CLAUDE_CONFIG_DIR`.
@@ -379,12 +415,16 @@ The guard reads the command line that is about to run, not what happens behind i
 
 Reading a secret file by name asks; sending one out is denied. That covers `.env` files (not `.env.example` and the like), SSH private keys, `~/.aws/credentials`, the AWS CLI's cached tokens (the `.json` files in `~/.aws/sso/cache` and `~/.aws/cli/cache`), `.netrc`, `.pypirc`, `.npmrc`, `.git-credentials`, Docker, Podman, Kubernetes and GitHub CLI credentials, Claude Code's own credentials file, and `.p12` and `.pfx` files, in Bash, PowerShell and the `Read` and `Grep` tools. Looking at the name (`ls`, `test -f`) gets no decision. The names are in [`boxdawn_guard/secret_files.py`](boxdawn_guard/secret_files.py).
 
-This is a check on file names, not a sandbox. What it does not see:
+**Secrets in environment variables** are followed on one line, through pipes, `$( )`, a variable the line sets and a file it writes. Denied: the whole environment, part of it (`env | grep NODE`) or a variable with a secret's name (`TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `PRIVATE_KEY`, `SECRET_ACCESS_KEY`, alone or after a `_`) in the text of an issue, pull request, comment, release or gist that `gh` posts, and the whole environment or part of it in what `curl`, `wget`, `ssh`, `Invoke-RestMethod` and the like send. Asks: another process's environment read whole (`/proc/1/environ`, `ps e`), and, in a GitHub Actions job, the whole environment printed (`env`, `printenv`, `export -p`, `Get-ChildItem env:`), because that can end up in the job's log. No decision: one secret given to `curl` or `gh secret set`, `echo $X_TOKEN`, part of the environment printed (`env | grep NODE`), in a job too, whether a variable is set (`${X_TOKEN:+set}`), and the names alone (`env | cut -d= -f1`). Variables are known by their names: the value is not read, and the reason gives the name only.
+
+This is a check on names, not a sandbox. What it does not see:
 
 - **A shell search that reaches the file without naming it.** `rg`, `git grep`, `find -exec grep`, `xargs grep`, `sudo grep`, `command grep`, `env grep`, `time grep`, `exec grep`, `nohup grep`, a `grep` whose flags are in a variable and a `grep` inside `bash -c` or `eval` read `.env` with no decision. So does a `grep -r` with `--include`, or one on a line that gets a decision for another reason: those run as written. Links under `grep -R` are followed. Other recursive `grep` commands in Bash get `--exclude` flags after the name, which leave out these names in lower case, `.p12` and `.pfx` in any case, and `.ssh`, `.aws`, `.docker` and `.kube` folders below where the search starts. That also leaves out ordinary files there, and names like `.env.example` and `hosts.yml`. A search that names such a file on the line runs as written, because the flags would leave that file out too. A key file with a suffix such as `id_rsa.bak` is not left out, nor are Podman's `auth.json` and `~/.dockercfg`. A search whose only match was such a file finds nothing and exits with 1. A search that starts in one of those four folders asks. Turn off `keep_secrets_out_of_grep` in the plugin's settings and no flags are added; such a search still asks. BusyBox `grep` gets no flags. Nor does a `grep` that a deny or ask rule in your settings files would catch as written but not with the flags in, such as `Bash(grep -rn:*)`: Claude Code matches its deny and ask rules to the changed command, and the rule would stop working. The files read are the managed settings file, `settings.json` in your Claude folder, and `.claude/settings.json` and `.claude/settings.local.json` in the project. Rules given on the command line (`--settings`), by an SDK caller or by a policy outside these files are not seen, and the reading of a rule is close to Claude Code's, not the same. The `Grep` tool is different too: a search over a folder leaves these names out, in any case, and one that starts in or under `.ssh` or `.aws` asks, or is denied when nobody is there to answer. A network path is not looked up, so a link reached through one is not followed. More than the secrets is left out: `.env.example`, `id_rsa.pub` and source files with such names (`id_rsa.py`, `.env.ts`), all of a `.ssh` folder, what is under a folder named like `.env.d`, and the plain names `config`, `config.json`, `hosts.yml` and `.credentials.json` when the search starts in their folder. Claude Code has that tool by default on Windows. On macOS, Linux and WSL it searches with `grep` unless the tool is turned on.
 - **In Gemini CLI, a folder-wide search is not trimmed.** That edition adds none of the `--exclude` flags above. A recursive `grep` that would read a secret file is refused instead; other shell searches over a folder, and Gemini's own `grep_search` for a file not in `.gitignore`, can reach `.env` and the like. Reading or searching such a file by name is refused too (Gemini CLI gets no ask). See the Gemini CLI section above.
 - A path put together while the code runs.
-- A value already in an environment variable, or a secret in a file with an ordinary name.
+- An environment variable's value that a program's own code prints or sends (`python -c`, a script), or that leaves on a later line.
+- The environment sent or posted by a program not named above, such as another service's command-line tool, or put in a commit message.
+- A secret in a file or a variable with an ordinary name (`DATABASE_URL`, `DB_PASS`). In Bash the names above count in capitals only.
 
 **A key about to go into git is denied.** On a line with `git add` or `git commit`, the guard reads what that would take in, on your machine, and denies the line when it finds a new key whose form is sure (Anthropic, OpenAI, GitHub, GitLab, AWS, Slack, Stripe live, npm, PyPI, Hugging Face, SendGrid, Supabase, Telegram, a private key), or a secret file new to git that sets a secret to a real-looking value (16 characters or more, with both letters and digits). The reason names the file and whose key it is, never the key. If it belongs in git, run the command yourself in a terminal. It keeps to what is sure, so it lets through example keys and placeholders, a private key among tests, a value git has already (in the last commit, or in what a merge or a cherry-pick brings), a file a filter such as git-crypt encrypts, and a file the same line changes or names first (`git rm --cached .env && git commit`). It does not see a key of another form in an ordinary file, a file the same line writes, paths or a folder known only as the line runs (`git add $F`, `cd "$(…)"`, a quoted `'*.py'`, `xargs git add`), `git push`, a git alias, a commit made by a script or another program, or what it could not read in two seconds (new files over 1 MB are not read).
 
@@ -420,7 +460,7 @@ The guard's messages are in English, or in Korean when Korean is this machine's 
 "<plugin data folder>/current/bdxguard.exe" calls
 ```
 
-`/boxdawn-guard:log` shows this summary too, after the deny and ask record. The line is written in the background by a hook that gives no decision, so the agent does not wait for it. A tool whose name is not in the hook's list gets no line. Each day's file is deleted once the day is more than 30 days past. It is on unless you turn it off: `call_log` in `/plugin`. The first session after the record starts says so once, with where to see it and how to turn it off. The full list of what a line holds is in [PRIVACY.md](PRIVACY.md).
+`/boxdawn-guard:log` shows this summary too, after the deny and ask record. The line is written in the background by a hook that gives no decision, so the agent does not wait for it. Grok Build's terminal runs this plugin and keeps the record too, but there the agent waits for the line (about 0.1 second a call with grok 2.0.25 on Windows) and `call_log` does not turn it off. A tool whose name is not in the hook's list gets no line. Each day's file is deleted once the day is more than 30 days past. It is on unless you turn it off: `call_log` in `/plugin`. The first session after the record starts says so once, with where to see it and how to turn it off. The full list of what a line holds is in [PRIVACY.md](PRIVACY.md).
 
 To take the lines themselves elsewhere, `bdxguard calls export` prints them as JSON lines, and `bdxguard calls export csv` as a table; `--since YYYY-MM-DD` leaves out the days before. It prints to its output only, and nothing is sent anywhere.
 

@@ -208,10 +208,21 @@ _CURL_SHORT = re.compile(r"-[sSkLvfiIgGNqO#]*([dFT])(.*)", re.S)
 _FILE_IN_VALUE = re.compile(r"[@<]([^;]+)")
 
 
+def is_process_environment(path: str) -> bool:
+    """Linux: every variable a process was started with, `/proc/1/environ`, `/proc/*/environ`, `/proc/1/env*`."""
+    m = re.fullmatch(r"/proc/([^/]+)/(?:task/[^/]+/)?([^/]+)", path)
+    if m is None or m[2] == "environ":
+        return m is not None
+    # (`/proc/net/*`, `/proc/sys/*` are no process)
+    return re.search(r"[*?\[]", m[2]) is not None and re.search(r"[*?\[\d]|self", m[1]) is not None and fnmatch.fnmatchcase("environ", m[2])
+
+
 def is_secret(path: str, *, glob_matches_dots: bool = False) -> bool:
     """`glob_matches_dots`: a shell `*` skips a leading dot, a ripgrep glob does not."""
     p = path.replace("\\", "/").lower().rstrip("/")
     p = p.split("::", 1)[0]  # NTFS: `.env::$DATA` is the same file
+    if is_process_environment(p):
+        return True
     parent, name = posixpath.split(p)
     if re.search(r"[*?\[]", name):
         return _glob_is_secret(parent, name, glob_matches_dots)
