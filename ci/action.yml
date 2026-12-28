@@ -1,9 +1,9 @@
 name: Boxdawn guard
-description: Judge each command a coding agent runs in this job before it runs, and say at the end what was refused.
+description: Judge each shell command Claude Code runs in this job before it runs, and say at the end what was denied or asked about.
 author: Boxdawn
 inputs:
   fail-on-refusal:
-    description: Fail the job when the guard refused a command.
+    description: Fail the job when the guard denied a shell command or asked about one.
     default: "false"
 runs:
   using: node24

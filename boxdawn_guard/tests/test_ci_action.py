@@ -1,6 +1,5 @@
 """The CI action (`ci/`): what its last step says, from records as the guard writes them. Its first step needs root and a
 download, and is not run here."""
-import hashlib
 import json
 import os
 import re
@@ -26,53 +25,102 @@ def test_the_program_is_named_by_tag_and_hash():
     assert all(re.fullmatch(r"[0-9a-f]{64}", one) for one in named["sha256"].values())
 
 
-def _post(tmp_path, judged=(), calls=0, kept=True, fail="false", started=True):
-    """The last step with this record; the program and settings are named as they were, or not (`kept`)."""
-    data = tmp_path / "data"
-    for name, lines in (("judged", judged), ("calls", [{"v": 1}] * calls)):
-        if lines:
-            (data / name).mkdir(parents=True)
-            (data / name / "20261228.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="ascii")
+def test_the_hook_lines_name_what_the_plugin_names():
+    """The action's settings are written in guard.js, and the plugin's in hooks.json: the same tools and events."""
     script = (CI / "guard.js").read_text(encoding="utf-8")
-    for const in ("PROGRAM", "SETTINGS"):
-        file = tmp_path / const
-        file.write_text(const, encoding="ascii")
-        script, n = re.subn(rf"^const {const} = .*$", lambda _: f"const {const} = {json.dumps(str(file))};", script, flags=re.M)
-        assert n == 1
-    (tmp_path / "guard.js").write_text(script, encoding="utf-8")
+    plugin = json.loads((CI.parent / "plugin/hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
+    record = {e["matcher"] for event in ("PostToolUse", "PostToolUseFailure") for e in plugin[event] if e["hooks"][0]["args"] == ["record"]}
+    assert record == {re.search(r'const every = "([^"]+)";', script)[1]}
+    judged = [e["matcher"] for e in plugin["PreToolUse"] if e["hooks"][0].get("args") == []]
+    assert f'PreToolUse: [{{ matcher: "{"|".join(judged)}", hooks: [judge] }}]' in script
+    (skill,) = plugin["PreSkillShellCommand"]
+    assert f'PreSkillShellCommand: [{{ matcher: "{skill["matcher"]}", hooks: [judge] }}]' in script
+
+
+def _run(tmp_path, **env):
     summary = tmp_path / "summary.md"
     summary.write_text("", encoding="utf-8")
-    env = {**os.environ, "GITHUB_STEP_SUMMARY": str(summary), "INPUT_FAIL-ON-REFUSAL": fail, "STATE_started": "1"}
-    if started:
-        env["STATE_data"] = str(data)
-        for const in ("PROGRAM", "SETTINGS"):
-            env[f"STATE_{const.lower()}"] = hashlib.sha256((const if kept else "other").encode()).hexdigest()
-    p = subprocess.run([NODE, str(tmp_path / "guard.js")], env=env, capture_output=True, text=True, timeout=60)
+    p = subprocess.run([NODE, str(tmp_path / "guard.js")], env={**os.environ, "GITHUB_STEP_SUMMARY": str(summary), **env},
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
     return p.returncode, p.stdout, summary.read_text(encoding="utf-8")
+
+
+def _post(tmp_path, judged=(), calls=(), fail="false", change=lambda _: None):
+    """The last step with this record, and the program and the managed settings in folders of the test; `change` is what
+    the job did to them."""
+    data, program, managed = (tmp_path / name for name in ("data", "program", "managed"))
+    (program / "_internal").mkdir(parents=True)
+    (managed / "managed-settings.d").mkdir(parents=True)
+    for file in (program / "bdxguard", program / "_internal/one.so", managed / "managed-settings.d/50-boxdawn-guard.json"):
+        file.write_text(file.name, encoding="ascii")
+    data.mkdir()
+    (data / "in-place").write_text("", encoding="ascii")
+    for name, lines in (("judged", judged), ("calls", calls)):
+        if lines:
+            (data / name).mkdir()
+            (data / name / "20261228.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="ascii")
+    script = (CI / "guard.js").read_text(encoding="utf-8")
+    for const, folder in (("PROGRAM_DIR", program), ("MANAGED_DIR", managed)):
+        script, n = re.subn(rf"^const {const} = .*$", lambda _: f"const {const} = {json.dumps(str(folder))};", script, flags=re.M)
+        assert n == 1
+    (tmp_path / "guard.js").write_text(script, encoding="utf-8")
+    ask = script[:script.index("(process.env.STATE_started")] + "console.log(digestOf(PROGRAM_DIR), digestOf(MANAGED_DIR));"
+    (tmp_path / "digests.js").write_text(ask, encoding="utf-8")
+    was = subprocess.run([NODE, str(tmp_path / "digests.js")], capture_output=True, text=True, check=True, timeout=60).stdout.split()
+    change(tmp_path)
+    return _run(tmp_path, **{"INPUT_FAIL-ON-REFUSAL": fail, "STATE_started": "1", "STATE_data": str(data),
+                             "STATE_program": was[0], "STATE_managed": was[1]})
+
+
+def _call(n, phase="post"):
+    return {"v": 1, "phase": phase, "session": "s", "call": f"toolu_{n}"}
 
 
 @pytest.mark.skipif(not NODE, reason="no node here")
 class TestLastStep:
-    def test_refusals_are_counted_once_a_reason(self, tmp_path):
-        code, out, summary = _post(tmp_path, [DENIED, DENIED, ASKED], calls=4)
+    def test_denied_and_asked_are_told_apart(self, tmp_path):
+        code, out, summary = _post(tmp_path, [DENIED, DENIED, ASKED], [_call(n) for n in range(4)])
         assert code == 0 and "::warning" in out
-        assert "Refused 3 shell commands; 4 tool calls ran." in summary
+        assert "Denied 2 shell commands and asked about 1; 4 tool calls ran." in summary
         assert "| `rm.outside` | 2 |" in summary and "| `secret.read` | 1 |" in summary
 
-    def test_a_refusal_fails_the_job_when_asked_to(self, tmp_path):
-        assert _post(tmp_path, [DENIED], fail="true")[0] == 1
+    @pytest.mark.parametrize("fail, code", [("true", 1), ("True", 1), ("false", 0)])
+    @pytest.mark.parametrize("one", [DENIED, ASKED])
+    def test_a_refusal_fails_the_job_when_asked_to(self, tmp_path, one, fail, code):
+        assert _post(tmp_path, [one], fail=fail)[0] == code
 
     def test_no_refusal_does_not_fail_the_job(self, tmp_path):
-        code, out, summary = _post(tmp_path, calls=1, fail="true")
-        assert (code, out) == (0, "") and "Refused no shell command" in summary
+        code, out, summary = _post(tmp_path, calls=[_call(1)], fail="true")
+        assert (code, out) == (0, "") and "Denied no shell command and asked about none; 1 tool call ran." in summary
+
+    def test_a_call_that_failed_is_one_call(self, tmp_path):
+        """Claude Code 2.1.358 gives it to both hooks."""
+        assert "; 1 tool call ran." in _post(tmp_path, calls=[_call(1, "post_failed"), _call(1)])[2]
 
     def test_no_call_at_all_is_said(self, tmp_path):
         code, out, summary = _post(tmp_path)
-        assert code == 0 and "::warning" in out and "Saw no tool call" in summary
+        assert code == 0 and "::warning" in out and "No tool call ran" in summary
 
-    def test_a_changed_program_fails_the_job(self, tmp_path):
-        code, out, summary = _post(tmp_path, [DENIED], kept=False)
-        assert code == 1 and "::error" in out and "program and settings changed or went away" in summary
+    @pytest.mark.parametrize("what, change", [
+        ("the guard's program", lambda d: (d / "program/_internal/one.so").write_text("other")),
+        ("the guard's program", lambda d: shutil.rmtree(d / "program")),
+        ("the managed settings", lambda d: (d / "managed/managed-settings.d/50-boxdawn-guard.json").unlink()),
+        ("the managed settings", lambda d: (d / "managed/managed-settings.d/99-off.json").write_text("{}")),
+        ("the guard's record", lambda d: shutil.rmtree(d / "data")),
+    ])
+    def test_what_changed_on_the_way_fails_the_job(self, tmp_path, what, change):
+        code, out, summary = _post(tmp_path, [DENIED], change=change)
+        assert code == 1 and "::error" in out
+        assert re.search(rf"\*\*Changed or deleted after the guard was put in place: {what}[^,]*\.\*\*", summary)
 
-    def test_a_failed_first_step_has_nothing_to_say(self, tmp_path):
-        assert _post(tmp_path, started=False) == (0, "", "")
+    def test_a_failed_first_step_is_said(self, tmp_path):
+        shutil.copy(CI / "guard.js", tmp_path)
+        code, out, summary = _run(tmp_path, STATE_started="1")
+        assert (code, out) == (0, "") and "did not put the guard in place" in summary
+
+
+@pytest.mark.skipif(not NODE, reason="no node here")
+def test_a_value_fail_on_refusal_does_not_know_stops_the_first_step(tmp_path):
+    shutil.copy(CI / "guard.js", tmp_path)
+    code, out, _ = _run(tmp_path, **{"INPUT_FAIL-ON-REFUSAL": "yes", "GITHUB_STATE": str(tmp_path / "state")})
+    assert code == 1 and "fail-on-refusal is" in out

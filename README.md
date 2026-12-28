@@ -302,9 +302,11 @@ For Claude Code in a job on a GitHub-hosted Linux runner. Put this step before t
 - uses: boxdawn/guard/ci@<commit of this repository>
 ```
 
-It downloads the guard's Linux program from the release named in [`ci/program.json`](ci/program.json), stops if its sha256 is not the one written there, and turns the guard on in the runner's managed settings. If any of that fails, the step fails and the job does not go on without the guard. Nobody is there to answer in a job, so what the guard would ask about is refused.
+It downloads the guard's Linux program from the release named in [`ci/program.json`](ci/program.json), stops if its sha256 is not the one written there, and turns the guard on in the runner's managed settings. If any of that fails, the step fails. Use a commit of `main` and not a release tag: the file in a tag names the release before it. A step of yours that writes Claude Code's managed settings goes before this one.
 
-At the end of the job, the job summary says how many shell commands were refused and for which rules, and there is a warning when any was, or when no tool call was seen at all. The commands are not in it. By default a refusal does not fail the job; to have it do so:
+What the guard asks about does not run when nobody is there to answer. If your job gives Claude Code something that answers for a person (`--permission-prompt-tool`), that decides.
+
+At the end of the job, the job summary says how many shell commands were denied, how many were asked about, and for which rules. There is a warning when any was, or when no tool call was seen. The commands are not in it, and a refused file read or edit is not counted. By default none of this fails the job; to have it fail when a shell command was denied or asked about:
 
 ```yaml
 - uses: boxdawn/guard/ci@<commit of this repository>
@@ -312,17 +314,17 @@ At the end of the job, the job summary says how many shell commands were refused
     fail-on-refusal: "true"
 ```
 
-The job fails when the guard's program or settings changed or went away on the way.
+The job fails when the guard's program, its record, or anything in `/etc/claude-code` is not at the end what this step left there.
 
 What it does not do:
 
 - It is one more layer, not a sandbox. The agent runs as the same user as the job, and that user can become root on these runners. Give the job no secret it does not need.
 - It reads each command, not what a program or an install script does once it runs.
-- Managed settings of your own can turn it off: `"disableAllHooks": true` in the runner's `managed-settings.json` did in our test, and the summary then said that no tool call was seen. Settings sent from the claude.ai admin console stand in the place of these by default: then put the hook lines there.
+- It does not run with managed settings that turn hooks off: with `"disableAllHooks": true` there, this step fails. Settings sent from the claude.ai admin console stand in the place of these by default: then put the hook lines there.
 - Only the hooks for commands and files are set: no snapshots, and no rule file for MCP tools.
 - It is not for self-hosted runners, macOS or Windows, and stops there with an error.
 
-What we measured: WSL Ubuntu 24.04 set up like a runner, Claude Code 2.1.358, guard 0.4.55, `claude -p` sessions with a stand-in model, each case run once. A command the guard denies was refused, with and without `--bare`, and when the checked-out project's settings had `"disableAllHooks": true`; `cat .env` and a read of `.env` were refused; `echo` ran. With the program deleted after the step, each call was refused. Not measured: a real GitHub runner, `anthropics/claude-code-action`, a real model, and Linux on Arm.
+What we measured: WSL Ubuntu 24.04 set up like a runner, Claude Code 2.1.358, guard 0.4.55, `claude -p` sessions with a stand-in model, each case run once. A command the guard denies was refused, with and without `--bare`, and when the checked-out project's settings had `"disableAllHooks": true`; and so was one inside the project's own slash command; `cat .env` and a read of `.env` were refused; `echo` ran. With the program deleted after the step, each call was refused, and the job failed at the end. Not measured: a real GitHub runner, `anthropics/claude-code-action`, a real model, and Linux on Arm.
 
 </details>
 
