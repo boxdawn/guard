@@ -66,7 +66,7 @@ Known limits:
 - What comes back is the bytes of each file: not its read-only or hidden
   attribute, its modified time, its alternate data streams, or a hard link
   (it comes back as a file of its own). Off Windows, a file that its group or
-  everyone else could do less with than with a new one (0600) comes back with
+  everyone else could not read, as they could a new one (0600), comes back with
   its permissions, where the snapshot's row says that it holds them; of any other only
   whether it can be run comes back, and it gets the permissions of a new file
   (0644 with the usual umask), a folder that had to be made again likewise;
@@ -449,9 +449,8 @@ def _umask() -> int:
 
 
 def _closed(mode: int, umask: int) -> bool:
-    """A file its group or everyone else may do less with than with a new file (a `.env` of 0600). Off Windows."""
-    usual = (0o777 if mode & 0o100 else 0o666) & ~umask
-    return bool(usual & ~mode & 0o077)
+    """A file its group or everyone else may not read, though they may read a new one (a `.env` of 0600). Off Windows."""
+    return bool(0o044 & ~umask & ~mode)
 
 
 def _is_folder(path: str) -> bool:
@@ -560,12 +559,14 @@ def _refused(project: str, data_dir: str) -> str | None:
 
 class PartialRestore(RuntimeError):
     """The write stopped part way. `done` is None when which files were written is not known. `broken`: the ones
-    of `rest` that are not as they were before this restore either (written in part, or taken away)."""
+    of `rest` that are not as they were before this restore either (written in part, or taken away). `half`: the
+    ones of `rest` written in part that were not there before it, so `present` does not hold them."""
 
     def __init__(self, message: str, present: dict, done: list[str] | None, rest: list[str],
-                 skipped: dict[str, str], broken: list[str]):
+                 skipped: dict[str, str], broken: list[str], half: list[str]):
         super().__init__(message)
-        self.present, self.done, self.rest, self.skipped, self.broken = present, done, rest, skipped, broken
+        self.present, self.done, self.rest, self.skipped = present, done, rest, skipped
+        self.broken, self.half = broken, half
 
 
 class NoRoom(RuntimeError):
@@ -583,7 +584,7 @@ class Store:
         self._held: int | None = None  # the open lock file while this holds the lock
         self._special: list[str] = []  # pipes, sockets and devices the last walk of the project met
         self._known: set[str] = set()  # the files in the store's index when the last snapshot began
-        self._closed: dict[str, int] = {}  # the files it met that others may do less with than with a new file
+        self._closed: dict[str, int] = {}  # the files it met that others may not read (`_closed`)
         self.record_by: float | None = None  # `time.monotonic()` after which no row waits for the record
 
     # -- git ---------------------------------------------------------------
@@ -595,7 +596,8 @@ class Store:
         # and come out byte for byte whatever such a file says (`_ATTRIBUTES`); opening one is only
         # a way to be stopped by a pipe under that name.
         env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_NOSYSTEM="1",
-                   GIT_ATTR_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GIT_ATTR_SOURCE=_EMPTY_TREE)
+                   GIT_ATTR_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GIT_ATTR_SOURCE=_EMPTY_TREE,
+                   LC_ALL="C")  # git translates its messages, and `_add` reads them; paths are bytes to it either way
         return env
 
     def _exe(self) -> str:
@@ -870,7 +872,7 @@ class Store:
                         if not entry.is_file(follow_symlinks=False):
                             self._special.append(child)  # a pipe, a socket, a device: git saves no such thing
                         elif _closed(mode := entry.stat(follow_symlinks=False).st_mode, umask):
-                            self._closed[child] = stat.S_IMODE(mode)
+                            self._closed[child] = mode & 0o777  # no set-user bit: other bytes may come under it
                     if not entry.is_dir(follow_symlinks=False) or entry.name == ".git":
                         continue
                 except OSError:
@@ -1150,7 +1152,7 @@ class Store:
         said = self.git("cat-file", "commit", row["commit"], timeout=BACKGROUND_BUDGET).split(b"\n\n", 1)[-1]
         try:
             modes = json.loads(said)["modes"]
-            return {rel: mode for rel, mode in modes.items() if isinstance(mode, int) and 0 <= mode <= 0o777}
+            return {rel: mode & 0o777 for rel, mode in modes.items() if isinstance(mode, int)}
         except (ValueError, KeyError, TypeError, AttributeError):
             return {}
 
@@ -1253,10 +1255,12 @@ class Store:
                 rest = [rel for rel in write if done is None or rel not in done]
                 try:
                     as_before = self._is_as_in(present["commit"], rest) | self._is_as_in(target["commit"], rest)
-                    broken = [rel for rel in rest if rel not in as_before]
+                    held = self._names(present["commit"])
+                    broken = [rel for rel in rest if rel not in as_before and rel in held]
+                    half = [rel for rel in rest if rel not in as_before and rel not in held]
                 except Exception:  # noqa: BLE001 - as above
-                    broken = []
-                raise PartialRestore(str(exc), present, done, rest, skipped, broken)
+                    broken = half = []
+                raise PartialRestore(str(exc), present, done, rest, skipped, broken, half)
             finally:
                 for rel in closed:
                     full = os.path.join(self.project, rel)
@@ -1652,7 +1656,10 @@ def _cli(argv: list[str]) -> int:
             if exc.broken:
                 print(f"  written in part or gone: {_first(exc.broken)}. What they held before is in snapshot "
                       f"{exc.present['n']}: `undo restore {exc.present['n']}` puts it back.", file=sys.stderr)
-            whole = [rel for rel in exc.rest if rel not in exc.broken]
+            if exc.half:
+                print(f"  written in part, and not there before: {_first(exc.half)}. When what stopped this is "
+                      f"mended, `undo restore {int(argv[2])}` again writes the whole of it.", file=sys.stderr)
+            whole = [rel for rel in exc.rest if rel not in exc.broken and rel not in exc.half]
             for label, names in (("put back", exc.done or []), ("not put back", whole),
                                  ("left as it is", [f"{rel} ({why})" for rel, why in exc.skipped.items()])):
                 for rel in names[:NAMED]:

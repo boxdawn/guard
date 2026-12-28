@@ -94,6 +94,24 @@ def test_files_saved_before_and_gone_now_are_a_deletion_and_not_named(project, m
     assert all(rel.startswith("many/") for rel in row["unreadable"]) and len(row["unreadable"]) == 10
 
 
+@pytest.mark.parametrize("language", ["de_DE.UTF-8", "ko_KR.UTF-8"])
+def test_git_answers_in_english_and_names_stay_as_they_are(project, monkeypatch, language):
+    """`_add` reads git's `fatal:`, which git translates."""
+    monkeypatch.setenv("LC_ALL", language)
+    monkeypatch.setenv("LANGUAGE", language[:2])
+    name = "\ud55c\uae00 \ud3f4\ub354/\ud30c\uc77c \u00e9.txt"
+    _write(project, name, b"1")
+    for i in range(10):
+        _write(project, f"many/f{i}.txt", b"x")
+    calls = _counted(monkeypatch, "add", lambda: shutil.rmtree(os.path.join(project, "many")))
+    row = _take(project)
+    assert undo.Store._env()["LC_ALL"] == "C"
+    assert calls.count("add") <= 2 and len(row["unreadable"]) == 10 and name in _store(project)._names(row["commit"])
+    os.remove(os.path.join(project, name))
+    assert undo._cli(["undo", "restore", str(row["n"]), project]) == 0
+    assert _read(project, name) == b"1"
+
+
 def test_everything_goes_away_is_still_not_called_a_snapshot(tmp_path, monkeypatch):
     root = str(tmp_path / "proj")
     _write(root, "a.txt", b"a")
@@ -201,14 +219,30 @@ def test_a_file_taken_away_and_not_written_is_named_too(project, monkeypatch, ca
     assert any("in part or gone" in x and "b.txt" in x for x in err.splitlines()), err
 
 
-def test_a_new_file_written_in_part_is_named(project, monkeypatch, capsys):
+def test_a_deleted_file_written_in_part_has_the_other_way_back(project, monkeypatch, capsys):
+    """The snapshot of the state just before does not hold it: going back there leaves the half of it."""
     _two(project)
     os.remove(os.path.join(project, "b.txt"))
-    _stops(monkeypatch, lambda: _write(project, "b.txt", b"then"))
+    with monkeypatch.context() as m:
+        _stops(m, lambda: _write(project, "b.txt", b"then"))
+        capsys.readouterr()
+        assert undo._cli(["undo", "restore", "1", project]) == 1
+    err = capsys.readouterr().err
+    said = [x for x in err.splitlines() if "in part" in x]
+    assert len(said) == 1 and "b.txt" in said[0] and "undo restore 1" in said[0] and "undo restore 2" not in said[0], err
+    assert "not put back: b.txt" not in err
+    assert undo._cli(["undo", "restore", "1", project]) == 0
+    assert _read(project, "b.txt") == b"then, a longer text"
+
+
+def test_both_kinds_of_half_written_files_each_have_their_way_back(project, monkeypatch, capsys):
+    _two(project)
+    os.remove(os.path.join(project, "b.txt"))
+    _stops(monkeypatch, lambda: [_write(project, n, b"then") for n in ("b.txt", "c.txt")])
     capsys.readouterr()
     assert undo._cli(["undo", "restore", "1", project]) == 1
-    err = capsys.readouterr().err
-    assert any("in part" in x and "b.txt" in x for x in err.splitlines()), err
+    said = {("b.txt" in x, "c.txt" in x): x for x in capsys.readouterr().err.splitlines() if "in part" in x}
+    assert "undo restore 1" in said[(True, False)] and "undo restore 2" in said[(False, True)]
 
 
 def test_files_left_whole_are_not_called_broken(project, monkeypatch, capsys):
@@ -293,6 +327,21 @@ def test_what_the_person_is_told_leaves_an_ask_an_ask(project, monkeypatch, caps
     _disk(monkeypatch, 300 * MB)
     out = _said(_payload(project, "git clean -fdx"), monkeypatch, capsys)
     assert out["hookSpecificOutput"]["permissionDecision"] == "ask" and "systemMessage" in out
+
+
+@pytest.mark.parametrize("which", ["droid", "grok", "another host"])
+def test_only_claude_code_is_given_the_notice(project, monkeypatch, capsys, which):
+    """The other hosts that run this hook: what they do with the field was not measured."""
+    _disk(monkeypatch, 300 * MB)
+    payload = _payload(project, "echo 1")
+    if which == "droid":
+        payload["permission_mode"] = sorted(command_hook._DROID_MODES)[0]
+    elif which == "grok":
+        monkeypatch.setattr(command_hook, "_as_claude", lambda p: {**p, command_hook._GROK_CUT: False})
+    else:
+        monkeypatch.setenv("BDX_GUARD_HOST", "x")
+    assert "systemMessage" not in (_said(payload, monkeypatch, capsys) or {})
+    assert "little room" in _store(project).rows()[-1]["unprotected"]
 
 
 def test_with_room_nothing_is_said(project, monkeypatch, capsys):
@@ -409,6 +458,32 @@ def test_the_file_is_never_open_to_others_on_the_way(project, monkeypatch):
     monkeypatch.setattr(undo.os, "chmod", lambda path, mode, **k: seen.append((path, stat.S_IMODE(os.lstat(path).st_mode))) or real(path, mode, **k))
     assert undo._cli(["undo", "restore", str(row["n"]), project]) == 0
     assert [m for p, m in seen if p.endswith(".env")] in ([], [0o600])
+
+
+@pytest.mark.parametrize("mode, umask, closed", [
+    (0o644, 0o022, False), (0o644, 0o002, False), (0o755, 0o002, False), (0o644, 0o077, False), (0o600, 0o077, False),
+    (0o600, 0o022, True), (0o600, 0o002, True), (0o640, 0o022, True), (0o640, 0o027, False), (0o700, 0o022, True)])
+def test_closed_is_about_reading(mode, umask, closed):
+    assert undo._closed(mode, umask) is closed
+
+
+@posix
+def test_the_set_user_bit_does_not_come_back_and_does_not_open_the_file(project):
+    env = os.path.join(project, ".env")
+    os.chmod(env, 0o4600)
+    row = _take(project)
+    os.remove(env)
+    assert undo._cli(["undo", "restore", str(row["n"]), project]) == 0
+    assert _mode(project, ".env") == 0o600
+
+
+@posix
+def test_a_mode_with_more_bits_in_a_snapshot_is_cut_and_not_dropped(project, monkeypatch):
+    row = _take(project)
+    real = undo.Store.git
+    said = b"tree x\n\n" + json.dumps({"modes": {".env": 0o4600}}).encode()
+    monkeypatch.setattr(undo.Store, "git", lambda self, *a, **k: said if a[:2] == ("cat-file", "commit") else real(self, *a, **k))
+    assert _store(project)._modes_of({**row, "modes": "x"}) == {".env": 0o600}
 
 
 @posix

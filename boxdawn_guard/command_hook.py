@@ -1059,7 +1059,9 @@ def main() -> int:
         answer.decided(out)
         answer.stop()  # a snapshot has its own time (`undo.HOOK_BUDGET`), and Claude Code waits for it
         _snapshot_before(payload, out)
-        if isinstance(payload, dict) and payload.get(undo.TELL):  # once in a session; the decision stays as it is
+        # Once in a session, and the decision stays as it is. Only in Claude Code: what the other hosts that run
+        # this hook do with the field was not measured.
+        if isinstance(payload, dict) and payload.get(undo.TELL) and payload[_ON_RUNNER]:
             out = {**(out or {}), "systemMessage": messages_ko.NO_ROOM if _korean() else NO_ROOM}
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a call through
         tool = payload.get("tool_name") if isinstance(payload, dict) else None
