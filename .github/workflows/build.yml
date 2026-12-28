@@ -516,7 +516,7 @@ jobs:
           git fetch -q origin main
           git switch -q -c "release/$GITHUB_REF_NAME" origin/main
           python3 - <<'PY'
-          import json, os
+          import hashlib, json, os
           path = ".claude-plugin/marketplace.json"
           m = json.load(open(path))
           tag = os.environ["GITHUB_REF_NAME"]
@@ -529,6 +529,12 @@ jobs:
           }
           with open(path, "w") as f:
               json.dump(m, f, indent=2)
+              f.write("\n")
+          # The CI action (ci/) downloads the program named here, and no other.
+          with open("ci/program.json", "w") as f:
+              json.dump({"tag": tag, "sha256": {
+                  arch: hashlib.sha256(open(f"gemini/linux.{arch}.boxdawn-guard.tar.gz", "rb").read()).hexdigest()
+                  for arch in ("x64", "arm64")}}, f, indent=2)
               f.write("\n")
           # Copilot reads .github/plugin/marketplace.json when there is one.
           if os.environ.get("COPILOT_PUSHED") == "true":
@@ -564,7 +570,7 @@ jobs:
                   }]}, f, indent=2)
                   f.write("\n")
           PY
-          git add -A .claude-plugin
+          git add -A .claude-plugin ci/program.json
           if [ -d .github/plugin ]; then git add -A .github/plugin; fi
           if [ -d .agents/plugins ]; then git add -A .agents/plugins; fi
           if [ -d .factory-plugin ]; then git add -A .factory-plugin; fi

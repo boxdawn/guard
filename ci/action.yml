@@ -1,0 +1,11 @@
+name: Boxdawn guard
+description: Judge each command a coding agent runs in this job before it runs, and say at the end what was refused.
+author: Boxdawn
+inputs:
+  fail-on-refusal:
+    description: Fail the job when the guard refused a command.
+    default: "false"
+runs:
+  using: node24
+  main: guard.js
+  post: guard.js
