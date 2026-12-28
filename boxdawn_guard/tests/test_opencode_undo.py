@@ -530,7 +530,7 @@ cp.spawn = (file, args) => {
     const given = text ? JSON.parse(text) : {}
     ran.push([args[0], given])
     setTimeout(() => {
-      if (given.kind === "shell" && answer) child.stdout.emit("data", Buffer.from(answer))
+      if (["shell", "edit"].includes(given.kind) && answer) child.stdout.emit("data", Buffer.from(answer))
       child.emit("close", given.kind === "snapshot" && how === "broken" ? 3 : 0)
     }, 5)
   }
@@ -538,22 +538,28 @@ cp.spawn = (file, args) => {
 }
 syncBuiltinESMExports()
 const { setup } = (await import(plugin)).default
-let before, threw = null
+let before, permitted, threw = null
 const ctx = {
   location: { directory: process.cwd() },
   tool: { hook: async (_, fn) => { before = fn } },
-  permission: { hook: async () => {}, assert: async (q) => {
+  permission: { hook: async (_, fn) => { permitted = fn }, assert: async (q) => {
     ran.push(["asked", { action: q.action }])
     await new Promise((done) => setTimeout(done, 20))
-    ran.push([how === "no" ? "refused" : "allowed", {}])
-    if (how === "no") throw new Error("the person said no")
+    const no = how === "no" || how === "patch-no"
+    ran.push([no ? "refused" : "allowed", {}])
+    if (no) throw new Error("the person said no")
   } },
 }
 if (how === "one") for (const name of Object.keys(ctx)) delete ctx[name]  // 1.19.6 calls `setup` too, with none of these
 if (how === "half") delete ctx.permission
 try {
   await setup(ctx)
-  if (how !== "start") await before({ tool: "shell", sessionID: "ses_1", agent: "build", messageID: "m", id: "c",
+  if (how.startsWith("patch")) {
+    const ev = { action: "edit", effect: "allow", sessionID: "ses_1", agent: "build", resources: ["../old.txt", "new.txt"],
+                 metadata: { files: [{ file: "../old.txt", status: "deleted" }, { file: "new.txt", status: "added" }] } }
+    await permitted(ev)
+    ran.push([ev.effect, {}])
+  } else if (how !== "start") await before({ tool: "shell", sessionID: "ses_1", agent: "build", messageID: "m", id: "c",
                                       input: { command: "git reset --hard", workdir: "sub" } })
 } catch (err) { threw = String(err && err.message) }
 await new Promise((done) => setTimeout(done, 50))
@@ -612,6 +618,24 @@ def test_a_snapshot_that_fails_does_not_stop_a_line_the_person_allowed(calls):
 @pytest.mark.parametrize("answer", [None, {"decision": "allow", "command": "git status"}, {"decision": "deny", "reason": "no"}])
 def test_a_line_not_asked_about_is_one_call_of_the_program(calls, answer):
     assert calls("yes", answer)[0] == ["opencode-start", "shell"]
+
+
+@pytest.mark.parametrize("how, person, effect", [("patch", "allowed", "allow"), ("patch-no", "refused", "deny")])
+def test_a_patch_that_deletes_is_asked_about_and_takes_no_snapshot(calls, how, person, effect):
+    order, out = calls(how, _ASK)  # a file edit takes none, allowed or not: only a shell line does
+    assert order == ["opencode-start", "edit", "asked", person, effect] and out["threw"] is None
+    assert out["ran"][1][1]["deleted"] == ["../old.txt"]
+
+
+@_needs_git
+def test_the_hook_takes_no_snapshot_for_a_patch_that_deletes(project, monkeypatch, capsys):
+    outside = os.path.join(os.path.abspath(os.sep), "next door", "old.txt")
+    patch = {"host": "opencode", "api": 2, "kind": "edit", "cwd": project, "project": project,
+             "paths": [outside], "deleted": [outside]}
+    assert _hook(patch, monkeypatch, capsys)["decision"] == "ask"
+    assert not os.path.exists(os.path.join(_data(), "undo"))
+    _hook(_allowed(project, "python wipe.py"), monkeypatch, capsys)  # and the next shell line takes its own
+    assert [r["before"] for r in _snapshots(project)] == ["python wipe.py"]
 
 
 @pytest.mark.parametrize("how", ["one", "half"])
