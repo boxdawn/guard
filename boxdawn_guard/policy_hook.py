@@ -639,8 +639,11 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
     out = sys.stdout if out is None else out
     if len(argv) == 4 and argv[:1] == ["policy"] and argv[1] in ("on", "off") and argv[2] == "--host":
         return _host_cli(argv[1] == "on", argv[3], env, home, out)
+    if argv == ["policy", "managed"]:
+        from boxdawn_guard import policy_managed
+        return policy_managed.show(platform or sys.platform, out, sys.stderr)
     if argv not in (["policy"], ["policy", "on"], ["policy", "off"]):
-        print("usage: bdxguard policy [on|off]", file=sys.stderr)
+        print("usage: bdxguard policy [on|off|managed]", file=sys.stderr)
         return 2
     path = settings_file(env, home)
     settings, wrong, form = _load_settings(path)
@@ -655,18 +658,32 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
             if hooks_off:
                 out.write(f"  {_HOOKS_OFF}\n")
             out.write(f"  If bdxguard.exe is not there or takes longer than {TIMEOUT} seconds, the call goes on.\n")
-        where = policy_files.places(env, home, platform=platform or sys.platform, other_home=other_home)
+        from boxdawn_guard import policy_managed
+        system = platform or sys.platform
+        managed = policy_managed.Found(system)
+        # The hook gets the environment the managed settings give it, and what they name stands (measured).
+        by_org = managed.env.get(policy_files.ORG_ENV, "").strip()
+        asked = {**env, policy_files.ORG_ENV: by_org} if by_org else env
+        where = policy_files.places(asked, home, platform=system, other_home=other_home)
         own = [place for place, whose, _ in where if whose == "person"]
-        for rules, (place, _, _) in zip(policy_files.found(env, home, platform=platform or sys.platform,
-                                                           other_home=other_home), where):
+        named = [place for place, _, is_named in where if is_named]
+        org_there = False
+        for rules, (place, _, is_named) in zip(policy_files.found(asked, home, platform=system, other_home=other_home), where):
+            org_there |= rules.whose == "org" and rules.state != policy_files.NONE
+            if place in named and not is_named:
+                continue  # the fixed place, named as well: said once, as the one that is named
             said = {policy_files.NONE: "no file", policy_files.READ: "read",
                     policy_files.BROKEN: f"cannot be used: {_plain(rules.why)}"}[rules.state]
             if rules.whose == "person" and place in own[1:]:
                 # The hook asks both, so both are said, and why there is a second one.
                 said += (" (in your account's own home folder: this session's home is another folder, and the "
                          "hook asks the file in each)")
+            if is_named and by_org:
+                said += " (named in the managed settings)"
             out.write(f"  {_WHOSE[rules.whose][0]} file {place}: {said}\n")
         out.write("  This hook does not get the plugin's `never_ask` setting: where a rule asks, you are asked.\n")
+        policy_managed.say(managed, env=env, own_env=(settings or {}).get("env"), home=home, platform=system,
+                           org_there=org_there, own_line=settings is not None and is_on(settings), out=out)
         _host_states(env, home, out)
         return 0
     if settings is None:

@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from boxdawn_guard import command_guard, command_hook, cursor_hook, hook_time, undo
+from boxdawn_guard import command_guard, command_hook, cursor_hook, hook_time, policy_managed, undo
 
 
 def pytest_configure(config):
@@ -40,6 +40,7 @@ def _no_settings_of_this_machine(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(place / "config"))
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(place / "project"))
     monkeypatch.setattr(command_hook, "_MANAGED_SETTINGS", str(place / "managed-settings.json"))
+    monkeypatch.setattr(policy_managed, "folder", lambda platform: str(place / "managed"))
     monkeypatch.setattr(command_hook, "_system_is_korean", lambda: False)  # not this machine's language either
     # Grok Build desktop's data folder is in the home folder: no test writes a snapshot record there.
     monkeypatch.setattr(cursor_hook, "data_dir", lambda: str(place / "cursor-data"))
