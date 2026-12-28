@@ -650,6 +650,10 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
     hooks_off = settings is not None and settings.get("disableAllHooks") not in (None, False)
     exe = exe or (os.path.abspath(sys.executable) if getattr(sys, "frozen", False) else None)
     exe = exe.replace("\\", "/") if exe else None
+    from boxdawn_guard import policy_managed
+    system = platform or sys.platform
+    managed = policy_managed.Found(system)
+    stopped = managed.stops_own(system)
     if argv == ["policy"]:
         out.write(f"Boxdawn guard rules for connected servers' tools and fetched pages: {_state(settings, exe)} in "
                   f"{path}"
@@ -657,10 +661,9 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
         if settings is not None and is_on(settings):
             if hooks_off:
                 out.write(f"  {_HOOKS_OFF}\n")
+            if stopped:
+                out.write(f"  But {stopped}.\n")
             out.write(f"  If bdxguard.exe is not there or takes longer than {TIMEOUT} seconds, the call goes on.\n")
-        from boxdawn_guard import policy_managed
-        system = platform or sys.platform
-        managed = policy_managed.Found(system)
         # The hook gets the environment the managed settings give it, and what they name stands (measured).
         by_org = managed.env.get(policy_files.ORG_ENV, "").strip()
         asked = {**env, policy_files.ORG_ENV: by_org} if by_org else env
@@ -683,7 +686,8 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
             out.write(f"  {_WHOSE[rules.whose][0]} file {place}: {said}\n")
         out.write("  This hook does not get the plugin's `never_ask` setting: where a rule asks, you are asked.\n")
         policy_managed.say(managed, env=env, own_env=(settings or {}).get("env"), home=home, platform=system,
-                           org_there=org_there, own_line=settings is not None and is_on(settings), out=out)
+                           org_there=org_there, out=out,
+                           own_line=settings is not None and is_on(settings) and not (hooks_off or stopped))
         _host_states(env, home, out)
         return 0
     if settings is None:
@@ -733,6 +737,8 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
         out.write(f"Boxdawn guard: the rules' hook line {'was added to' if changed else 'is already in'} {path}.\n")
     if hooks_off:
         out.write(f"But {_HOOKS_OFF}.\n")
+    if stopped:
+        out.write(f"But {stopped}.\n")
     out.write((f"An empty rule file was made: {person}\n" if made else f"Your rule file: {person}\n")
               + "Sessions started from now on ask it before a connected server's tool or a fetch.\n")
     if changed:

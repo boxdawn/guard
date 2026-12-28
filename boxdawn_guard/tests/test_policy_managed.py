@@ -146,6 +146,31 @@ def test_where_the_program_is_follows_the_environment_the_hook_gets(machine, tmp
     assert "NOT there" not in said(machine)
 
 
+@pytest.mark.parametrize("key", ["allowManagedHooksOnly", "disableAllHooks"])
+def test_managed_settings_that_keep_the_persons_own_line_from_running(machine, key):
+    # Measured with real sessions (Claude Code 2.1.337): with either, a call the person's own rule denies went
+    # through; with `allowManagedHooksOnly` and the organization's line, that line held the person's rule.
+    home, at, org = machine
+
+    def on():
+        out = io.StringIO()
+        assert policy_hook.cli(["policy", "on"], env={}, home=str(home), platform="linux", exe="C:/d/bdxguard.exe", out=out) == 0
+        return out.getvalue()
+
+    stopped, by_org = f"keep hooks of your own from running (`{key}`)", "the organization's line there asks your rule file too"
+    put(org, {"v": 1})
+    put(at / "managed-settings.json", {key: True})
+    assert stopped not in said(machine)  # no line of their own: nothing to say of it
+    for text in (on(), said(machine)):
+        assert stopped in text and by_org not in text
+    assert "no line found here has Claude Code ask it.\n" in said(machine)  # and not that their own line does
+    put(at / "managed-settings.json", managed(**{key: True}))
+    for text in (on(), said(machine)):
+        assert stopped in text and (by_org in text) == (key == "allowManagedHooksOnly")
+    put(at / "managed-settings.d" / "10.json", {key: False})  # a later file's value stands
+    assert stopped not in said(machine) and stopped not in on()
+
+
 def test_a_shell_line_on_windows_is_said_to_need_git_bash(machine):
     put(machine[1] / "managed-settings.json", managed())
     assert "a line for Git Bash" in said(machine, platform="win32") and "Git Bash" not in said(machine)

@@ -97,6 +97,7 @@ class Found:
     def __init__(self, platform: str):
         from boxdawn_guard import policy_hook
         self.lines, self.near, self.wrong, self.read, self.env, self.hooks_off = [], [], [], [], {}, False
+        self.only = False
         there, unseen = files(platform)
         self.there = bool(there or unseen)
         if unseen:
@@ -110,12 +111,24 @@ class Found:
             self.env.update(_strings(value.get("env")))
             if "disableAllHooks" in value:
                 self.hooks_off = value["disableAllHooks"] not in (None, False)
+            if "allowManagedHooksOnly" in value:
+                self.only = value["allowManagedHooksOnly"] not in (None, False)
             for group in value.get("hooks", {}).get("PreToolUse", []):
                 for hook in group.get("hooks", []):
                     if policy_hook._ours(hook):
                         self.lines.append((path, group, hook))
                     elif _NEAR.search(json.dumps(hook)):
                         self.near.append(path)
+
+    def stops_own(self, platform: str) -> str | None:
+        """Why the line in the person's own settings does nothing under these settings (measured, Claude Code
+        2.1.337: a call the person's own rule denies went through), or None."""
+        if not (self.hooks_off or self.only):
+            return None
+        why = "disableAllHooks" if self.hooks_off else "allowManagedHooksOnly"
+        return (f"the managed settings in {folder(platform)} keep hooks of your own from running (`{why}`): where those are in "
+                "force, this line does nothing"
+                + ("; the organization's line there asks your rule file too" if self.lines and not self.hooks_off else ""))
 
 
 def _line_says(group: dict, hook: dict, env, home: str, platform: str) -> list[str]:
@@ -144,7 +157,7 @@ def _line_says(group: dict, hook: dict, env, home: str, platform: str) -> list[s
 def say(found: Found, *, env, own_env, home: str, platform: str, org_there: bool, own_line: bool, out) -> None:
     """The lines `bdxguard policy` adds. `own_env`: the `env` of the person's own settings, which reaches a
     hook too (measured: `HOME`). `org_there`: an organization's rule file is there. `own_line`: the
-    person's own settings have the line."""
+    person's own settings have the line and nothing found keeps it from running."""
     where = os.path.join(folder(platform), _FILE)
     out.write("  Your organization's hook line, in Claude Code's managed settings:\n")
     if not found.there:
