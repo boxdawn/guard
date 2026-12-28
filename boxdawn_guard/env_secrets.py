@@ -17,7 +17,12 @@ from typing import NamedTuple, Optional
 from boxdawn_guard import secret_files
 
 # The one table of names. `TOKEN_COUNT`, `MAX_TOKENS`, `AWS_ACCESS_KEY_ID` are none.
-_SECRET_NAME = re.compile(r"(?:\w*_)?(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|SECRET_ACCESS_KEY)", re.A)
+# `_PASS` counts after these words only: `TESTS_PASS` is how many passed. `_PWD` is mostly a folder. An address
+# (`DATABASE_URL`) has its password in it.
+_SECRET_NAME = re.compile(r"""(?:\w*_)?(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|SECRET_ACCESS_KEY|PAT|PASSWD|PASSPHRASE
+    |(?:DB|DATABASE|MYSQL|POSTGRES|PG|REDIS|SMTP|MAIL|FTP|SFTP|SSH|SMB|ADMIN|USER)_PASS
+    |(?:DATABASE|DB|REDIS|MONGO|MONGODB|POSTGRES|POSTGRESQL|PG|MYSQL|AMQP|RABBITMQ|BROKER)_(?:URL|URI|DSN)|DSN|CONNECTION_STRING)
+    |PGPASSWORD|MYSQL_PWD""", re.A | re.X)
 
 
 def is_secret_name(name: str, any_case: bool = False) -> bool:
@@ -26,7 +31,8 @@ def is_secret_name(name: str, any_case: bool = False) -> bool:
 
 
 # A line with none of these holds nothing to follow.
-_MAY_HOLD = re.compile(r"env|export|declare|typeset|\bset\b|\bps\b|TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|ACCESS_KEY", re.I)
+_MAY_HOLD = re.compile(r"env|export|declare|typeset|\bset\b|\bps\b|TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|ACCESS_KEY"
+                       r"|(?<![A-Z])PAT\b|PASSWD|PASSPHRASE|_PASS\b|_UR[LI]\b|DSN\b|CONNECTION_STRING|MYSQL_PWD", re.I)
 
 
 class Held(NamedTuple):
