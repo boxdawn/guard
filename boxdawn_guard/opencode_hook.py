@@ -58,7 +58,9 @@ takes. So the snapshot is taken here after the decision, in the time left (`copi
 before a shell call that is neither refused nor asked about; a line the person types themselves comes through no
 hook and gets none. The plugin asks its question itself, so an asked line's snapshot is taken when the person has
 allowed it (`"kind": "snapshot"`, no answer): what they changed while the question was open is in it, and a line
-they refused is not in the list. `start_main` is run once by the plugin's `setup` (the first snapshot and the clean-up, in the
+they refused is not in the list. A patch that deletes files of the project gets one in the same two ways (`deleted`):
+it is let through unasked, and nothing else keeps what it deletes. No other change to files does: a snapshot
+before each would slow them all. `start_main` is run once by the plugin's `setup` (the first snapshot and the clean-up, in the
 background). `undo_main` prints the list and the line that puts a snapshot back, and turns snapshots off and
 on. The restore line the agent sends is refused, for the person to type in a terminal; so is the line that
 turns snapshots off or on. Nothing shows the judgment record, so none is kept. 1 keeps nothing.
@@ -131,6 +133,18 @@ def _named(command: str, cwd, project: str) -> str:
         return command
     shown = cwd if len(cwd) <= 80 else "..." + cwd[-77:]  # a row keeps 200 characters
     return f"(run in {shown}, outside this project: no file there is in this snapshot) {command}"
+
+
+def _project_files(paths: list[str], cwd, project: str) -> list[str]:
+    """Those of `paths` that are in the project, as named from it. A link is the file itself, not where it leads:
+    deleting it takes the link away."""
+    root, found = os.path.realpath(project), []
+    for path in paths:
+        full = os.path.normpath(os.path.join(cwd if isinstance(cwd, str) else project, path))
+        full = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
+        if os.path.normcase(full).startswith(os.path.normcase(root).rstrip("\\/") + os.sep):
+            found.append(os.path.relpath(full, root).replace(os.sep, "/"))
+    return found
 
 
 def _answer(decision: str, reason: str | None) -> dict:
@@ -357,7 +371,7 @@ def decide(payload: dict) -> dict | None:
         return _rule_places()
     if api in (1, 2) and kind == "rules":
         return _decide_rules(payload)
-    if api == 2 and kind == "snapshot":  # a line the person has just allowed: `_snapshot` does the rest
+    if api == 2 and kind == "snapshot":  # what the person has just allowed: `_snapshot` does the rest
         _keeps()
         return None
     if api not in (1, 2) or kind not in ("shell", "automation", "edit"):
@@ -475,18 +489,30 @@ def main() -> int:
 
 
 def _snapshot(payload: dict, out: dict | None, room: float) -> None:
-    """Undo on: a snapshot of the project before a shell call of 2 that is not refused, in the `room` seconds
-    left (`copilot_hook.snapshot_in_time`); for one that is asked about, not before it is allowed ("snapshot").
-    Only where `decide` got as far as `_keeps`."""
-    command, project = payload.get("command"), payload.get("project")
-    if payload.get("api") != 2 or payload.get("kind") not in ("shell", "snapshot") or not isinstance(command, str) \
-            or not isinstance(project, str) or not project.strip() or (out or {}).get("decision") in ("deny", "ask") \
-            or os.environ.get("CLAUDE_PLUGIN_DATA") != data_dir():
+    """Undo on: a snapshot of the project before a shell call of 2 that is not refused, and before a patch there
+    that deletes a file of the project, in the `room` seconds left (`copilot_hook.snapshot_in_time`); for one that
+    is asked about, not before it is allowed ("snapshot"). Only where `decide` got as far as `_keeps`: it does
+    not for a change to files, most of which take none."""
+    command, project, kind = payload.get("command"), payload.get("project"), payload.get("kind")
+    if payload.get("api") != 2 or kind not in ("shell", "snapshot", "edit") \
+            or not isinstance(project, str) or not project.strip() or (out or {}).get("decision") in ("deny", "ask"):
+        return
+    if kind == "edit" or (kind == "snapshot" and "deleted" in payload):
+        gone = _project_files(_deleted(payload) or [], payload.get("cwd"), project)
+        if not gone:
+            return
+        _keeps()
+        command = "patch deleting " + ", ".join(gone)
+    elif isinstance(command, str):
+        command = _named(command, payload.get("cwd"), project)
+    else:
+        return
+    if os.environ.get("CLAUDE_PLUGIN_DATA") != data_dir():
         return
     session = payload.get("session")
     from boxdawn_guard.copilot_hook import snapshot_in_time
     snapshot_in_time({"tool_name": "PowerShell" if os.name == "nt" else "Bash",
-                      "tool_input": {"command": _named(command, payload.get("cwd"), project)}, "cwd": project, "session_id": session if isinstance(session, str) else None},
+                      "tool_input": {"command": command}, "cwd": project, "session_id": session if isinstance(session, str) else None},
                      {"permissionDecision": out["decision"]} if out else None, room)
 
 

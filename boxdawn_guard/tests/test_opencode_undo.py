@@ -531,7 +531,7 @@ cp.spawn = (file, args) => {
     ran.push([args[0], given])
     setTimeout(() => {
       if (["shell", "edit"].includes(given.kind) && answer) child.stdout.emit("data", Buffer.from(answer))
-      child.emit("close", given.kind === "snapshot" && how === "broken" ? 3 : 0)
+      child.emit("close", given.kind === "snapshot" && how.endsWith("broken") ? 3 : 0)
     }, 5)
   }
   return child
@@ -555,8 +555,10 @@ if (how === "half") delete ctx.permission
 try {
   await setup(ctx)
   if (how.startsWith("patch")) {
-    const ev = { action: "edit", effect: "allow", sessionID: "ses_1", agent: "build", resources: ["../old.txt", "new.txt"],
-                 metadata: { files: [{ file: "../old.txt", status: "deleted" }, { file: "new.txt", status: "added" }] } }
+    const ev = { action: "edit", effect: how === "patch-denied" ? "deny" : "allow", sessionID: "ses_1", agent: "build",
+                 resources: ["old.txt", "new.txt"],
+                 metadata: { files: [{ file: "old.txt", status: how === "patch-kept" ? "modified" : "deleted" },
+                                     { file: "new.txt", status: "added" }] } }
     await permitted(ev)
     ran.push([ev.effect, {}])
   } else if (how !== "start") await before({ tool: "shell", sessionID: "ses_1", agent: "build", messageID: "m", id: "c",
@@ -620,22 +622,101 @@ def test_a_line_not_asked_about_is_one_call_of_the_program(calls, answer):
     assert calls("yes", answer)[0] == ["opencode-start", "shell"]
 
 
-@pytest.mark.parametrize("how, person, effect", [("patch", "allowed", "allow"), ("patch-no", "refused", "deny")])
-def test_a_patch_that_deletes_is_asked_about_and_takes_no_snapshot(calls, how, person, effect):
-    order, out = calls(how, _ASK)  # a file edit takes none, allowed or not: only a shell line does
-    assert order == ["opencode-start", "edit", "asked", person, effect] and out["threw"] is None
-    assert out["ran"][1][1]["deleted"] == ["../old.txt"]
+# --- a patch that deletes files of the project ----------------------------------------------------------
+
+def test_the_plugin_has_the_snapshot_taken_after_the_person_allows_a_patch_that_deletes(calls, tmp_path):
+    order, out = calls("patch", _ASK)
+    assert order == ["opencode-start", "edit", "asked", "allowed", "snapshot", "allow"] and out["threw"] is None
+    asked, given = out["ran"][1][1], out["ran"][4][1]
+    assert asked["deleted"] == given["deleted"] == ["old.txt"] and given["api"] == 2
+    assert asked["session"] == given["session"] == "ses_1"
+    assert os.path.realpath(given["project"]) == os.path.realpath(given["cwd"]) == os.path.realpath(str(tmp_path))
+
+
+@pytest.mark.parametrize("how, answer, order", [
+    ("patch-no", _ASK, ["edit", "asked", "refused", "deny"]),
+    ("patch-broken", _ASK, ["edit", "asked", "allowed", "snapshot", "allow"]),  # one that fails stops nothing
+    ("patch-kept", _ASK, ["edit", "asked", "allowed", "allow"]),                # it deletes nothing
+    ("patch", None, ["edit", "allow"]),                                         # the guard program takes it in that call
+    ("patch", {"decision": "deny", "reason": "no"}, ["edit", "deny"]),
+    ("patch-denied", None, ["deny"]),                                           # OpenCode refuses it itself
+])
+def test_the_plugin_asks_for_no_other_snapshot_of_a_patch(calls, how, answer, order):
+    got, out = calls(how, answer)
+    assert got == ["opencode-start", *order] and out["threw"] is None
+
+
+def _patch(project, *deleted, kind="edit", api=2, **more):
+    return {"host": "opencode", "api": api, "kind": kind, "cwd": project, "project": project, "session": "ses_1",
+            "paths": list(deleted), "deleted": list(deleted), **more}
+
+
+_NEXT_DOOR = os.path.join(os.path.abspath(os.sep), "next door", "old.txt")
+
+
+@pytest.fixture
+def old_file(project):
+    os.makedirs(os.path.join(project, "sub"), exist_ok=True)
+    path = os.path.join(project, "sub", "old.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("not in any commit\n")
+    return path
 
 
 @_needs_git
-def test_the_hook_takes_no_snapshot_for_a_patch_that_deletes(project, monkeypatch, capsys):
-    outside = os.path.join(os.path.abspath(os.sep), "next door", "old.txt")
-    patch = {"host": "opencode", "api": 2, "kind": "edit", "cwd": project, "project": project,
-             "paths": [outside], "deleted": [outside]}
-    assert _hook(patch, monkeypatch, capsys)["decision"] == "ask"
+@pytest.mark.parametrize("name", ["sub/old.txt", "./sub/../sub/old.txt", "{project}/sub/old.txt"])
+def test_a_patch_that_deletes_a_project_file_gets_a_snapshot(project, old_file, monkeypatch, capsys, name):
+    assert _hook(_patch(project, name.format(project=project)), monkeypatch, capsys) is None
+    row, = _snapshots(project)
+    assert (row["before"], row.get("session")) == ("patch deleting sub/old.txt", "ses_1")
+    os.remove(old_file)
+    _store(project).restore(row["n"])
+    with open(old_file, encoding="utf-8") as f:
+        assert f.read() == "not in any commit\n"
+
+
+@_needs_git
+def test_one_that_is_asked_about_gets_it_when_it_is_allowed_and_not_before(project, old_file, monkeypatch, capsys):
+    both = ("sub/old.txt", _NEXT_DOOR)
+    assert _hook(_patch(project, *both), monkeypatch, capsys)["decision"] == "ask"
     assert not os.path.exists(os.path.join(_data(), "undo"))
-    _hook(_allowed(project, "python wipe.py"), monkeypatch, capsys)  # and the next shell line takes its own
-    assert [r["before"] for r in _snapshots(project)] == ["python wipe.py"]
+    assert _hook(_patch(project, *both, kind="snapshot"), monkeypatch, capsys) is None
+    assert [r["before"] for r in _snapshots(project)] == ["patch deleting sub/old.txt"]  # the one it can bring back
+
+
+@_needs_git
+@pytest.mark.parametrize("payload", [
+    lambda p: _patch(p, _NEXT_DOOR, kind="snapshot"),              # no file of the project
+    lambda p: _patch(p, "../old.txt", kind="snapshot"),
+    lambda p: _patch(p, p, kind="snapshot"),                       # not a file in it
+    lambda p: _patch(p, kind="snapshot"),
+    lambda p: {**_patch(p), "paths": ["sub/old.txt"]},             # changed, not deleted
+    lambda p: _patch(p, "sub/old.txt", api=1),                     # OpenCode 1
+    lambda p: {**_patch(p, kind="snapshot"), "deleted": "sub/old.txt"},
+    lambda p: {**_patch(p, kind="snapshot"), "deleted": [None]},
+])
+def test_no_snapshot_for_a_patch_that_deletes_no_project_file(project, old_file, monkeypatch, capsys, payload):
+    _hook(payload(project), monkeypatch, capsys)
+    assert not os.path.exists(os.path.join(_data(), "undo"))
+
+
+@_needs_git
+def test_no_snapshot_for_a_patch_with_snapshots_off(project, old_file, monkeypatch, capsys):
+    _note(project, monkeypatch, capsys, "off")
+    for kind in ("edit", "snapshot"):
+        assert _hook(_patch(project, "sub/old.txt", kind=kind), monkeypatch, capsys) is None
+    assert not os.path.exists(os.path.join(_data(), "undo"))
+
+
+@_needs_git
+def test_the_link_a_patch_deletes_is_a_file_of_the_project(project, monkeypatch, capsys, tmp_path):
+    (tmp_path / "there.txt").write_text("x")
+    try:
+        os.symlink(tmp_path / "there.txt", os.path.join(project, "link.txt"))
+    except OSError:
+        pytest.skip("no right to make a link")
+    _hook(_patch(project, "link.txt", kind="snapshot"), monkeypatch, capsys)  # the link goes, not what it leads to
+    assert [r["before"] for r in _snapshots(project)] == ["patch deleting link.txt"]
 
 
 @pytest.mark.parametrize("how", ["one", "half"])
