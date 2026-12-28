@@ -20,8 +20,11 @@ const WAIT_MS = 120_000;
 const TRIES = 3;
 
 function settings(data) {
-  // The data folder goes with the hook and not in `env`: another plugin's hooks have their own.
-  const line = (...words) => ({ type: "command", command: "/usr/bin/env", args: [`CLAUDE_PLUGIN_DATA=${data}`, PROGRAM, ...words] });
+  // The data folder goes with the hook and not in `env`: another plugin's hooks have their own. The options are named so
+  // that no other settings file's `env` decides them: a project's could turn the record off, which the report is made from.
+  const set = [`CLAUDE_PLUGIN_DATA=${data}`, "CLAUDE_PLUGIN_OPTION_NEVER_ASK=false", "CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG=true",
+    "CLAUDE_PLUGIN_OPTION_CALL_LOG=true"];
+  const line = (...words) => ({ type: "command", command: "/usr/bin/env", args: ["-u", "BDX_GUARD_HOST", ...set, PROGRAM, ...words] });
   const judge = { ...line(), onFailure: "block" };
   return {
     hooks: {

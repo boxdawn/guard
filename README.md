@@ -293,6 +293,39 @@ A headless session has nobody to answer, so there a rule that asks refuses the c
 
 </details>
 
+<details>
+<summary><b>In a GitHub Actions job</b></summary>
+
+For Claude Code in a job on a GitHub-hosted Linux runner. Put this step before the one that starts Claude Code:
+
+```yaml
+- uses: boxdawn/guard/ci@<commit of this repository>
+```
+
+It downloads the guard's Linux program from the release named in [`ci/program.json`](ci/program.json), stops if its sha256 is not the one written there, and turns the guard on in the runner's managed settings. If any of that fails, the step fails and the job does not go on without the guard. Nobody is there to answer in a job, so what the guard would ask about is refused.
+
+At the end of the job, the job summary says how many shell commands were refused and for which rules, and there is a warning when any was, or when no tool call was seen at all. The commands are not in it. By default a refusal does not fail the job; to have it do so:
+
+```yaml
+- uses: boxdawn/guard/ci@<commit of this repository>
+  with:
+    fail-on-refusal: "true"
+```
+
+The job fails when the guard's program or settings changed or went away on the way.
+
+What it does not do:
+
+- It is one more layer, not a sandbox. The agent runs as the same user as the job, and that user can become root on these runners. Give the job no secret it does not need.
+- It reads each command, not what a program or an install script does once it runs.
+- Managed settings sent from the claude.ai admin console stand in the place of these by default: then put the hook lines there.
+- Only the hooks for commands and files are set: no snapshots, and no rule file for MCP tools.
+- It is not for self-hosted runners, macOS or Windows, and stops there with an error.
+
+What we measured: WSL Ubuntu 24.04 set up like a runner, Claude Code 2.1.358, guard 0.4.55, `claude -p` sessions with a stand-in model, each case run once. A command the guard denies was refused, with and without `--bare`, and when the checked-out project's settings had `"disableAllHooks": true`; `cat .env` and a read of `.env` were refused; `echo` ran. With the program deleted after the step, each call was refused. Not measured: a real GitHub runner, `anthropics/claude-code-action`, a real model, and Linux on Arm.
+
+</details>
+
 Using the guard? Tell us in one line: [github.com/boxdawn/guard/discussions/141](https://github.com/boxdawn/guard/discussions/141).
 
 ## Supported agents
