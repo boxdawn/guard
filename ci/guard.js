@@ -16,7 +16,7 @@ const PROGRAM_DIR = "/opt/boxdawn-guard";
 const PROGRAM = `${PROGRAM_DIR}/bdxguard`;
 const MANAGED_DIR = "/etc/claude-code";
 const SETTINGS = `${MANAGED_DIR}/managed-settings.d/50-boxdawn-guard.json`;
-const MARK = "in-place"; // an empty file in the data folder: gone when the record was deleted
+const MARK = "in-place"; // an empty file in the data folder: gone when that folder was deleted (a change in it is not noticed)
 const WAIT_MS = 120_000;
 const TRIES = 3;
 
