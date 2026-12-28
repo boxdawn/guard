@@ -324,7 +324,7 @@ What it does not do:
 - Only the hooks for commands and files are set: no snapshots, and no rule file for MCP tools.
 - It is not for self-hosted runners, macOS or Windows, and stops there with an error.
 
-What we measured: WSL Ubuntu 24.04 set up like a runner, Claude Code 2.1.358, guard 0.4.55, `claude -p` sessions with a stand-in model, each case run once. A command the guard denies was refused, with and without `--bare`, and when the checked-out project's settings had `"disableAllHooks": true`; and so was one inside the project's own slash command; `cat .env` and a read of `.env` were refused; `echo` ran. With the program deleted after the step, each call was refused, and the job failed at the end. Not measured: a real GitHub runner, `anthropics/claude-code-action`, a real model, and Linux on Arm.
+What we measured: WSL Ubuntu 24.04 set up like a runner, Claude Code 2.1.358, guard 0.4.55, `claude -p` sessions with a stand-in model, each case run once. A command the guard denies was refused, with and without `--bare`, and when the checked-out project's settings had `"disableAllHooks": true`; and so was one inside the project's own slash command; `cat .env` and a read of `.env` were refused; `echo` ran. With the program deleted after the step, each call was refused, and the job failed at the end. On GitHub's own runners (`ubuntu-latest` and `ubuntu-24.04-arm`, 2026-12-29, the same Claude Code and guard, a stand-in model), seven sessions each ran their command before this step; after it two harmless ones ran, and four denied commands and one asked about did not, `--bare` and `"disableAllHooks": true` among them. Not measured: `anthropics/claude-code-action` and a real model.
 
 </details>
 
