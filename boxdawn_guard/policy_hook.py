@@ -365,6 +365,38 @@ def _claude_form(value) -> str | None:
     return None
 
 
+def guard_may_not_run(path: str) -> str | None:
+    """What to say when the person's settings file at `path` turns this guard's plugin on and holds something for
+    which Claude Code left the whole file out, the plugin with it (measured: 2.1.337, Linux, `-p`). None says
+    nothing about the file: most of what it can be wrong in is not looked at here."""
+    try:
+        with open(path, "rb") as f:
+            if b"boxdawn-guard@" not in f.read():
+                return None  # not turned on there
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        return (f"Boxdawn guard: {path} could not be read ({type(e).__name__}), so whether Claude Code reads it cannot be "
+                "told from here: `claude doctor` tells.\n")
+    value, wrong, _ = _load_settings(path, lambda v: None if isinstance(v, dict) else "it is not a JSON object")
+    if value is not None:
+        plugins = value.get("enabledPlugins")
+        ours = [v for k, v in plugins.items() if k.startswith("boxdawn-guard@")] if isinstance(plugins, dict) else []
+        if not any(ours):
+            return None
+        from boxdawn_guard import policy_managed
+        wrong = policy_managed.own_not_read(value)
+        if not all(isinstance(v, bool) for v in ours):
+            wrong = "in `enabledPlugins` this guard's value is neither true nor false"
+    elif wrong not in ("it is not JSON", "it is not a JSON object"):
+        return None  # what this guard does not write again, Claude Code may well read (a key twice: measured)
+    if not wrong:
+        return None
+    return (f"Boxdawn guard: Claude Code may leave out the whole of {path}, because {wrong}. Then the guard turned on "
+            "there does not run at all: no command is denied or asked about, and a headless session may not say so. Run "
+            "`claude doctor` to see, and start a new session once the file is put right.\n")
+
+
 class _Twice(ValueError):
     pass
 
@@ -661,6 +693,7 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
         unread = (f"Claude Code may leave this whole file out, because {unread}: then the line does nothing until that is put "
                   "right")
     if argv == ["policy"]:
+        out.write(guard_may_not_run(path) or "")
         out.write(f"Boxdawn guard rules for connected servers' tools and fetched pages: {_state(settings, exe)} in "
                   f"{path}"
                   + (f" ({wrong})" if wrong else "") + "\n")
@@ -672,7 +705,8 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
                     out.write(f"  But {but}.\n")
             out.write(f"  If bdxguard.exe is not there or takes longer than {TIMEOUT} seconds, the call goes on.\n")
             out.write("  Whether Claude Code runs the line cannot all be told from here: a value in this file that it does not "
-                      "take can keep it from reading the whole file, and a project's settings can turn hooks off "
+                      "take can keep it from reading the whole file, a guard turned on there with it, and a "
+                      "project's settings can turn hooks off "
                       "(`disableAllHooks`). `claude doctor` lists such a value, and `/hooks` in a session the hooks it has.\n")
         # The hook gets the environment the managed settings give it, and what they name stands (measured).
         by_org = managed.env.get(policy_files.ORG_ENV, "").strip()

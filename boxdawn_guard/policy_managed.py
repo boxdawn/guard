@@ -114,6 +114,8 @@ def own_not_read(value: dict) -> str | None:
     in a headless session (measured)."""
     if not isinstance(value.get("disableAllHooks", False), bool):
         return "`disableAllHooks` is neither true nor false"
+    if not isinstance(value.get("hooks", {}), dict) and not (isinstance(value["hooks"], list) and value["hooks"]):
+        return None  # a text, null or an empty list: the rest of the file is read (measured)
     return not_loaded(value)
 
 

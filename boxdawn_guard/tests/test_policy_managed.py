@@ -8,7 +8,7 @@ import os
 
 import pytest
 
-from boxdawn_guard import policy_files, policy_hook, policy_managed
+from boxdawn_guard import judgment_log, policy_files, policy_hook, policy_managed
 
 REAL_FOLDER = policy_managed.folder  # before conftest puts a test's folder in its place
 CURRENT = "plugins/data/boxdawn-guard-boxdawn/current"
@@ -369,6 +369,38 @@ def test_the_persons_own_file_that_claude_code_leaves_out(machine, more, read):
     # Said each time, and after what is known: what is not seen from here (measured: `model` 5) is not said to be right.
     text = said(machine)
     assert text.index("Whether Claude Code runs the line cannot all be told from here") > text.find("may leave this whole file out")
+
+
+ON = {"enabledPlugins": {"boxdawn-guard@boxdawn": True}}
+NO_COMMAND = [{"hooks": [{"type": "command"}]}]
+
+
+@pytest.mark.parametrize("settings, may_not_run", [  # measured with real sessions (2.1.337): was the plugin loaded?
+    ({**ON, "hooks": {"PreToolUse": NO_COMMAND}}, True), ({**ON, "hooks": {"PermissionRequest": NO_COMMAND}}, True),
+    ({**ON, "disableAllHooks": "false"}, True), ({"enabledPlugins": {"boxdawn-guard@boxdawn": "true"}}, True),
+    (json.dumps(ON)[:-1] + ",}", True), ("// mine\n" + json.dumps(ON), True), (json.dumps(ON)[:-1], True),
+    ({**ON, "hooks": [{"x": 1}]}, True), ({**ON, "hooks": {"PreToolUse": {}}}, True), ({**ON, "hooks": {"PreToolUse": "x"}}, True),
+    ({**ON, "hooks": {"PreToolUse": ["x"]}}, True), ({**ON, "hooks": {"PreToolUse": [{"matcher": "Bash"}]}}, True),
+    ({**ON, "hooks": {"PreToolUse": [{"matcher": 5, "hooks": []}]}}, True), ({**ON, "disableAllHooks": None}, True),
+    ({**ON, "disableAllHooks": 0}, True), ({"enabledPlugins": {"boxdawn-guard@boxdawn": ["0.4.54"]}}, True),
+    (ON, False), ({**ON, "hooks": []}, False), ({**ON, "hooks": "x"}, False), ({**ON, "hooks": None}, False),
+    ({**ON, "hooks": {"hooks": {"PreToolUse": []}}}, False), ('{"model": "opus", "model": "opus", ' + json.dumps(ON)[1:], False),
+    ({**ON, "hooks": {"Stop": NO_COMMAND}}, False), ({**ON, "nosuchkey": 5}, False),
+    # the guard is not turned on there, so nothing is said of it
+    ({}, False), ("", False), ({"disableAllHooks": "false"}, False), (None, False),
+    ({"enabledPlugins": {"boxdawn-guard@boxdawn": False}, "disableAllHooks": "false"}, False)])
+def test_policy_and_log_say_when_claude_code_may_leave_out_the_file_that_turns_the_guard_on(
+        machine, monkeypatch, capsys, settings, may_not_run):
+    file = machine[0] / ".claude" / "settings.json"
+    if settings is not None:
+        put(file, settings)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(file.parent))
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(machine[0] / "data"))
+    assert judgment_log._cli(["log"]) == 0
+    for text in (said(machine), capsys.readouterr().out):
+        first = text.split("\n")[0]
+        assert ("the guard turned on there does not run at all" in first and "`claude doctor`" in first) == may_not_run
+        assert ("does not run at all" in text) == may_not_run
 
 
 @pytest.mark.parametrize("platform, rule_file", [
