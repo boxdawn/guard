@@ -987,6 +987,11 @@ def _plain_repository(project: str) -> bool:
         return False
 
 
+# To the person (`undo.NoRoom`).
+NO_ROOM = ("Boxdawn guard: this disk has little room left, so commands now run without a snapshot of the project first: "
+           "files they delete or change cannot be put back. Snapshots start again when there is room.")
+
+
 def _snapshot_before(payload: dict, out: dict | None) -> None:
     """`undo` on: a snapshot of the project before a command that was not denied.
     The decision is already made and stays as it is, whatever happens here. Droid has no plugin
@@ -1054,6 +1059,8 @@ def main() -> int:
         answer.decided(out)
         answer.stop()  # a snapshot has its own time (`undo.HOOK_BUDGET`), and Claude Code waits for it
         _snapshot_before(payload, out)
+        if isinstance(payload, dict) and payload.get(undo.TELL):  # once in a session; the decision stays as it is
+            out = {**(out or {}), "systemMessage": messages_ko.NO_ROOM if _korean() else NO_ROOM}
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a call through
         tool = payload.get("tool_name") if isinstance(payload, dict) else None
         if isinstance(tool, str) and (tool in _FILE_TOOLS or tool == _DROID_PATCH):
