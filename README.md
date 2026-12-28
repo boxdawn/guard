@@ -247,6 +247,44 @@ What we measured: WSL Ubuntu 24.04, Claude Code 2.1.335, headless `claude -p` se
 
 Not measured: interactive sessions, a real model, native Linux, macOS, Windows, delivery through MDM or the admin console, installs behind a proxy or offline, a local administrator changing the managed settings (the documentation notes that on WSL `/etc/claude-code` is writable by the user too), and the guard's own files in `~/.claude/plugins` changed by hand (they sit in the user's home folder).
 
+**Your organization's rules for MCP tools and web hosts.** Since 0.4.54 the guard can also read a rule file of yours, in the form described in [Your own rules for MCP tools and fetched pages](#your-own-rules-for-mcp-tools-and-fetched-pages). Put it at `/etc/boxdawn-guard/policy.json` on Linux and WSL, `/Library/Application Support/Boxdawn/guard/policy.json` on macOS, or `C:\Program Files\Boxdawn\guard\policy.json` on Windows. In Claude Code the plugin alone does not read it: add these two keys to the managed settings above, `env` beside the variable that is there.
+
+```json
+{
+  "env": {
+    "CLAUDE_CODE_SYNC_PLUGIN_INSTALL": "1",
+    "BOXDAWN_GUARD_ORG_POLICY": "/etc/boxdawn-guard/policy.json"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__.*|WebFetch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/data/boxdawn-guard-boxdawn/current/bdxguard.exe\" policy-hook",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+- The program is called `bdxguard.exe` on every system. Without `onFailure`, a mistake in this line lets every call through and says nothing, so after setting it up, try a call your rules deny.
+- `BOXDAWN_GUARD_ORG_POLICY` names the file, so that its absence shows: every MCP tool call and every fetch is then asked about, as with a file that cannot be read. Without it, a machine where the file is gone is one with no rules.
+- With `onFailure` set to `block`, those calls are blocked while the program is not there. Keep `CLAUDE_CODE_SYNC_PLUGIN_INSTALL` with it, so that a new machine's first session installs the guard before its first call.
+
+What we measured: WSL Ubuntu 24.04, Claude Code 2.1.337, guard 0.4.54, headless `claude -p` sessions with a stand-in model, each case run once, with a rule that denies one MCP server, one that asks about another, and in some of the cases one that denies a web host:
+
+- On a machine with nothing but these settings and the rule file, the first session installed the guard and denied the first call. A server no rule names was not stopped.
+- With the hook line and the rule file in place, the rules held when the user set `disableAllHooks` in their settings or through `--settings`, set the plugin to `false`, allowed the servers in `permissions`, ran `bdxguard policy off`, had a rule file of their own with no rules, or pointed `BOXDAWN_GUARD_ORG_POLICY` at such a file in their settings; with `--setting-sources project` and with `--dangerously-skip-permissions`; and after the guard's program or its data folder was deleted, which the next session's start put back.
+- With `HOME` set to another folder in the user's settings, the program is not found: the calls were blocked with `onFailure`, and went through without it.
+
+A headless session has nobody to answer, so there a rule that asks refuses the call. Not measured: the card such a rule shows in an interactive session, macOS, Windows (where this line needs Git Bash), and a user who puts another program in the guard's place in their home folder.
+
 </details>
 
 Using the guard? Tell us in one line: [github.com/boxdawn/guard/discussions/141](https://github.com/boxdawn/guard/discussions/141).
