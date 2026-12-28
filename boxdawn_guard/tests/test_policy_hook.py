@@ -374,7 +374,7 @@ def test_status_says_what_is_on_and_which_files_were_read(place):
     cli(place, "on")
     put(person_file(home), "{broken")
     code, said = cli(place)
-    assert ": on in " in said and "cannot be used" in said
+    assert ": the hook line is there in " in said and "cannot be used" in said
     assert not settings(home).with_name("settings.json.tmp").exists()
 
 
@@ -646,7 +646,7 @@ def test_a_line_written_by_hand_as_one_shell_line_is_this_guards_too(place):
     home, _ = place
     by_hand = {"type": "command", "command": '"C:/Users/me/.claude/plugins/data/x/current/bdxguard.exe" policy-hook'}
     put(settings(home), {"hooks": {"PreToolUse": [{"matcher": "mcp__.*|WebFetch", "hooks": [by_hand]}]}})
-    assert "on, not as `policy on` writes it (it is written as one shell line" in cli(place)[1]
+    assert "the hook line is there, not as `policy on` writes it (it is written as one shell line" in cli(place)[1]
     code, said = cli(place, "on")
     assert code == 0 and "it is written as one shell line" in said and "was written again" in said
     assert json.loads(settings(home).read_text("utf-8")) == STANDARD
@@ -682,7 +682,7 @@ def test_on_writes_a_line_that_differs_as_it_should_be_and_says_what_differed(pl
     theirs = {"type": "command", "command": "their-check"}
     line = {"type": "command", "command": "C:/data/current/bdxguard.exe", **hook}
     put(settings(home), {"model": "x", "hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [theirs, line]}]}})
-    assert "on, not as `policy on` writes it" in cli(place)[1] and what in cli(place)[1]
+    assert "the hook line is there, not as `policy on` writes it" in cli(place)[1] and what in cli(place)[1]
     code, said = cli(place, "on")
     assert code == 0 and what in said and "was written again" in said and "is already in" not in said
     assert json.loads(settings(home).read_text("utf-8")) == {"model": "x", "hooks": {"PreToolUse": [
@@ -690,7 +690,7 @@ def test_on_writes_a_line_that_differs_as_it_should_be_and_says_what_differed(pl
     before = settings(home).read_bytes()
     code, said = cli(place, "on")
     assert code == 0 and "is already in" in said and settings(home).read_bytes() == before
-    assert ": on in " in cli(place)[1]
+    assert ": the hook line is there in " in cli(place)[1]
 
 
 def test_a_line_that_is_there_twice_becomes_one(place):
@@ -707,7 +707,7 @@ def test_the_view_does_not_fault_the_programs_place_where_it_cannot_know_it(plac
     put(settings(home), STANDARD)
     out = io.StringIO()
     assert policy_hook.cli(["policy"], env={}, home=str(home), platform="linux", exe=None, out=out) == 0
-    assert ": on in " in out.getvalue()
+    assert ": the hook line is there in " in out.getvalue()
 
 
 def nested(depth):

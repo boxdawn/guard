@@ -510,10 +510,11 @@ def _state(settings: dict | None, exe: str | None) -> str:
     if not is_on(settings):
         return "off"
     said = differs(settings, exe)
-    return "on, not as `policy on` writes it (" + "; ".join(said) + ")" if said else "on"
+    return "the hook line is there" + (", not as `policy on` writes it (" + "; ".join(said) + ")," if said else "")
 
 
-_HOOKS_OFF = "hooks are turned off there (`disableAllHooks`): the line does nothing until they are on again"
+_HOOKS_OFF = ("hooks are turned off there (`disableAllHooks`): the line does nothing until they are on again, there or in a "
+              "project's settings")
 _REWRITTEN = "the file is written again, so its indentation and the way its numbers are written may change"
 
 
@@ -657,7 +658,8 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
     stopped = managed.stops_own(system)
     unread = policy_managed.own_not_read(settings) if settings is not None else None
     if unread:
-        unread = f"Claude Code does not read this file, because {unread}: the line does nothing until that is put right"
+        unread = (f"Claude Code may leave this whole file out, because {unread}: then the line does nothing until that is put "
+                  "right")
     if argv == ["policy"]:
         out.write(f"Boxdawn guard rules for connected servers' tools and fetched pages: {_state(settings, exe)} in "
                   f"{path}"
@@ -669,9 +671,9 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
                 if but:
                     out.write(f"  But {but}.\n")
             out.write(f"  If bdxguard.exe is not there or takes longer than {TIMEOUT} seconds, the call goes on.\n")
-            if not unread:
-                out.write("  A value in this file that Claude Code does not take keeps it from reading the whole file, this line "
-                          "too, and a headless session does not say so: `claude doctor` lists such a value.\n")
+            out.write("  Whether Claude Code runs the line cannot all be told from here: a value in this file that it does not "
+                      "take can keep it from reading the whole file, and a project's settings can turn hooks off "
+                      "(`disableAllHooks`). `claude doctor` lists such a value, and `/hooks` in a session the hooks it has.\n")
         # The hook gets the environment the managed settings give it, and what they name stands (measured).
         by_org = managed.env.get(policy_files.ORG_ENV, "").strip()
         asked = {**env, policy_files.ORG_ENV: by_org} if by_org else env
@@ -749,7 +751,8 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
         if but:
             out.write(f"But {but}.\n")
     out.write((f"An empty rule file was made: {person}\n" if made else f"Your rule file: {person}\n")
-              + "Sessions started from now on ask it before a connected server's tool or a fetch.\n")
+              + "Where Claude Code runs the line, sessions started from now on ask it before a connected server's tool or a "
+                "fetch: `bdxguard policy` says what is seen to keep it from running.\n")
     if changed:
         # `definitions_seen` compares the hooks in this file at a session's start: it will find this line.
         out.write("With `change_notice` on, the next session in a folder the guard has looked at before says once that hooks "

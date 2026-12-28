@@ -5,7 +5,9 @@ A line that names the program wrongly lets every call through and nobody is told
 out), so what is looked at is whether the program is where the line says, and what happens when it is not.
 And when one PreToolUse or PermissionRequest hook in a file is not valid, Claude Code loads none of that
 file's hooks, this line with them. What is said of either was measured with Claude Code 2.1.337 on Linux;
-what cannot be told from here is said to be that, and `claude doctor` is named for the rest.
+what cannot be told from here is said to be that. Claude Code's own check of a settings file is not made again
+here: only the plain mistakes are looked for, a line that is there is never said to run, and `claude doctor`
+and `/hooks` are named for the rest.
 
 By Claude Code's documentation (code.claude.com/docs/en/managed-settings, read 2026-12-28) the settings
 file is read with the `*.json` files of `managed-settings.d` beside it, in the order of their names: a
@@ -30,13 +32,15 @@ _COMMAND = ('"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/data/boxdawn-guard-box
             'policy-hook')
 _NEAR = re.compile("bdxguard|boxdawn|policy-hook", re.IGNORECASE)
 _LINE_END = re.compile(r"[ \t]+policy-hook[ \t\n]*$")
-_ASKS = re.compile(r"(?i:bdxguard(?:\.exe)?)[\"']?[ \t]+policy-hook(?![\w-])")
+_ASKS = re.compile(r"(?i:bdxguard(?:\.exe)?)[\"']?(?:[ \t]|\\\n)+[\"']?policy-hook(?![\w-])")
+_ONE_WORD = re.compile(r"\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'#])+")
 _HOME = r"\$HOME(?![A-Za-z0-9_])|\$\{HOME\}"
 _NAMES = re.compile(r"\$\{(HOME|CLAUDE_CONFIG_DIR)(?::-((?:[^{}$]|" + _HOME + r")*))?\}|\$(HOME|CLAUDE_CONFIG_DIR)(?![A-Za-z0-9_])")
 _WHOLE = {"win32": re.compile(r"[A-Za-z]:[\\/]|[\\/]{2}")}
 _ELSEWHERE = ("Managed settings that came another way (the claude.ai admin console, MDM, the Windows registry) are not "
               "looked at here, and one of those may stand in the place of a file: `/status` in Claude Code names the "
-              "ones in force. `claude doctor` lists what in a settings file Claude Code does not load.")
+              "ones in force. A line that is there is not known to run: `claude doctor` lists what in a settings file Claude "
+              "Code does not load, and `/hooks` in a session the hooks it has.")
 
 # What a hook of each kind must have, and what each of its fields is (the documentation, and what Claude Code
 # 2.1.337 refused). A field with another name changes nothing (measured).
@@ -48,7 +52,7 @@ _FAILURE = {"onFailure": lambda v: v in ("continue", "block")}
 _KINDS = {
     "command": (("command",), {"command": _TEXT, "args": _TEXTS, "async": _TRUTH, "asyncRewake": _TRUTH,
                                "shell": lambda v: v in ("bash", "powershell"), **_FAILURE}),
-    "http": (("url",), {"url": lambda v: isinstance(v, str) and "://" in v, "headers": lambda v: isinstance(v, dict),
+    "http": (("url",), {"url": lambda v: isinstance(v, str) and ":" in v, "headers": lambda v: isinstance(v, dict),
                         "allowedEnvVars": _TEXTS, **_FAILURE}),
     "mcp_tool": (("server", "tool"), {"server": _TEXT, "tool": _TEXT, "input": lambda v: isinstance(v, dict), **_FAILURE}),
     "prompt": (("prompt",), {"prompt": _TEXT, "model": _TEXT, "continueOnBlock": _TRUTH}),
@@ -82,7 +86,7 @@ def not_loaded(value: dict) -> str | None:
     if not isinstance(hooks, dict):
         return "`hooks` is not an object"
     for name, held in hooks.items():
-        if name not in _ALL_OR_NONE and isinstance(held, dict) and any(event in held for event in _ALL_OR_NONE):
+        if name not in _ALL_OR_NONE and isinstance(held, dict) and any(held.get(event) for event in _ALL_OR_NONE):
             return f"`hooks.{name}` holds hooks and is no event"
     for event in _ALL_OR_NONE:
         groups = hooks.get(event)
@@ -175,14 +179,15 @@ def program(hook: dict, env, home: str, platform: str) -> str | None:
 
 class Found:
     """What the managed settings files hold about the rules. `lines`: (file, group, hook) for each hook line
-    that asks the rule files; `unsure`: (file, hook) for a line that starts the program for it with more around
-    it; `near`: files that name this guard among their hooks and have neither; `dead`: file -> what keeps its
+    that asks the rule files; `unsure`: (file, group, hook) for one that starts the program for it with more
+    around it or another way; `near`: files that name this guard among their hooks and have neither; `dead`: file -> what keeps its
     hooks from being loaded; `wrong`: what could not be read; `read`: the files that were."""
 
     def __init__(self, platform: str):
         from boxdawn_guard import policy_hook
         self.lines, self.unsure, self.near, self.dead, self.wrong, self.read, self.env = [], [], [], {}, [], [], {}
         self.hooks_off = self.only = False
+        self.locked = None  # `strictPluginOnlyCustomization`
         there, unseen = files(platform)
         self.there = bool(there or unseen)
         if unseen:
@@ -200,15 +205,18 @@ class Found:
             only = value.get("allowManagedHooksOnly")
             if only is not None:  # and here any other value but "false" is read as true (measured)
                 self.only = not (only is False or only == "false")
+            locked = value.get("strictPluginOnlyCustomization")
+            if locked is not None:  # lists of two files are joined, any other value stands alone (measured)
+                self.locked = self.locked + locked if isinstance(locked, list) and isinstance(self.locked, list) else locked
             wrong = not_loaded(value)
             if wrong:
                 self.dead[path] = wrong
             seen = len(self.lines) + len(self.unsure)
             for group, hook in _pre_tool_use(value):
-                if policy_hook._ours(hook):
+                if policy_hook._ours(hook) and (hook.get("args") or _ONE_WORD.fullmatch(_LINE_END.sub("", hook["command"]))):
                     self.lines.append((path, group, hook))
-                elif isinstance(hook.get("command"), str) and hook.get("args") is None and _ASKS.search(hook["command"]):
-                    self.unsure.append((path, hook))
+                elif isinstance(hook.get("command"), str) and _ASKS.search(_written(hook)):
+                    self.unsure.append((path, group, hook))
             if len(self.lines) + len(self.unsure) == seen and _NEAR.search(json.dumps(
                     {k: v for k, v in value.items() if k not in ("env", "enabledPlugins", "extraKnownMarketplaces")})):
                 self.near.append(path)
@@ -216,13 +224,20 @@ class Found:
     def stops_own(self, platform: str) -> str | None:
         """Why the line in the person's own settings does nothing under these settings (measured, Claude Code
         2.1.337: a call the person's own rule denies went through), or None."""
-        if not (self.hooks_off or self.only):
+        locked = "hooks" in self.locked if isinstance(self.locked, list) else self.locked not in (None, False)
+        if not (self.hooks_off or self.only or locked):
             return None
-        why = "disableAllHooks" if self.hooks_off else "allowManagedHooksOnly"
+        why = "disableAllHooks" if self.hooks_off else "allowManagedHooksOnly" if self.only else "strictPluginOnlyCustomization"
         by_org = not self.hooks_off and any(path not in self.dead for path, _, _ in self.lines)
         return (f"the managed settings in {folder(platform)} keep hooks of your own from running (`{why}`): where those are in "
                 "force, this line does nothing"
                 + ("; the organization's line there, where it works, asks your rule file too" if by_org else ""))
+
+
+def _written(hook: dict) -> str:
+    """The command and its arguments, as one line to look through and to show."""
+    args = hook.get("args")
+    return " ".join([hook["command"], *(a for a in args if isinstance(a, str))] if isinstance(args, list) else [hook["command"]])
 
 
 def _pre_tool_use(value: dict):
@@ -236,7 +251,7 @@ def _pre_tool_use(value: dict):
 
 
 def _line_says(group: dict, hook: dict, env, home: str, platform: str) -> list[str]:
-    from boxdawn_guard.policy_hook import MATCHER, TIMEOUT, _plain
+    from boxdawn_guard.policy_hook import _plain
     blocks = hook.get("onFailure") == "block"
     then = "The calls it is about are blocked until it is" if blocks else "The calls it is about go on, and nothing says so"
     at = program(hook, env, home, platform)
@@ -253,6 +268,13 @@ def _line_says(group: dict, hook: dict, env, home: str, platform: str) -> list[s
         said = [f"its program is there: {at}"]
     if platform == "win32" and not hook.get("args") and hook.get("shell") != "powershell":
         said.append("it is a line for Git Bash: where that is not installed, Claude Code gives it to PowerShell")
+    return said + _hook_says(group, hook)
+
+
+def _hook_says(group: dict, hook: dict) -> list[str]:
+    """What of the hook's other fields keeps it from asking, whatever its command does."""
+    from boxdawn_guard.policy_hook import MATCHER, TIMEOUT, _plain
+    blocks, said = hook.get("onFailure") == "block", []
     if hook.get("async") is True:
         said.append("it is run in the background (`async`): its answer is not waited for, and the calls go on")
     if "if" in hook:
@@ -290,11 +312,13 @@ def say(found: Found, *, env, own_env, home: str, platform: str, org_there: bool
                       "calls it is about go on\n")
         for line in _line_says(group, hook, seen, set_home, platform):
             out.write(f"      {line}\n")
-    for path, hook in found.unsure:
-        out.write(f"    {path}: a line that starts bdxguard's `policy-hook` with more around it; what comes of it cannot be told "
-                  f"from here: `{_plain(hook['command'], 200)}`\n")
+    for path, group, hook in found.unsure:
+        out.write(f"    {path}: a line that names bdxguard's `policy-hook` with more around it, or written another way; what comes "
+                  f"of it cannot be told from here: `{_plain(_written(hook), 200)}`\n")
         if path in found.dead:
-            out.write(f"      and Claude Code loads no hook of this file, because {found.dead[path]}\n")
+            out.write(f"      and it does NOTHING: Claude Code loads no hook of this file, because {found.dead[path]}\n")
+        for line in _hook_says(group, hook):
+            out.write(f"      {line}\n")
     if (found.lines or found.unsure) and found.hooks_off:
         out.write("      hooks are turned off there (`disableAllHooks`): the line does nothing\n")
     if found.lines and not found.env.get(policy_files.ORG_ENV, "").strip():
@@ -309,7 +333,7 @@ def say(found: Found, *, env, own_env, home: str, platform: str, org_there: bool
                       + "\n")
         if org_there:
             out.write("    The organization's rule file is there, and no line found here has Claude Code ask it"
-                      + (": your own line does, while it is on" if own_line else "") + ".\n")
+                      + (": your own line does, where Claude Code runs it" if own_line else "") + ".\n")
     out.write(f"    {_ELSEWHERE}\n")
 
 

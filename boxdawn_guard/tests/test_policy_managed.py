@@ -108,7 +108,7 @@ def test_no_line_and_an_organizations_file(machine):
     policy_hook.cli(["policy", "on"], env={}, home=str(home), platform="linux", exe="X", out=io.StringIO())
     assert "no line found here has Claude Code ask it: your own line does" not in said(machine)  # `X` is no bdxguard
     policy_hook.cli(["policy", "on"], env={}, home=str(home), platform="linux", exe="C:/d/bdxguard.exe", out=io.StringIO())
-    assert "no line found here has Claude Code ask it: your own line does, while it is on.\n" in said(machine)
+    assert "no line found here has Claude Code ask it: your own line does, where Claude Code runs it.\n" in said(machine)
 
 
 @pytest.mark.parametrize("line", [LINE.replace("policy-hook", "policy"), LINE.replace("bdxguard", "bdxgaurd"),
@@ -248,7 +248,7 @@ NOT_LOADED = [
     {**OK, "statusMessage": 5}, {**OK, "once": "yes"}, {"type": "http"}, {"type": "http", "url": "example.invalid/x"},
     {"type": "http", "url": "https://example.invalid/x", "headers": ["a"]}, {"type": "mcp_tool", "server": "x"},
     {**OK, "type": "prompt"}, {"type": "prompt", "prompt": "x", "model": 5}]
-LOADED = [OK, {**OK, "command": ""}, {**OK, "acme": 1}, {**OK, "timeout": 10 ** 9}, {**OK, "if": "Bash("}, {**OK, "asyncRewake": True},
+LOADED = [{"type": "http", "url": "mailto:a@b.c"}, {"type": "http", "url": "http:example.invalid"}, OK, {**OK, "command": ""}, {**OK, "acme": 1}, {**OK, "timeout": 10 ** 9}, {**OK, "if": "Bash("}, {**OK, "asyncRewake": True},
           {**OK, "args": []}, {**OK, "async": False}, {**OK, "shell": "bash"}, {**OK, "statusMessage": "x"}, {**OK, "once": True}]
 NOTHING = "it does NOTHING: Claude Code loads no hook of this file"
 
@@ -271,6 +271,7 @@ def test_one_hook_that_is_not_valid_keeps_the_whole_file_from_loading(machine, t
     ({"PreToolUse": ["x"]}, False), ({"PreToolUse": [{"matcher": "Bash"}]}, False), ({"PreToolUse": [{"matcher": "Bash", "hooks": None}]}, False),
     ({"PreToolUse": [{"matcher": None, "hooks": [OK]}]}, False), ({"PreToolUse": [{"matcher": ["Bash"], "hooks": [OK]}]}, False),
     ({"PermissionRequest": {"hooks": [OK]}}, False), ({"hooks": {"PreToolUse": [{"hooks": [OK]}]}}, False),
+    ({"hooks": {"PreToolUse": []}}, True),
     ({"PreToolUse": [{"matcher": "Bash", "hooks": []}]}, True), ({"PreToolUse": [{"matcher": "Bash", "hooks": [OK], "acme": 1}]}, True),
     ({"PermissionRequest": None}, True), ({"PostToolUse": {"matcher": "Bash"}}, True), ({"PreTool": [{"hooks": [OK]}]}, True),
     ({"PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command"}]}]}, True)])
@@ -298,14 +299,38 @@ def test_what_else_keeps_the_line_from_asking(machine):
         assert words in said(machine)
 
 
-@pytest.mark.parametrize("more", [" 2>/dev/null", " || exit 2", " || true"])
-def test_a_line_with_more_around_it_is_not_said_to_be_missing(machine, more):
-    # Each held the rule in a real session; what any such line does is not told from here.
+@pytest.mark.parametrize("line, args", [
+    # each held the rule in a real session
+    (LINE + " 2>/dev/null", None), (LINE + " || exit 2", None), (LINE + " || true", None), (f"bash -c '{LINE}'", None), ("exec " + LINE, None),
+    ("ACME=1 " + LINE, None), ("cd / && " + LINE, None), (LINE.replace(" policy-hook", ' "policy-hook"'), None),
+    (LINE.replace(" policy-hook", " \\\n  policy-hook"), None), ("/usr/bin/env", ["/d/bdxguard.exe", "policy-hook"]),
+    ("/bin/sh", ["-c", LINE]), ("/d/bdxguard.exe", ["policy-hook", "--quiet"]),
+    # and in each of these the call went through
+    ("# " + LINE, None), ("echo " + LINE, None), ("true || " + LINE, None), (LINE + " >/dev/null", None)])
+def test_a_line_with_more_around_it_is_said_neither_to_be_there_nor_to_be_missing(machine, line, args):
     put(machine[2], {"v": 1})
-    put(machine[1] / "managed-settings.json", managed(LINE + more))
+    hook = {"args": args} if args else {}
+    put(machine[1] / "managed-settings.json", managed(line, hook=hook))
     text = said(machine)
-    assert "with more around it; what comes of it cannot be told from here" in text
-    assert "no hook line" not in text and "no line found" not in text
+    assert "written another way; what comes of it cannot be told from here" in text
+    assert "no hook line" not in text and "no line found" not in text and "managed-settings.json: there" not in text
+    assert "matcher" not in text and "background" not in text
+    put(machine[1] / "managed-settings.json", managed(line, hook={**hook, "async": True}, matcher="Bash"))
+    text = said(machine)  # what is known all the same
+    assert "run in the background (`async`)" in text and "its matcher is `Bash`" in text
+
+
+@pytest.mark.parametrize("values, stops", [
+    ([True], True), (["true"], True), ([5], True), ([["hooks"]], True), ([["hooks", "x"]], True), ([False], False), ([[]], False),
+    ([["skills"]], False), ([True, False], False), ([["hooks"], ["skills"]], True)])
+def test_customization_from_plugins_only_keeps_the_persons_own_line_from_running(machine, values, stops):
+    home, at, _ = machine
+    policy_hook.cli(["policy", "on"], env={}, home=str(home), platform="linux", exe="C:/d/bdxguard.exe", out=io.StringIO())
+    for i, value in enumerate(values):
+        put(at / "managed-settings.d" / f"{i}.json", {"strictPluginOnlyCustomization": value})
+    assert ("own from running (`strictPluginOnlyCustomization`)" in said(machine)) == stops
+    put(at / "managed-settings.d" / "9.json", managed())  # the organization's own line runs all the same
+    assert "NOTHING" not in said(machine)
 
 
 @pytest.mark.parametrize("later, off", [(None, True), (0, True), ("false", True), (False, False)])
@@ -339,8 +364,10 @@ def test_the_persons_own_file_that_claude_code_leaves_out(machine, more, read):
     out = io.StringIO()
     assert policy_hook.cli(["policy", "on"], env={}, home=str(home), platform="linux", exe="C:/d/bdxguard.exe", out=out) == 0
     for text in (out.getvalue(), said(machine)):
-        assert ("Claude Code does not read this file, because" in text) == (not read)
-    assert ("`claude doctor` lists such a value" in said(machine)) == read  # what is not seen from here (measured: `model` 5)
+        assert ("Claude Code may leave this whole file out, because" in text) == (not read)
+    # Said each time, and after what is known: what is not seen from here (measured: `model` 5) is not said to be right.
+    text = said(machine)
+    assert text.index("Whether Claude Code runs the line cannot all be told from here") > text.find("may leave this whole file out")
 
 
 @pytest.mark.parametrize("platform, rule_file", [
