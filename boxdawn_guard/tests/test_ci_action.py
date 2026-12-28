@@ -103,7 +103,7 @@ class TestLastStep:
         assert (code, out) == (0, "") and "Denied no shell command and asked about none; 1 tool call ran." in summary
 
     def test_a_call_that_failed_is_one_call(self, tmp_path):
-        """Claude Code 2.1.358 gives it to both hooks."""
+        """Claude Code 2.1.358 gave it to both hooks of the managed settings."""
         assert "; 1 tool call ran." in _post(tmp_path, calls=[_call(1, "post_failed"), _call(1)])[2]
 
     def test_no_call_at_all_is_said(self, tmp_path):

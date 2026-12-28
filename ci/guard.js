@@ -169,7 +169,7 @@ function report() {
   const judged = lines(path.join(data, "judged"));
   const denied = judged.filter((x) => x.decision === "deny").length;
   const asked = judged.filter((x) => x.decision === "ask").length;
-  // Claude Code gives a call that failed to both hooks: one call, two lines.
+  // From managed settings, Claude Code 2.1.358 gave a call that failed to both hooks: one call, two lines.
   const ran = new Set(lines(path.join(data, "calls")).map((x, n) => (x.call ? `${x.session} ${x.call}` : n))).size;
   const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
   if (denied + asked) {
