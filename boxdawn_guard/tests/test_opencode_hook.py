@@ -389,6 +389,57 @@ def test_1_reads_a_patch_header_as_opencodes_trim_does(nobody):
     assert opencode_hook.decide(_edit(patch=patch, api=1))["decision"] == "deny"
 
 
+_OUTSIDE = "C:\\work\\other\\a.txt" if os.name == "nt" else "/work/other/a.txt"
+
+
+def _gone(*paths, api=2):
+    """A change that deletes `paths`, as the plugin sends it: named in 2, read in the patch in 1."""
+    if api == 2:
+        return {**_edit(paths), "deleted": list(paths)}
+    return _edit(patch="*** Begin Patch\n" + "".join(f"*** Delete File: {p}\n" for p in paths) + "*** End Patch", api=1)
+
+
+@pytest.mark.parametrize("path", [_OUTSIDE, "../other/a.txt"])
+def test_a_patch_deleting_a_file_outside_the_project_is_asked_about_in_2_and_refused_in_1(someone, path):
+    out = opencode_hook.decide(_gone("src/a.ts", path))
+    assert out["decision"] == "ask" and out["reason"].startswith("Boxdawn guard: `patch` reaches outside the project"), out
+    assert out["decision"] == opencode_hook.decide(_call(f"rm {path}".replace("\\", "/")))["decision"]
+    out = opencode_hook.decide(_gone("src/a.ts", path, api=1))
+    assert out["decision"] == "deny" and "`apply_patch` reaches outside the project" in out["reason"], out
+
+
+@pytest.mark.parametrize("api", [1, 2])
+def test_a_patch_deleting_a_file_of_the_project_gets_no_answer(someone, api):
+    assert opencode_hook.decide(_gone("src/a.ts", "what[1]?.txt", api=api)) is None
+
+
+def test_a_file_outside_that_a_change_does_not_say_it_deletes_gets_no_answer(someone):
+    assert opencode_hook.decide(_edit([_OUTSIDE])) is None
+    moved = f"*** Begin Patch\n*** Update File: {_OUTSIDE}\n*** Move to: src/a.ts\n@@\n-a\n+b\n*** End Patch"
+    assert opencode_hook.decide(_edit(patch=moved, api=1)) is None
+    inside = f"*** Begin Patch\n*** Add File: notes.md\n+*** Delete File: {_OUTSIDE}\n*** End Patch"
+    assert opencode_hook.decide(_edit(patch=inside, api=1)) is None
+
+
+def test_deleting_an_opencode_config_keeps_its_answer(someone):
+    out = opencode_hook.decide(_gone("opencode.json"))
+    assert out["decision"] == "ask" and "OpenCode config" in out["reason"]
+    out = opencode_hook.decide(_gone("opencode.json", api=1))
+    assert out["decision"] == "deny" and opencode_hook._BY_HAND in out["reason"]
+
+
+def test_1_settles_what_is_asked_about_a_deleted_file_as_it_does_for_the_shell(monkeypatch):
+    for line, wanted in ((["opencode"], None), (["opencode", "run", "go"], "deny")):
+        monkeypatch.setattr(opencode_hook, "_opencode_command_line", lambda line=line: line)
+        for call in (_gone(".claude/settings.json", api=1), _call("rm .claude/settings.json", api=1)):
+            assert (opencode_hook.decide(call) or {}).get("decision") == wanted, (line, call)
+
+
+@pytest.mark.parametrize("deleted", ["a.txt", [None], {"a": 1}])
+def test_deleted_files_it_cannot_read_are_denied(someone, deleted):
+    assert opencode_hook.decide({**_edit(["a.txt"]), "deleted": deleted})["decision"] == "deny"
+
+
 def test_the_global_folder_is_read_from_the_session(monkeypatch, someone, tmp_path):
     monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(tmp_path / "ocd"))
     assert opencode_hook.decide(_edit([str(tmp_path / "ocd" / "plugins" / "x.js")]))["decision"] == "ask"

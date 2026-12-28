@@ -11,6 +11,7 @@ copilot plugin install boxdawn-guard@boxdawn
 
 - Commands from the `bash` and `powershell` tools: deny or ask, with the reason, or no decision. Typing into a shell that is already running (`write_bash`, `write_powershell`) always asks.
 - A command or file tool that changes Copilot CLI's settings or plugin files, turns a Copilot plugin off, or changes the guard's data folder asks first.
+- A file an `apply_patch` deletes is judged as `rm` of that file: outside the project it asks, a project file gets no decision. Run with Copilot CLI 1.0.114 on Windows, with a stand-in model in `copilot -p --yolo`.
 - Copilot's other tools, its own file viewing and search among them, get no decision.
 - A command is read the way the shell would read it and judged by the paths it would touch. A shell or PowerShell script it runs, a `make` recipe and a package script (`npm run`, `npm test` and the like) are read too. What a program does once it runs is not: `python wipe.py` gets no decision, whatever the file holds.
 - When the guard fails, Copilot refuses the command. When a hook runs past Copilot's time limit, Copilot lets the command through, so the guard refuses on its own after 10 seconds.

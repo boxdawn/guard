@@ -230,3 +230,21 @@ def test_a_shell_command_is_judged_as_before(plugin):
                   {"tool": {"tool": "shell", "info": {"name": "shell"}, "codemode": False, "input": {"command": "git status"}}}],
                  rules=DENY)
     assert [refused(s) for s in out] == [True, False] and [s["calls"] for s in out] == [1, 2]
+
+
+def test_2_the_files_the_edit_permission_says_a_patch_deletes_are_judged_as_deleted(plugin):
+    def edit(path, status):
+        return {"permission": {"action": "edit", "resources": [path], "effect": "allow", "sessionID": "s", "agent": "build",
+                               "metadata": {"filepath": path, "files": [{"file": path, "status": status}]}}}
+    out = plugin([edit("/work/other/a.txt", "deleted"), edit("/work/other/a.txt", "modified"), edit("src/a.ts", "deleted"),
+                  {"permission": {"action": "edit", "resources": ["/work/other/a.txt"], "effect": "allow"}}])
+    assert [s["effect"] for s in out] == ["deny", "allow", "allow", "allow"]
+    assert "`patch` reaches outside the project" in out[0]["message"] and "not approved (asked)" in out[0]["message"]
+
+
+def test_1_a_patch_that_deletes_a_file_outside_the_project_is_refused(plugin):
+    def patch(path):
+        return {"v1": {"input": {"tool": "apply_patch"},
+                       "output": {"args": {"patchText": f"*** Begin Patch\n*** Delete File: {path}\n*** End Patch"}}}}
+    out = plugin([patch("/work/other/a.txt"), patch("src/a.ts")])
+    assert [refused(s) for s in out] == [True, False]
