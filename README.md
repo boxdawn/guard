@@ -318,7 +318,7 @@ What it does not do:
 
 - It is one more layer, not a sandbox. The agent runs as the same user as the job, and that user can become root on these runners. Give the job no secret it does not need.
 - It reads each command, not what a program or an install script does once it runs.
-- Managed settings sent from the claude.ai admin console stand in the place of these by default: then put the hook lines there.
+- Managed settings of your own can turn it off: `"disableAllHooks": true` in the runner's `managed-settings.json` did in our test, and the summary then said that no tool call was seen. Settings sent from the claude.ai admin console stand in the place of these by default: then put the hook lines there.
 - Only the hooks for commands and files are set: no snapshots, and no rule file for MCP tools.
 - It is not for self-hosted runners, macOS or Windows, and stops there with an error.
 
