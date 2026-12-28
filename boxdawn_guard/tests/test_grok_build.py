@@ -320,7 +320,7 @@ def test_a_snapshot_is_taken_before_a_delete_and_brings_the_file_back(monkeypatc
         assert command_hook.main() == 0
 
     store = undo.Store(os.path.realpath(project), str(data))
-    hook(tmp_path / "outside.txt")  # denied: nothing is deleted, so no copy
+    hook(os.path.expanduser("~/no-such-folder/a.txt"))  # outside, denied (under the temp folder it is not): no copy
     assert not store.snapshots()
     for name in ("notes.txt", ".env"):
         hook(project / name)
