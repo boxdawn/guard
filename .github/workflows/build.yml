@@ -294,6 +294,31 @@ jobs:
           SHELL: /bin/zsh
         run: python packaging/runtime_test.py assembled
 
+  # Real Claude Code sessions before and after a step with the CI action
+  # (packaging/ci_action_test.py), with the same stand-in. The program is the
+  # one ci/program.json names, a release that is out, and not this build's.
+  # The action's own summary is on this job's page: three denied and one asked
+  # about in the shell, and one denied in a skill.
+  ci-action:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm install -g @anthropic-ai/claude-code
+      - name: without the guard each command runs
+        run: python packaging/ci_action_test.py without
+      - uses: ./ci
+      - name: with the guard
+        run: python packaging/ci_action_test.py with
+
   # Real OpenCode sessions (2 and 1) against the OpenCode packages, installed
   # by OpenCode from a registry inside the test; a stand-in for the model calls
   # the tools, so nothing is paid for (packaging/opencode_runtime_test.py).
