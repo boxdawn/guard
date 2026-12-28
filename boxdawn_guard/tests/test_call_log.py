@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from boxdawn_guard import call_log, settings_paths
+from boxdawn_guard import call_log, definitions_seen, settings_paths
 
 ROOT = os.path.join(os.path.dirname(call_log.__file__), os.pardir)
 ENTRY = os.path.join(ROOT, "packaging", "guard_entry.py")
@@ -103,6 +103,18 @@ def test_an_mcp_call_in_groks_terminal_names_its_server():
     line = call_log.entry(grok("my-srv__fail", given, "PostToolUseFailure"), now=NOW)
     assert (line["agent_host"], line["phase"], line["kind"], line["server"], line["from"]) == ("grok", "post_failed", "mcp", "my-srv", "mcp")
     assert "server_from" not in line and SECRET not in json.dumps(line)
+
+
+@pytest.mark.parametrize("language,kept", [("English", "`/boxdawn-guard:log` shows it. This is said once."),
+                                            ("한국어", "`/boxdawn-guard:log` 로 볼 수 있습니다. 이 안내는")])
+def test_the_first_notice_in_groks_terminal_does_not_say_how_to_turn_it_off(tmp_path, monkeypatch, language, kept):
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", language)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    start = {"hook_event_name": "SessionStart", "cwd": str(tmp_path)}
+    said = definitions_seen.answer({**start, "hookEventName": "session_start"}, str(tmp_path / "grok"), home=str(tmp_path))["systemMessage"]
+    assert kept in said and "call_log" not in said and "/plugin" not in said
+    said = definitions_seen.answer(start, str(tmp_path / "claude"), home=str(tmp_path))["systemMessage"]
+    assert "`call_log`" in said and "/plugin" in said
 
 
 def test_groks_names_are_only_groks():

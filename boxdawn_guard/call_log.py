@@ -25,7 +25,7 @@ That the record is kept is said once for a data folder, at a session's start (`n
 screen says so. `TOLD_FILE` in the data folder keeps that it was said, written after the line is out.
 Only Claude Code's manifest (`plugin/hooks/hooks.json`) has the line that says it, and the lines that
 record: the manifests the other agents read (Factory Droid's, Antigravity's, the desktop's) have neither.
-Grok Build's terminal runs Claude Code's plugin, so this record is written there too (`_from_grok`).
+Grok Build's terminal runs Claude Code's plugin, so this record is written there too (`from_grok`).
 
 Only a hook is given the plugin's settings: `bdxguard calls`, run from a shell, is not. So the hooks
 keep an empty `CALLS_OFF` file in the data folder while the record is turned off (`keep_off`: at a
@@ -47,7 +47,7 @@ LOG_DIR = "calls"
 SALT_FILE, SALT_BYTES = "call_salt", 32
 TOLD_FILE = "call_log_told"  # empty: the line that says this record is kept was said
 CALLS_OFF = "calls-off"  # empty: the record was turned off when a hook last ran
-AGENT_HOST, GROK_HOST = "claude", "grok"  # the agent whose hook writes the line (`_from_grok`)
+AGENT_HOST, GROK_HOST = "claude", "grok"  # the agent whose hook writes the line (`from_grok`)
 HOST_MOST = 253
 KEEP_DAYS = 30
 DAY_FILE = re.compile(r"(\d{8})\.jsonl")
@@ -120,9 +120,12 @@ _NOTICE = (
     "MCP 도구는 서버와 도구의 이름을 적습니다. 플러그인 데이터 폴더에 "
     f"{KEEP_DAYS} 일 동안 두며 어디에도 보내지 않습니다. `/boxdawn-guard:log` 로 볼 수 있고, /plugin 의 `call_log` 로 "
     "끕니다. 이 안내는 한 번만 나옵니다.")
+# Grok Build does not hand the plugin's settings to its hooks: there `call_log` turns nothing off.
+_GROK_NOTICE = (_NOTICE[0].replace("shows it; `call_log` in /plugin turns it off.", "shows it."),
+                _NOTICE[1].replace("볼 수 있고, /plugin 의 `call_log` 로 끕니다.", "볼 수 있습니다."))
 
 
-def notice(data_dir: str | None, korean: bool):
+def notice(data_dir: str | None, korean: bool, grok: bool = False):
     """The line that says this record is kept, and the function that keeps that it was said (to run once
     the line is out: stopped before, the next session's start says it again). None when it was said, when
     the record is turned off, or with no data folder. Never raises."""
@@ -145,13 +148,13 @@ def notice(data_dir: str | None, korean: bool):
         except OSError:
             pass
 
-    return _NOTICE[bool(korean)], keep_it
+    return (_GROK_NOTICE if grok else _NOTICE)[bool(korean)], keep_it
 
 
-def _from_grok(payload: dict) -> bool:
-    """A call from Grok Build: it sends the event under `hookEventName` too, in its own spelling (`post_tool_use`)."""
+def from_grok(payload: dict) -> bool:
+    """A hook input from Grok Build: it sends the event under `hookEventName` too, in its own spelling."""
     event = payload.get("hookEventName")
-    return isinstance(event, str) and event in ("pre_tool_use", "post_tool_use", "post_tool_use_failure")
+    return isinstance(event, str) and event in ("session_start", "pre_tool_use", "post_tool_use", "post_tool_use_failure")
 
 
 def _where(tool_input, cwd, keys=_PATH_KEYS) -> str:
@@ -260,7 +263,7 @@ def entry(payload, *, build: str | None = None, now: float, salted: bytes | None
         return None
     kind = "mcp" if tool.startswith("mcp__") else KINDS.get(tool, "other")
     tool_input = payload.get("tool_input")
-    grok, grok_server = _from_grok(payload), None
+    grok, grok_server = from_grok(payload), None
     if grok:
         kind = GROK_KINDS.get(tool, kind)
         # An MCP call is named `<server>__<tool>`, with exactly one `__`, and its input holds that name again.

@@ -55,7 +55,7 @@ import threading
 import time
 from pathlib import Path
 
-from boxdawn_guard.call_log import KEEP_DAYS, SALT_FILE, notice, salt, salt_spoiled
+from boxdawn_guard.call_log import KEEP_DAYS, SALT_FILE, from_grok, notice, salt, salt_spoiled
 
 STATE_VERSION = 1
 LIMIT_SECONDS = 9.0  # under the 10 the `ConfigChange` line gives it
@@ -379,7 +379,7 @@ def answer(payload, data_dir: str | None, *, home: str | None = None, later: lis
         return out
     if enabled():
         out = _with_hidden(out, payload, data_dir, home, later)
-    told = notice(data_dir, _korean())
+    told = notice(data_dir, _korean(), from_grok(payload))
     if told is None:
         return out
     line, keep_it = told
