@@ -572,6 +572,8 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
         opened = payload.get(_OPENED_IN) if tool == "Bash" else None
         if isinstance(opened, str) and opened:
             where["project"] = opened
+        if tool == "Bash" and payload.get(_ON_RUNNER) is True:
+            where["runner_files"] = _runner_files()
         verdict = _last_verdict = (evaluate if tool == "Bash" else evaluate_powershell)(
             tool_input["command"], known_env=known_env, started=hook_time.started(), **where)
         verdict = _last_verdict = _secret_kept_out(verdict, tool_input["command"])
@@ -829,6 +831,29 @@ _NEVER_ASK = "_boxdawn_never_ask"  # set by `main` alone: Claude Code, with `nev
 # meaning or none (Gemini CLI sets it for its hooks only; one that was started from a Claude Code shell has
 # that session's), so theirs is not read.
 _OPENED_IN = "_boxdawn_opened_in"
+_ON_RUNNER = "_boxdawn_on_runner"  # set by `main` alone, for Claude Code: its commands get this hook's environment
+
+
+def _runner_files() -> frozenset:
+    """In a GitHub Actions job, which of `$GITHUB_OUTPUT` and `$GITHUB_STEP_SUMMARY` are the file its runner made
+    for this step, going by the folder and the name the runner gives it. Not where the name leads to another
+    file: a project's settings can set these names too. `$GITHUB_ENV` and `$GITHUB_PATH` change what later steps
+    run, and are not among them."""
+    temp = os.environ.get("RUNNER_TEMP")
+    if os.environ.get("GITHUB_ACTIONS") != "true" or not temp or not os.path.isabs(temp):
+        return frozenset()
+    folder = os.path.join(os.path.realpath(temp), "_runner_file_commands")
+    found = set()
+    for name, start in (("GITHUB_OUTPUT", "set_output_"), ("GITHUB_STEP_SUMMARY", "step_summary_")):
+        path = os.environ.get(name, "")
+        file = os.path.basename(path)
+        # No blank or glob in it: unquoted, the shell would make other words of it.
+        if re.fullmatch(start + r"[\w-]+", file) and not re.search(r"[\s*?\[]", path) and os.path.isabs(path) \
+                and os.path.isfile(path) and os.path.realpath(path) == os.path.join(folder, file):
+            found.add(name)
+    return frozenset(found)
+
+
 # Variables that move git to another folder's files (not GIT_ASKPASS, GIT_EDITOR, ...: Claude Code sets those).
 _GIT_PLACES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_CONFIG",
                "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
@@ -1023,6 +1048,8 @@ def main() -> int:
             payload[_NEVER_ASK] = never_ask_on() and not _from_droid(payload) and payload.get(_GROK_CUT) is None
             payload[_OPENED_IN] = None if _from_droid(payload) or payload.get(_GROK_CUT) is not None \
                 or os.environ.get("BDX_GUARD_HOST") else os.environ.get("CLAUDE_PROJECT_DIR")
+            payload[_ON_RUNNER] = not (_from_droid(payload) or payload.get(_GROK_CUT) is not None
+                                       or os.environ.get("BDX_GUARD_HOST"))
         out = decide(payload)
         answer.decided(out)
         answer.stop()  # a snapshot has its own time (`undo.HOOK_BUDGET`), and Claude Code waits for it

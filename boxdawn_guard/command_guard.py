@@ -1259,6 +1259,8 @@ _CUT_SEEN: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("bdx_
 _LINE_TIME: contextvars.ContextVar[Optional[_LineTime]] = contextvars.ContextVar("bdx_line_time", default=None)
 # The folder the session was opened in, where the caller knows it (`evaluate`'s `project`): see `_Judge.opened`.
 _OPENED: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("bdx_opened", default=None)
+# Those of `evaluate`'s `runner_files` this line only adds to, by name (`_only_added_to`).
+_RUNNER_FILES: contextvars.ContextVar[frozenset] = contextvars.ContextVar("bdx_runner_files", default=frozenset())
 _TOO_LONG ="this line takes too long to read"
 _TOO_MANY_FUNCTIONS = "the functions this line calls are too many or too deep to read"
 
@@ -1535,7 +1537,8 @@ _TARGET_OF_WHERE = {"inside": "project", "cwd": "project_root",
 
 def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
              unattended: bool = False, known_env: dict[str, str] | None = None,
-             started: Optional[float] = None, project: Optional[str] = None) -> Verdict:
+             started: Optional[float] = None, project: Optional[str] = None,
+             runner_files: frozenset = frozenset()) -> Verdict:
     """`cwd`: the folder the line runs in. Relative paths are read from it, and it is the project: what is
     not in it is outside.
 
@@ -1547,6 +1550,11 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     environment (the hook passes TEMP/TMP/TMPDIR/USERPROFILE/APPDATA/LOCALAPPDATA). Used only when the line
     itself never assigns them — the same rules as any other variable.
 
+    `runner_files`: names the caller found to be a file GitHub's runner made for this step's output or summary
+    (`command_hook._runner_files`). Adding to one (`>> "$GITHUB_OUTPUT"`, `tee -a "$GITHUB_OUTPUT"`) is not
+    asked about where the line itself does it, names it nowhere else and cannot have given the name another
+    value. Its path is not used for anything else: there the name is one known only at run time, as without this.
+
     A line with `$'…'`, `$(…)` or backticks is read twice: as it is, and with `$'…'`
     decoded and `$(echo …)` of known words replaced by what it prints. The second reading
     only ever adds: it is used where it decides more than the first (`cat $'.env'`,
@@ -1556,6 +1564,7 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     decided within `hook_time.LINE_SECONDS` of it: past that, it is asked about (`_in_time`)."""
     token = _PARSED.set({}) if _PARSED.get() is None else None  # a line judged inside another shares its trees
     opened = _OPENED.set(project) if project else None  # none given in a line judged inside another: that one's holds
+    added = _RUNNER_FILES.set(frozenset(n for n in runner_files if _only_added_to(n, command)))
     try:
         return _in_time(lambda: _evaluate(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                           known_env=known_env), started, unattended,
@@ -1565,6 +1574,16 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
             _PARSED.reset(token)
         if opened is not None:
             _OPENED.reset(opened)
+        _RUNNER_FILES.reset(added)
+
+
+def _only_added_to(name: str, command: str) -> bool:
+    """The line has `name`, as the shell has its words (`GITHUB_"OUTPUT"`), nowhere but after `>>` or `tee -a`:
+    a line that also sets it, or removes, reads or runs the file, is judged as without `runner_files`. So is one
+    that may put a link in the file's place first (`ln`, or the runner's folder by its name)."""
+    plain = re.sub(r"""['"\\]""", "", command.replace("\\\n", ""))
+    added = r"(?:>>|\btee[ \t]+(?:-a|--append)[ \t])[ \t]*\$(?:" + name + r"\b|\{" + name + r"\})"
+    return name not in re.sub(added, "", plain) and not re.search(r"\bln\b|_runner_file_commands", plain)
 
 
 def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -3697,6 +3716,7 @@ class _Judge:
     known_changed: frozenset = frozenset()
     line_changed: frozenset = frozenset()  # those code that is no bash line set (see `_known_changed`)
     line_text: str = ""  # the bash code being judged now, at this depth
+    own_line: bool = False  # the values collected now are the line's own, not of code or a script it runs
     runs_looked_up: bool = False  # the line may run what `command -v` finds (`_RUNS_LOOKED_UP`)
     rereads: int = 0
     background_rereads: int = 0  # code read once more for its assignments run in the background (`run`)
@@ -4132,6 +4152,7 @@ class _Judge:
         self.pipe_text = {}
         self.arrays = None
         self.env_split = None
+        self.own_line = depth == 0 and not self.deadline
         self.env = self._collect_env(root)
         if not _WIDE_VALUES.get() and self.wide_values != _WIDE_READING:  # `run`: read once more with wider values
             self.wide_values = (_wider_values(root, self.env_given, self.env_loose, self.env_kept)
@@ -4402,6 +4423,8 @@ class _Judge:
         for name, value in self.known_env.items():
             if name not in self.known_changed:
                 env[name] = [(-1, value, None)]
+        if self.own_line:  # there, with no value: the name still has the one it came with (`_runner_file`)
+            env.update({name: [(-1, None, None)] for name in _RUNNER_FILES.get()})
         if wide:  # a name the line may change (`for HOME in …`) gives no other name its value from before
             env = {name: values for name, values in env.items() if name not in poisoned}
         else:
@@ -4440,7 +4463,7 @@ class _Judge:
         for name in poisoned:
             env.pop(name, None)
         if unseen:  # what the line set may have changed; HOME and the hook's own values are kept
-            env = {k: kept for k, v in env.items() if (kept := [e for e in v if e[0] == -1])}
+            env = {k: kept for k, v in env.items() if (kept := [e for e in v if e[0] == -1 and e[1] is not None])}
         # A command named through a variable may itself be `eval`, `read` …, which could change
         # any of these values unseen. It is not when its name, read from values set before it,
         # is a file path (a program, not a shell builtin) or a known name that reassigns nothing.
@@ -6227,7 +6250,7 @@ class _Judge:
         if dest is not None and re.match(r"/dev/(tcp|udp)/.*/", dest, re.S):
             # bash opens a connection for a name like `/dev/tcp/*/*` in a redirect (`tee` opens a file of that name)
             self.flag("ask", "redirect.network", f"output is sent over the network to `{dest}`", "outside")
-        else:
+        elif not (op == ">>" and self._stdout_file(node) is not None and self._runner_file(dest_node)):
             self._output(dest)
         try:
             descriptor = node.child_by_field_name("descriptor")
@@ -6755,6 +6778,13 @@ class _Judge:
             self.scripts_seen.add(key)
             found.append((folders[-1], text))
         return found
+
+    def _runner_file(self, word: Node) -> bool:
+        """The word is one of `evaluate`'s `runner_files`, alone and whole, and nothing on the line can have given
+        the name another value (`_collect_env`)."""
+        named = re.fullmatch(r'("?)\$(?:(\w+)|\{(\w+)\})\1', word.text.decode("utf-8", "replace"))
+        name = named and (named[2] or named[3])
+        return name in _RUNNER_FILES.get() and self.env.get(name) == [(-1, None, None)]
 
     def _output(self, dest: Value) -> None:
         if dest is None:
@@ -7420,6 +7450,12 @@ class _Judge:
                               f"`cp -l` makes a hard link to {said}: a write through it changes that file", where)
 
     def _tee(self, name: str, args: list[Value], depth: int) -> None:
+        node = self.command_node  # `tee` itself, not one another command runs (`sudo tee`)
+        if args in (["-a", None], ["--append", None]) and node is not None \
+                and node.child_by_field_name("name").text == b"tee":
+            words = _arguments(node)
+            if len(words) == 2 and self._runner_file(words[1]):
+                return
         for dest in _operands(args):
             self._output(dest)
 
