@@ -21,7 +21,7 @@ WRITING_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
 # decision there, so the hook need not load the judging code for it (`not_judged`).
 JUDGED_TOOLS = frozenset({"Bash", "PowerShell", "Read", "Grep", *WRITING_TOOLS, "ApplyPatch", "apply_patch",
                           "run_terminal_command", "read_file", "grep", "search_replace", "write", "hashline_read",
-                          "hashline_grep", "Shell", "Execute", "Create"})
+                          "hashline_grep", "Shell", "Delete", "Execute", "Create"})
 _CLAUDE_SETTINGS = ("settings.json", "settings.local.json")
 _CLAUDE_DIRS = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA")
 

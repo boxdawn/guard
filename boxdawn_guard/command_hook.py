@@ -316,7 +316,10 @@ def _grep_without_secrets(tool_input: dict, ends: tuple[int, ...], cwd: str | No
 _GROK_TOOLS = {"run_terminal_command": "Bash", "read_file": "Read", "grep": "Grep",
                "search_replace": "Edit", "write": "Write",
                # named in Grok's docs, not measured: the hashline file tools and the Cursor preset's shell
-               "hashline_read": "Read", "hashline_grep": "Grep", "Shell": "Bash"}
+               "hashline_read": "Read", "hashline_grep": "Grep", "Shell": "Bash",
+               "Delete": "Delete"}  # deletes one file, given as `file_path`: no Claude Code tool stands for it
+_GROK_DELETE = "Delete"
+_FILE_URL = re.compile(r"(?i)^file://(?:localhost)?(?=/)")
 _GROK_SHELL_READ = os.name != "nt"  # the shell is `sh`: judged as Bash; else as both (`_both_shells`)
 _GROK_PATHS = ("file_path", "target_file", "path")
 _GROK_CD = "_bdx_grok_cd"  # the `cd -- … && ` put in front for judging, taken off what goes back
@@ -353,6 +356,8 @@ _DROID_PATCH = "ApplyPatch"
 # the same, but not Droid's (an ask stays one, for `codex_hook` to settle) and named as Codex names it.
 _CODEX_PATCH = "apply_patch"
 _PATCH_TOOLS = (_DROID_PATCH, _CODEX_PATCH)
+# Where the guard failing or being late is no answer, as for the host's own tools: see `_FILE_TOOLS`.
+_OPEN_TOOLS = frozenset({*_FILE_TOOLS, _DROID_PATCH, _GROK_DELETE})
 _PATCH_HEAD = re.compile(r"(?i)^\s*\*{3}\s*(?:(add|update|delete)\s*file|move\s*to)\s*:(.*)$")
 # The names a Droid tool's reasons start with, said as Droid names it.
 _DROID_SPOKEN = {**{named: (tool,) for named, tool in _DROID_TOOLS.items()}, "Execute": ("Bash", "PowerShell"),
@@ -363,6 +368,23 @@ def _from_droid(payload: dict) -> bool:
     """A call from Droid, by its tool name or its mode."""
     mode = payload.get("permission_mode")
     return payload.get(_DROID_TOOL) is not None or (isinstance(mode, str) and mode in _DROID_MODES)
+
+
+def _grok_deletes(path: str, payload: dict) -> tuple[str, str]:
+    """The file Grok's `Delete` removes, read as Grok's guide says it reads a path (a `file:` address, `~`,
+    from the session's folder), and the project it is judged against, as for a shell call."""
+    paths = posixpath if _GROK_SHELL_READ else ntpath
+    base = payload.get("cwd") or os.getcwd()
+    root = payload.get("workspaceRoot")
+    if _FILE_URL.match(path):
+        import urllib.parse
+        path = urllib.parse.unquote(_FILE_URL.sub("", path))
+        if paths is ntpath and re.match(r"/[A-Za-z]:", path):
+            path = path[1:]
+    elif paths is ntpath and path.lower().startswith("file://"):
+        path = path[5:]  # another machine's: `//server/share/…`
+    path = paths.normpath(paths.join(base, paths.expanduser(path)))
+    return path, paths.normpath(root if isinstance(root, str) and root.strip() else base)
 
 
 def _as_claude(payload):
@@ -415,10 +437,12 @@ def _as_claude(payload):
             tool_input["command"] = prefix + command
             return {**payload, "tool_name": tool, "tool_input": tool_input, "cwd": project, _GROK_CD: prefix}
         return {**payload, "tool_name": tool, "tool_input": tool_input, "cwd": project}
-    elif tool in ("Read", "Edit", "Write"):
+    elif tool in ("Read", "Edit", "Write", _GROK_DELETE):
         path = next((tool_input[k] for k in _GROK_PATHS if isinstance(tool_input.get(k), str)), None)
         if path is not None:
             tool_input["file_path"] = path
+        if tool == _GROK_DELETE and path is not None and path.strip():
+            tool_input["file_path"], payload["cwd"] = _grok_deletes(path, payload)
     return {**payload, "tool_name": tool, "tool_input": tool_input}
 
 
@@ -508,6 +532,11 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
                                    or writes_runs_later(p, cwd=cwd, home=home)
                                    or writes_for_another(p, cwd=cwd, home=home) for p in written):
             return None  # an ordinary change, as for `Write`
+    elif tool == _GROK_DELETE:
+        path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+        if not isinstance(path, str) or not path.strip():
+            return None  # no file to delete
+        written, deleted = [], [path]
     elif tool in _FILE_TOOLS:
         if tool in WRITING_TOOLS and not isinstance(tool_input, dict):
             return None  # no path to judge
@@ -560,7 +589,7 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
     }
     global _last_verdict, _unattended
     _unattended = where["unattended"]
-    if tool in _PATCH_TOOLS:
+    if tool in _PATCH_TOOLS or tool == _GROK_DELETE:
         verdict = _last_verdict = _patch_verdict(written, deleted, known_env, where)
         if verdict is None:
             return None
@@ -641,7 +670,7 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
         "permissionDecision": verdict.decision,
         "permissionDecisionReason": "Boxdawn guard: " + _said(
             _for_droid(verdict.reasons, payload) if droid else
-            _named_as(verdict.reasons, _CODEX_PATCH) if tool == _CODEX_PATCH else verdict.reasons, verdict.places),
+            _named_as(verdict.reasons, tool) if tool in (_CODEX_PATCH, _GROK_DELETE) else verdict.reasons, verdict.places),
     }}
 
 
@@ -991,7 +1020,7 @@ def _snapshot_before(payload: dict, out: dict | None) -> None:
     """`undo` on: a snapshot of the project before a command that was not denied.
     The decision is already made and stays as it is, whatever happens here. Droid has no plugin
     settings: there undo is off while the data folder holds `copilot_hook.UNDO_OFF`, as in Copilot."""
-    if not undo.enabled() or payload.get("tool_name") not in ("Bash", "PowerShell"):
+    if not undo.enabled() or payload.get("tool_name") not in ("Bash", "PowerShell", _GROK_DELETE):
         return
     if _from_droid(payload) and not copilot_hook.undo_on(os.environ.get("CLAUDE_PLUGIN_DATA")):
         return
@@ -999,6 +1028,8 @@ def _snapshot_before(payload: dict, out: dict | None) -> None:
         return  # `decide` took it already, in place of an ask
     if out is not None and out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
         return
+    if payload["tool_name"] == _GROK_DELETE:  # named in `undo list` as a command is
+        payload = {**payload, "tool_input": {"command": f"{_GROK_DELETE} {(payload.get('tool_input') or {}).get('file_path')}"}}
     command = (payload.get("tool_input") or {}).get("command")
     if isinstance(command, str) and _UNDO.search(command) and _UNDO_ONLY.fullmatch(command):
         return  # only the guard's own `undo list` or `undo restore`: restore takes its own snapshot first
@@ -1013,7 +1044,7 @@ def _late(payload) -> dict | None:
     ask, or a deny with nobody present or not yet known to be; for a file tool none, as when the
     guard fails."""
     tool = payload.get("tool_name") if isinstance(payload, dict) else None
-    if isinstance(tool, str) and (tool in _FILE_TOOLS or tool == _DROID_PATCH):
+    if isinstance(tool, str) and tool in _OPEN_TOOLS:
         return None
     never = isinstance(payload, dict) and payload.get(_NEVER_ASK) is True and _unattended is False
     reasons = ["this line takes too long to read"] + (
@@ -1037,8 +1068,7 @@ def main() -> int:
         stdin = sys.stdin
         raw = stdin.buffer.read().decode("utf-8") if hasattr(stdin, "buffer") else stdin.read()
         payload = _as_claude(json.loads(raw or "{}"))
-        if isinstance(payload, dict) and (payload.get("tool_name") in _FILE_TOOLS or
-                                          payload.get("tool_name") == _DROID_PATCH):
+        if isinstance(payload, dict) and payload.get("tool_name") in _OPEN_TOOLS:
             # No timer: its answer would be none, as when the guard fails, and the host gives that
             # itself at its own limit (no `onFailure` there). A search kept off the secret files
             # (`_search_without_secrets`) may take longer and still be in time.
@@ -1056,7 +1086,7 @@ def main() -> int:
         _snapshot_before(payload, out)
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a call through
         tool = payload.get("tool_name") if isinstance(payload, dict) else None
-        if isinstance(tool, str) and (tool in _FILE_TOOLS or tool == _DROID_PATCH):
+        if isinstance(tool, str) and tool in _OPEN_TOOLS:
             answer.say(None)
             return 0
         out = {"hookSpecificOutput": {

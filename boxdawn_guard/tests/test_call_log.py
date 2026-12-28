@@ -411,7 +411,7 @@ def test_the_recorded_names_are_one_list():
         matcher, = [group["matcher"] for group in hooks[event]
                     if any(h.get("args") == ["record"] for h in group["hooks"])]
         names = matcher.split("|")
-        assert names[-1] == "mcp__.*" and set(names[:-1]) == set(call_log.KINDS) and len(names) == len(set(names))
+        assert names[-1] == "mcp__.*" and set(names[:-1]) == {*call_log.KINDS, "Delete"} and len(names) == len(set(names))
     assert set(call_log.KINDS) == CLAUDE_TOOLS and not CLAUDE_TOOLS & NOT_RECORDED
     # Every tool the guard judges under a Claude Code name is recorded too.
     assert {"Bash", "PowerShell", "Read", "Grep", *settings_paths.WRITING_TOOLS} <= set(call_log.KINDS)
