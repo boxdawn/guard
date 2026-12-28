@@ -443,7 +443,7 @@ Not looked at: a `CLAUDE.md` in a folder above or below the project's, a file on
 
 ## Your own rules for MCP tools and fetched pages
 
-Claude Code only, and off until you turn it on. You can write which MCP servers' tools and which web hosts the guard asks about or denies, in a file of your own:
+Off until you turn it on. You can write which MCP servers' tools and which web hosts the guard asks about or denies, in a file of your own. Antigravity CLI, Gemini CLI and OpenCode can go by the same file, for fewer kinds of call: see [below](#the-same-rule-file-in-other-agents). In Claude Code,
 
 ```
 "<plugin data folder>/current/bdxguard.exe" policy on
@@ -462,6 +462,25 @@ adds one hook line to your Claude Code `settings.json` and makes an empty rule f
 A rule can ask or deny; there is no rule that lets a call through, so a rule file cannot make the guard weaker. Rules go by name only: a server names itself and its tools, and a tool with a harmless name can do anything. A host is taken as it is written: an address written as a number is not the host a rule names, and where a fetch is sent on to is not seen. In a rule, write a host in ASCII: a name with other letters in its `xn--` spelling (`xn--bcher-kva.de`, not `bücher.de`). A rule with a host written any other way makes the whole file one that cannot be used, which asks about every such call (below). An address whose host is not written in ASCII (`https://bücher.de/`) is one whose host cannot be told for sure: when the file has rules for hosts, it gets the strongest answer the file gives for any host. `WebSearch` is not asked about. With nobody present to answer (`bypassPermissions`, `dontAsk`), an ask is a deny. A rule's `note` is shown to you and is not sent to the model with that call; the rule file is a file the agent can read, so do not put a secret in a note. The card of this hook is in English whatever language you chose. A rule file that is there and cannot be read asks about every such call until it is mended. Writing or deleting a rule file, and `policy off`, are themselves asked about when the agent does them. Rules you turned on with `policy on` still ask under `never_ask`: that hook runs from your settings file and does not receive the plugin's settings.
 
 The line `policy on` adds has a time limit of 10 seconds and does not stop the call when the program fails or is gone, so removing the plugin does not block your MCP tools. The deny and ask record holds which kind of rule was met, never the server, host or note. The tool call record holds what it holds for any call: an MCP server's name, and for a fetch a salted hash of the host.
+
+### The same rule file in other agents
+
+The guard goes by `~/.boxdawn-guard/policy.json` in three other agents too, where its edition for that agent is installed. For Antigravity CLI and Gemini CLI you turn it on with the same program as above; for OpenCode there is nothing to turn on, so a rule file you wrote for Claude Code counts there as well.
+
+| Agent | Turn it on | Calls the rules are held against | A rule that asks |
+|---|---|---|---|
+| Antigravity CLI | `policy on --host antigravity` | MCP tools · listing or reading an MCP server's resources (rules for the whole server) | is put to agy's own approval; refused with nobody there to approve |
+| Gemini CLI | `policy on --host gemini` | MCP tools | **refuses** |
+| OpenCode 2.x | a rule file is enough | MCP tools · fetched pages, by the `webfetch` tool or by `fetch()` in Code Mode | **refuses** |
+| OpenCode 1.x | a rule file is enough | pages fetched by the `webfetch` tool | **refuses** |
+
+What is not in the table is not held against your rules: fetched pages in Antigravity CLI and Gemini CLI, an MCP server's resources in Gemini CLI and OpenCode, and MCP tools in OpenCode 1.x, which does not say which server a tool belongs to.
+
+**Where the guard cannot ask, a rule that asks is a refusal.** In Gemini CLI and OpenCode that includes `"unlisted": "ask"`, which refuses every server that is not in `known`, and a rule file that cannot be used, which refuses every call in the table until it is mended. The reason says so; to let the call through, change the rule file. OpenCode writes characters such as `.` and a space in a server's name as `_`: list `my.srv` under `known` as `my_srv` there.
+
+`policy on --host` adds one line to that agent's own settings (`~/.gemini/config/hooks.json` for Antigravity CLI, `~/.gemini/settings.json` for Gemini CLI) and changes nothing if the guard is not installed there. `policy off --host antigravity` or `--host gemini` takes it out, and `policy` alone also says whether it is on in those two. Take the line out **before** you remove the guard from that agent: a line left behind names a program that is gone, and the calls then go on unasked. When the guard program is missing or fails, the call is refused; in Antigravity CLI, one that gives no answer within 30 seconds lets the call run. A rule's `note` is not shown in these agents, and no record is kept of what a rule refused.
+
+Tested on Linux (WSL) with stand-in models: agy 1.6.4, Gemini CLI 0.73.0, and OpenCode 2.6.7, 2.4.5 and 1.19.6. Not yet run in these agents on Windows or macOS, and we have not seen agy's approval prompt for an MCP call on a screen: with nobody there, the call was refused.
 
 ## CI after a push
 
