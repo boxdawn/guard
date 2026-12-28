@@ -21,6 +21,7 @@ def machine(tmp_path, monkeypatch):
     """A home with the guard's program in it, a managed folder and an organization's fixed rule file place."""
     home, at, org = tmp_path / "home", tmp_path / "ClaudeCode", tmp_path / "org" / "policy.json"
     put(home / ".claude" / CURRENT / "bdxguard.exe", "x")
+    (home / ".claude" / CURRENT / "bdxguard.exe").chmod(0o755)
     at.mkdir()
     monkeypatch.setattr(policy_managed, "folder", lambda platform: str(at))
     monkeypatch.setattr(policy_files, "org_paths", lambda env, *, platform: [(str(org), False)] + (
