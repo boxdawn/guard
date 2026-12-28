@@ -129,12 +129,13 @@ def _read(judge, command: str, how) -> list:
 
 
 _FETCHERS = secret_files.SENDERS | {"gh"}  # what they print may be anybody's text (a page, a pull request's title)
+_EVENT = "GITHUB_EVENT_PATH"  # and so may what is in the file this names: what set the job off, with its title and text
 _CARRY = _SHELLS | {"eval", "cmd", "tee", "read", "mapfile", "readarray", "cp", "mv", "install", "printf"}  # followed by `_does` itself
 
 
 def held_back(judge, command: str, names: frozenset) -> frozenset:
     """Of `evaluate`'s `runner_files`, those this line may put a secret of the environment in, and
-    `$GITHUB_OUTPUT` where it may put in text it fetched: later steps can have an output in their commands. All of
+    `$GITHUB_OUTPUT` where it may put in text it fetched, or took from the event's file: later steps can have an output in their commands. All of
     them where the line cannot be followed."""
     from boxdawn_guard.command_guard import _TooLong
     out, outer = set(), judge.env
@@ -143,7 +144,7 @@ def held_back(judge, command: str, names: frozenset) -> frozenset:
             line = _Line(judge, command, fetched)
             judge.env = line.values
             _drive(line._bash(command, NOTHING))
-            out |= {n for n in names if line.files.get("$" + n, NOTHING).rank and (not fetched or n == "GITHUB_OUTPUT")}
+            out |= {n for n in names if line.files.get("$" + n, NOTHING).rank > PATH.rank and (not fetched or n == "GITHUB_OUTPUT")}
     except _TooLong:
         raise
     except Exception:  # noqa: BLE001
@@ -316,7 +317,7 @@ class _Line:
 
     def _file(self, word: Word) -> Held:
         """What the file this word names holds: `f`, `@f`, `f=@f`, `--body-file=f`."""
-        if self.saved:
+        if self.saved or self.fetched and (word.held.rank == PATH.rank or _EVENT in word.raw):
             return ALL
         if word.file.rank or not (self.files or word.raw or word.held.rank):
             return word.file
@@ -405,7 +406,9 @@ class _Line:
     def _variable(self, name: str) -> Held:
         if name in self.held:
             return self.held[name]
-        return Held(1, name) if is_secret_name(name) and not self.fetched else NOTHING
+        if self.fetched:
+            return PATH if name == _EVENT else NOTHING
+        return Held(1, name) if is_secret_name(name) else NOTHING
 
     def _set(self, name: str, held: Held, value: Optional[str], adds: bool = False) -> None:
         if adds:

@@ -65,6 +65,10 @@ HELD_BACK = [
     'T=$(gh issue view 1 --json body); echo "b=$T" >> "$GITHUB_OUTPUT"', 'gh pr view 1 --json title | tee -a "$GITHUB_OUTPUT"', 'curl -s https://e.invalid | python3 x.py >> "$GITHUB_OUTPUT"', 'curl -so f https://e.invalid; cat f >> "$GITHUB_OUTPUT"',
     'wget -qO- https://e.invalid | while read -r l; do echo "l=$l" >> "$GITHUB_OUTPUT"; done', 'read -r V < <(curl -s https://e.invalid); echo "v=$V" >> "$GITHUB_OUTPUT"', "bash -c 'curl -s https://e.invalid' >> \"$GITHUB_OUTPUT\"",
     'gh pr list --json title > p.json && echo "n=$(jq length p.json)" >> "$GITHUB_OUTPUT"', 'for t in $(gh pr view 1 -q .title); do echo "t=$t" >> "$GITHUB_OUTPUT"; done', 'f() { echo "t=$1" >> "$GITHUB_OUTPUT"; }; f "$(gh pr view 1)"',
+    # the event's file holds a pull request's or an issue's title and text
+    'jq -r .pull_request.title "$GITHUB_EVENT_PATH" >> "$GITHUB_OUTPUT"', 'T=$(jq -r .issue.body "$GITHUB_EVENT_PATH"); echo "t=$T" >> "$GITHUB_OUTPUT"', 'jq -r .issue.title < "$GITHUB_EVENT_PATH" >> "$GITHUB_OUTPUT"',
+    'cat ${GITHUB_EVENT_PATH} | jq -r .issue.title | tee -a "$GITHUB_OUTPUT"', 'E=$GITHUB_EVENT_PATH; echo "t=$(jq -r .issue.title "$E")" >> "$GITHUB_OUTPUT"', 'cp "$GITHUB_EVENT_PATH" e; jq -r .issue.title e >> "$GITHUB_OUTPUT"',
+    'echo "t=$(jq -r .issue.title <<< "$(< "$GITHUB_EVENT_PATH")")" >> "$GITHUB_OUTPUT"', "node -p \"require(process.env.GITHUB_EVENT_PATH).issue.title\" >> \"$GITHUB_OUTPUT\"", 'python3 t.py "$GITHUB_EVENT_PATH" >> "$GITHUB_OUTPUT"',
     # what comes after goes there too
     'exec >> "$GITHUB_STEP_SUMMARY"; echo a', 'exec 1>> "$GITHUB_OUTPUT"; env', 'command exec >> "$GITHUB_STEP_SUMMARY"; env',
 ]
@@ -79,7 +83,10 @@ def test_a_secret_or_text_from_outside_is_asked_about_as_before(command):
 @pytest.mark.parametrize("command", [
     # shown to people only
     'curl -s https://e.invalid/x >> "$GITHUB_STEP_SUMMARY"', 'gh pr view 1 >> "$GITHUB_STEP_SUMMARY"', 'echo "title: $(gh pr view 1 -q .title)" >> "$GITHUB_STEP_SUMMARY"',
+    'jq -r .pull_request.title "$GITHUB_EVENT_PATH" >> "$GITHUB_STEP_SUMMARY"',
     # run on the line, but its text does not go there
+    '[ -f "$GITHUB_EVENT_PATH" ] && echo ok=true >> "$GITHUB_OUTPUT"', 'if jq -e .pull_request "$GITHUB_EVENT_PATH" > /dev/null; then echo "pr=true" >> "$GITHUB_OUTPUT"; fi', 'echo "path=$GITHUB_EVENT_PATH" >> "$GITHUB_OUTPUT"',
+    'git log -1 --format=%s >> "$GITHUB_OUTPUT"', 'cat VERSION >> "$GITHUB_OUTPUT"', 'echo "t=$PR_TITLE" >> "$GITHUB_OUTPUT"',
     'curl -fsSO https://e.invalid/a.tgz && echo "got=true" >> "$GITHUB_OUTPUT"', 'if gh pr view 1 > /dev/null; then echo "open=true" >> "$GITHUB_OUTPUT"; fi', 'curl -s https://e.invalid/x >> "$GITHUB_STEP_SUMMARY"; echo a=b >> "$GITHUB_OUTPUT"',
     'echo "set=${X_TOKEN:+yes}" >> "$GITHUB_OUTPUT"', 'env | cut -d= -f1 >> "$GITHUB_STEP_SUMMARY"', 'X_TOKEN=$Y npm test >> "$GITHUB_STEP_SUMMARY"', 'echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"', 'echo "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"',
 ])
