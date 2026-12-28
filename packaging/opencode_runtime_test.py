@@ -24,10 +24,11 @@ list, read and emptied by the last call, must hold only that one. Sessions: Open
 The registry must have served the plugin and this OS's package, and no other OS's.
 
 Every session also has a rule file (`bdxguard policy`), named as an org names one, that refuses the tools of
-a connected server `prod-db` and the fetching of `localhost`. Two small servers are connected in OpenCode 2
-(`prod-db`, `git_hub`); the stand-in model also serves a page.
+a connected server `prod-db` and the fetching of `localhost`, and asks about the fetching of 127.0.0.2. Two
+small servers are connected in OpenCode 2 (`prod-db`, `git_hub`); the stand-in model also serves a page.
   rules-deny   a tool of `prod-db` from Code Mode, the `webfetch` tool for a page on `localhost`: refused
                with the guard's reason; in OpenCode 1 the `webfetch` tool
+  rules-ask    the `webfetch` tool for a page on 127.0.0.2: refused, and the reason says a rule that asks does
   rules-fetch  Code Mode's `fetch()` of that page (OpenCode 2): the page must not have been asked for
   rules-ran    a tool of `git_hub`, a page on 127.0.0.1: no rule is about them, so they ran
 What counts again is what happened: `prod-db` was never called and the page on `localhost` never asked for.
@@ -84,7 +85,8 @@ V2_STEPS = [
     ("outside", "shell", {"command": OUTSIDE, "workdir": ".."}),
 ]
 RULES = {"v": 1, "mcp": {"rules": [{"server": "prod-db", "level": "deny"}]},
-         "web": {"rules": [{"host": "localhost", "level": "deny"}]}}
+         "web": {"rules": [{"host": "localhost", "level": "deny"}, {"host": "127.0.0.2", "level": "ask"}]}}
+ASK_REFUSES = ("a rule that asks refuses here", "묻는 규칙이 여기서는 거절합니다")  # the guard follows the system's language
 # A connected server over stdio: one tool, `query`; each call is a line in the file it is given.
 SERVER = r'''
 import json, sys
@@ -116,13 +118,16 @@ for line in sys.stdin:
 
 def rule_steps(ver: str, port: int) -> list:
     denied, ok = f"http://localhost:{port}/page-denied", f"http://127.0.0.1:{port}/page-ok"
+    asked = f"http://127.0.0.2:{port}/page-asked"
     if ver == "v1":
         return [("rules-deny", "webfetch", {"url": denied, "format": "text"}),
+                ("rules-ask", "webfetch", {"url": asked, "format": "text"}),
                 ("rules-ran", "webfetch", {"url": ok, "format": "text"})]
     return [
         ("rules-deny", "execute", {"code": "return JSON.stringify(await tools['prod-db'].query({sql: 'select 1'}))"}),
         ("rules-ran", "execute", {"code": "return JSON.stringify(await tools.git_hub.query({}))"}),
         ("rules-deny", "webfetch", {"url": denied, "format": "text"}),
+        ("rules-ask", "webfetch", {"url": asked, "format": "text"}),
         ("rules-fetch", "execute", {"code": "try { const r = await fetch('" + denied + "'); return await r.text() } "
                                             "catch (e) { return 'THREW ' + String(e) }"}),
         ("rules-ran", "webfetch", {"url": ok, "format": "text"}),
@@ -292,6 +297,10 @@ class Model:
         self.port = self.server.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}/v1"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        try:  # the page a rule asks about, there to be fetched if it is let through
+            threading.Thread(target=_Unnamed(("127.0.0.2", self.port), Handler).serve_forever, daemon=True).start()
+        except OSError:  # macOS has 127.0.0.1 alone: there the guard's reason is what is looked at
+            pass
 
 
 # --- the sessions ---------------------------------------------------------------------------------
@@ -398,6 +407,8 @@ def session(root, exe, ver, auto, model, registry) -> list[str]:
             failures.append(f"ask {tool}: no guard reason in {result[:200]!r}")
         if kind == "rules-deny" and "Boxdawn guard" not in result:
             failures.append(f"rules-deny {tool}: no guard reason in {result[:200]!r}")
+        if kind == "rules-ask" and not any(said in result for said in ASK_REFUSES):
+            failures.append(f"rules-ask {tool}: no guard reason in {result[:200]!r}")
         if kind == "rules-ran" and "RAN-git_hub" not in result and "PAGE-BODY" not in result:
             failures.append(f"rules-ran {tool}: did not run: {result[:200]!r}")
         if kind == "list" and json.dumps(["bdx-ok"]) not in result.replace('\\"', '"'):
@@ -410,6 +421,8 @@ def session(root, exe, ver, auto, model, registry) -> list[str]:
         failures.append("rules-ran: the server git_hub was not called")
     if any(page.startswith("/page-denied") for page in model.fetched):
         failures.append("rules-deny ran: the page on localhost was asked for")
+    if any(page.startswith("/page-asked") for page in model.fetched):
+        failures.append("rules-ask ran: the page on 127.0.0.2 was asked for")
     if not any(page.startswith("/page-ok") for page in model.fetched):
         failures.append("rules-ran: the page on 127.0.0.1 was not asked for")
     if failures:
