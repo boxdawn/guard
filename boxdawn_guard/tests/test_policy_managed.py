@@ -13,6 +13,7 @@ from boxdawn_guard import policy_files, policy_hook, policy_managed
 REAL_FOLDER = policy_managed.folder  # before conftest puts a test's folder in its place
 CURRENT = "plugins/data/boxdawn-guard-boxdawn/current"
 LINE = policy_managed._COMMAND
+SYSTEM = "win32" if os.name == "nt" else "linux"
 
 
 @pytest.fixture
@@ -32,7 +33,7 @@ def put(path, value):
     path.write_text(value if isinstance(value, str) else json.dumps(value), "utf-8")
 
 
-def said(machine, env=None, platform="linux"):
+def said(machine, env=None, platform=SYSTEM):
     out = io.StringIO()
     assert policy_hook.cli(["policy"], env=env or {}, home=str(machine[0]), platform=platform, exe="X", out=out) == 0
     return out.getvalue()
@@ -59,9 +60,9 @@ def test_a_line_as_it_should_be_has_nothing_against_it(machine):
     text = said(machine)
     assert f"{at / 'managed-settings.json'}: there" in text and "its program is there: " in text
     assert text.count(f"file {org}: read (named in the managed settings)") == 1 and text.count(str(org)) == 1
-    for against in ("NOT there", GOES_ON, "goes on", "matcher", "turned off there", "cannot be told", "no line found"):
+    for against in ("NOT", GOES_ON, "goes on", "matcher", "turned off there", "cannot be told", "no line found"):
         assert against not in text, against
-    assert "not looked at here" in text  # another source may stand in its place
+    assert "not looked at here" in text and "`claude doctor`" in text  # what is not seen from here
 
 
 @pytest.mark.parametrize("line", [LINE.replace(".exe", ""), LINE.replace("/current", ""),
@@ -92,7 +93,7 @@ def test_what_keeps_a_line_from_asking_is_said(machine):
 
 def test_a_file_that_cannot_be_read_is_not_said_to_have_no_line(machine):
     _, at, _ = machine
-    for text in ("{not json", "[1]", '{"hooks": []}'):
+    for text in ("{not json", "[1]", ""):
         put(at / "managed-settings.json", text)
         assert "managed-settings.json: cannot be told (" in said(machine) and "no hook line" not in said(machine)
 
@@ -111,10 +112,11 @@ def test_no_line_and_an_organizations_file(machine):
 
 
 @pytest.mark.parametrize("line", [LINE.replace("policy-hook", "policy"), LINE.replace("bdxguard", "bdxgaurd"),
-                                  LINE.replace("policy-hook", "policy-hok")])
+                                  LINE.replace("policy-hook", "policy-hok"), LINE.replace("policy-hook", "Policy-Hook"),
+                                  LINE.replace(" policy-hook", "\npolicy-hook")])
 def test_a_line_meant_for_the_rules_that_does_not_ask_them(machine, line):
     put(machine[1] / "managed-settings.json", managed(line))
-    assert "no hook line that asks the rule files (a line there names this guard" in said(machine)
+    assert "no hook line that asks the rule files (this guard is named there" in said(machine)
 
 
 def test_the_folder_beside_the_file_is_read_in_the_order_of_names(machine):
@@ -157,7 +159,7 @@ def test_managed_settings_that_keep_the_persons_own_line_from_running(machine, k
         assert policy_hook.cli(["policy", "on"], env={}, home=str(home), platform="linux", exe="C:/d/bdxguard.exe", out=out) == 0
         return out.getvalue()
 
-    stopped, by_org = f"keep hooks of your own from running (`{key}`)", "the organization's line there asks your rule file too"
+    stopped, by_org = f"keep hooks of your own from running (`{key}`)", "asks your rule file too"
     put(org, {"v": 1})
     put(at / "managed-settings.json", {key: True})
     assert stopped not in said(machine)  # no line of their own: nothing to say of it
@@ -173,7 +175,7 @@ def test_managed_settings_that_keep_the_persons_own_line_from_running(machine, k
 
 def test_a_shell_line_on_windows_is_said_to_need_git_bash(machine):
     put(machine[1] / "managed-settings.json", managed())
-    assert "a line for Git Bash" in said(machine, platform="win32") and "Git Bash" not in said(machine)
+    assert "a line for Git Bash" in said(machine, platform="win32") and "Git Bash" not in said(machine, platform="linux")
     put(machine[1] / "managed-settings.json", managed("C:/d/bdxguard.exe", hook={"args": ["policy-hook"]}))
     assert "Git Bash" not in said(machine, platform="win32")
 
@@ -198,6 +200,11 @@ PROGRAMS = [
     ({"command": "${CLAUDE_PLUGIN_DATA}/bdxguard.exe", "args": ["policy-hook"]}, "linux", None),
     ({"command": LINE, "shell": "powershell"}, "win32", None),
     ({"command": '"/opt/bdxguard.exe" policy-hook'}, "win32", None),
+    ({"command": '"/opt/\\$HOME/bdxguard.exe" policy-hook'}, "linux", None),
+    ({"command": '"${CLAUDE_CONFIG_DIR-$HOME/.claude}/bdxguard.exe" policy-hook'}, "linux", None),
+    ({"command": "${CLAUDE_CONFIG_DIR:-~/.claude}/bdxguard.exe policy-hook"}, "linux", None),
+    ({"command": "/opt/{a,}bdxguard.exe policy-hook"}, "linux", None),
+    ({"command": "./bdxguard.exe policy-hook"}, "linux", "./bdxguard.exe"),
 ]
 
 
@@ -206,24 +213,163 @@ def test_the_program_a_line_starts(hook, platform, where):
     assert policy_hook._ours(hook) and policy_managed.program(hook, {}, HOME, platform) == where
 
 
-def test_a_line_whose_program_cannot_be_told_is_not_said_to_have_none(machine):
-    put(machine[1] / "managed-settings.json", managed('"$SOMEWHERE/bdxguard.exe" policy-hook'))
-    assert "where its program is cannot be told from here" in said(machine) and "NOT there" not in said(machine)
+def test_a_value_is_put_in_as_it_stands():
+    # As sh and bash do: what a variable holds is not read again.
+    at = lambda line, value: policy_managed.program({"command": line}, {"CLAUDE_CONFIG_DIR": value}, HOME, "linux")  # noqa: E731
+    assert at(LINE, "$HOME/.claude") == f"$HOME/.claude/{CURRENT}/bdxguard.exe"
+    assert at(LINE, "/a b") == f"/a b/{CURRENT}/bdxguard.exe" and at(LINE, "") == f"{HOME}/.claude/{CURRENT}/bdxguard.exe"
+    assert at("$CLAUDE_CONFIG_DIR/bdxguard.exe policy-hook", "/a b") is None  # two words there
+
+
+@pytest.mark.parametrize("hook", [{"command": '"$SOMEWHERE/bdxguard.exe" policy-hook'}, {"command": '"../x/bdxguard.exe" policy-hook'},
+                                  {"command": "$HOME/x/bdxguard.exe", "args": ["policy-hook"]}, {"command": '"~/bdxguard.exe" policy-hook'}])
+def test_a_line_whose_program_cannot_be_told_is_not_said_to_have_one_or_none(machine, hook):
+    put(machine[1] / "managed-settings.json", managed(hook=hook))
+    text = said(machine)
+    assert "where its program is cannot be told from here" in text and "NOT there" not in text and "program is there" not in text
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such mark")
+def test_a_program_that_may_not_be_run(machine):
+    os.chmod(machine[0] / ".claude" / CURRENT / "bdxguard.exe", 0o644)
+    put(machine[1] / "managed-settings.json", managed())
+    assert "may NOT be run" in said(machine) and "blocked until it is" in said(machine)
+
+
+# ── what keeps a file's hooks from being loaded ────────────────────────────────
+# Each was put beside the line in a managed settings file and a real session (Claude Code 2.1.337, Linux) asked for a
+# call the organization's rule denies: under NOT_LOADED the call went through, under LOADED it was refused.
+
+OK = {"type": "command", "command": "true"}
+NOT_LOADED = [
+    {"type": "command"}, {"command": "true"}, {**OK, "type": "script"}, {**OK, "type": "Command"}, {**OK, "timeout": 0}, {**OK, "timeout": -1},
+    {**OK, "timeout": "10"}, {**OK, "timeout": True}, {**OK, "timeout": None}, {**OK, "onFailure": "Block"}, {**OK, "args": [5]},
+    {**OK, "args": None}, {**OK, "shell": "zsh"}, {**OK, "async": "yes"}, {**OK, "asyncRewake": "yes"}, {**OK, "if": 5},
+    {**OK, "statusMessage": 5}, {**OK, "once": "yes"}, {"type": "http"}, {"type": "http", "url": "example.invalid/x"},
+    {"type": "http", "url": "https://example.invalid/x", "headers": ["a"]}, {"type": "mcp_tool", "server": "x"},
+    {**OK, "type": "prompt"}, {"type": "prompt", "prompt": "x", "model": 5}]
+LOADED = [OK, {**OK, "command": ""}, {**OK, "acme": 1}, {**OK, "timeout": 10 ** 9}, {**OK, "if": "Bash("}, {**OK, "asyncRewake": True},
+          {**OK, "args": []}, {**OK, "async": False}, {**OK, "shell": "bash"}, {**OK, "statusMessage": "x"}, {**OK, "once": True}]
+NOTHING = "it does NOTHING: Claude Code loads no hook of this file"
+
+
+@pytest.mark.parametrize("event", ["PreToolUse", "PermissionRequest"])
+@pytest.mark.parametrize("theirs, loaded", [(h, False) for h in NOT_LOADED] + [(h, True) for h in LOADED])
+def test_one_hook_that_is_not_valid_keeps_the_whole_file_from_loading(machine, theirs, loaded, event):
+    _, at, _ = machine
+    value = managed()
+    value["hooks"].setdefault(event, []).append({"matcher": "Bash", "hooks": [theirs]})
+    put(at / "managed-settings.json", value)
+    assert (NOTHING not in said(machine)) == loaded
+    # In a file of its own it keeps nobody else's from loading (measured).
+    put(at / "managed-settings.json", {"hooks": {event: [{"matcher": "Bash", "hooks": [theirs]}]}})
+    put(at / "managed-settings.d" / "50-boxdawn-rules.json", managed())
+    assert NOTHING not in said(machine) and "50-boxdawn-rules.json: there" in said(machine)
+
+
+@pytest.mark.parametrize("hooks, loaded", [
+    ({"PreToolUse": ["x"]}, False), ({"PreToolUse": [{"matcher": "Bash"}]}, False), ({"PreToolUse": [{"matcher": "Bash", "hooks": None}]}, False),
+    ({"PreToolUse": [{"matcher": None, "hooks": [OK]}]}, False), ({"PreToolUse": [{"matcher": ["Bash"], "hooks": [OK]}]}, False),
+    ({"PermissionRequest": {"hooks": [OK]}}, False), ({"hooks": {"PreToolUse": [{"hooks": [OK]}]}}, False),
+    ({"PreToolUse": [{"matcher": "Bash", "hooks": []}]}, True), ({"PreToolUse": [{"matcher": "Bash", "hooks": [OK], "acme": 1}]}, True),
+    ({"PermissionRequest": None}, True), ({"PostToolUse": {"matcher": "Bash"}}, True), ({"PreTool": [{"hooks": [OK]}]}, True),
+    ({"PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command"}]}]}, True)])
+def test_groups_and_events_that_are_not_valid(machine, hooks, loaded):
+    value = managed()
+    for event, groups in hooks.items():
+        value["hooks"][event] = value["hooks"].get(event, []) + groups if isinstance(groups, list) else groups
+    put(machine[1] / "managed-settings.json", value)
+    assert (NOTHING not in said(machine)) == loaded
+
+
+def test_hooks_that_are_no_list_or_stand_elsewhere_are_said_to_load_nothing(machine):
+    _, at, _ = machine
+    for hooks in ({"PreToolUse": managed()["hooks"]["PreToolUse"][0]}, {"hooks": managed()["hooks"]}, []):
+        put(at / "managed-settings.json", {"hooks": hooks})
+        assert "no hook line that asks" in said(machine) and "Claude Code loads no hook of this file, because" in said(machine)
+
+
+def test_what_else_keeps_the_line_from_asking(machine):
+    _, at, _ = machine
+    for hook, words in (({"async": True}, "run in the background (`async`)"), ({"if": "Bash(git *)"}, "it has an `if` (`Bash(git *)`)"),
+                        ({"timeout": 0.01}, "its time limit is 0.01 seconds, not 10: when that is too short, the call is blocked"),
+                        ({"timeout": 1, "onFailure": "continue"}, "its time limit is 1 seconds, not 10: when that is too short, the call goes on")):
+        put(at / "managed-settings.json", managed(hook=hook))
+        assert words in said(machine)
+
+
+@pytest.mark.parametrize("more", [" 2>/dev/null", " || exit 2", " || true"])
+def test_a_line_with_more_around_it_is_not_said_to_be_missing(machine, more):
+    # Each held the rule in a real session; what any such line does is not told from here.
+    put(machine[2], {"v": 1})
+    put(machine[1] / "managed-settings.json", managed(LINE + more))
+    text = said(machine)
+    assert "with more around it; what comes of it cannot be told from here" in text
+    assert "no hook line" not in text and "no line found" not in text
+
+
+@pytest.mark.parametrize("later, off", [(None, True), (0, True), ("false", True), (False, False)])
+def test_only_true_and_false_turn_hooks_off_and_on(machine, later, off):
+    _, at, _ = machine
+    put(at / "managed-settings.json", managed(disableAllHooks=True))
+    put(at / "managed-settings.d" / "20.json", {"disableAllHooks": later})
+    assert ("the line does nothing" in said(machine)) == off
+    put(at / "managed-settings.d" / "20.json", {})
+    put(at / "managed-settings.json", managed(disableAllHooks="true"))  # left out
+    assert "the line does nothing" not in said(machine)
+
+
+@pytest.mark.parametrize("value, stops", [(True, True), ("true", True), (0, True), ([], True), (False, False), ("false", False), (None, False)])
+def test_what_is_read_as_only_the_organizations_hooks(machine, value, stops):
+    home, at, _ = machine
+    policy_hook.cli(["policy", "on"], env={}, home=str(home), platform="linux", exe="C:/d/bdxguard.exe", out=io.StringIO())
+    put(at / "managed-settings.json", {"allowManagedHooksOnly": value})
+    assert ("keep hooks of your own from running" in said(machine)) == stops
+
+
+@pytest.mark.parametrize("more, read", [
+    ({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command"}]}]}}, False), ({"disableAllHooks": "false"}, False),
+    ({"disableAllHooks": 0}, False), ({"hooks": {"PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command"}]}]}}, True),
+    ({"hooks": {"PreTool": [{"hooks": [OK]}]}}, True)])
+def test_the_persons_own_file_that_claude_code_leaves_out(machine, more, read):
+    # Measured the same way, with the line and the rest in ~/.claude/settings.json: where `read` is False the call went
+    # through and a headless session said nothing.
+    home = machine[0]
+    put(home / ".claude" / "settings.json", more)
+    out = io.StringIO()
+    assert policy_hook.cli(["policy", "on"], env={}, home=str(home), platform="linux", exe="C:/d/bdxguard.exe", out=out) == 0
+    for text in (out.getvalue(), said(machine)):
+        assert ("Claude Code does not read this file, because" in text) == (not read)
+    assert ("`claude doctor` lists such a value" in said(machine)) == read  # what is not seen from here (measured: `model` 5)
 
 
 @pytest.mark.parametrize("platform, rule_file", [
     ("linux", "/etc/boxdawn-guard/policy.json"), ("darwin", "/Library/Application Support/Boxdawn/guard/policy.json")])
-def test_managed_prints_settings_that_policy_finds_nothing_against(tmp_path, monkeypatch, capsys, platform, rule_file):
-    assert policy_hook.cli(["policy", "managed"], env={}, home=str(tmp_path), platform=platform) == 0
+def test_managed_prints_the_rules_file_alone_and_says_where_both_go(machine, monkeypatch, capsys, platform, rule_file):
+    home, at, _ = machine
+    monkeypatch.setattr(policy_files, "org_paths", lambda env, *, platform: [(rule_file, False)])
+    assert policy_hook.cli(["policy", "managed"], env={}, home=str(home), platform=platform) == 0
     out, err = capsys.readouterr()
-    value = json.loads(out)  # the settings and nothing else
-    assert value["env"] == {"CLAUDE_CODE_SYNC_PLUGIN_INSTALL": "1", policy_files.ORG_ENV: rule_file}
-    assert value["enabledPlugins"] == {"boxdawn-guard@boxdawn": True} and "nothing was written" in err and rule_file in err
-    (group,), hook = value["hooks"]["PreToolUse"], value["hooks"]["PreToolUse"][0]["hooks"][0]
+    value = json.loads(out)  # the rules' file and nothing else
+    assert value["env"] == {policy_files.ORG_ENV: rule_file} and set(value) == {"env", "hooks"}
+    (group,), (hook,) = value["hooks"]["PreToolUse"], value["hooks"]["PreToolUse"][0]["hooks"]
     assert policy_hook._ours(hook) and group["matcher"] == policy_hook.MATCHER and hook["timeout"] == policy_hook.TIMEOUT
-    put(tmp_path / ".claude" / CURRENT / "bdxguard.exe", "x")
-    assert [s.split(":")[0] for s in policy_managed._line_says(group, hook, {}, str(tmp_path), platform)] == ["its program is there"]
-    assert not any(p.name.startswith("managed") for p in tmp_path.rglob("*"))
+    assert hook["onFailure"] == "block"
+    first = json.loads(err[err.index("{"):err.index("\n}\n") + 2])
+    assert first == policy_managed.plugin_settings() and first["env"] == {"CLAUDE_CODE_SYNC_PLUGIN_INSTALL": "1"}
+    assert "nothing was written" in err and rule_file in err and os.path.join("managed-settings.d", "50-boxdawn-rules.json") in err
+    assert not list(at.iterdir())
+
+
+def test_policy_finds_nothing_against_what_managed_prints(machine):
+    _, at, org = machine
+    put(org, {"v": 1})
+    put(at / "managed-settings.json", policy_managed.plugin_settings())
+    put(at / "managed-settings.d" / "50-boxdawn-rules.json", policy_managed.rule_settings(SYSTEM))
+    text = said(machine)
+    assert "50-boxdawn-rules.json: there" in text and "its program is there: " in text and "(named in the managed settings)" in text
+    for against in ("NOT", "goes on", "matcher", "cannot be told", "no line found", "no hook line"):
+        assert against not in text, against
 
 
 def test_managed_names_the_windows_places(tmp_path, capsys):

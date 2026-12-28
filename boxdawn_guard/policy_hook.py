@@ -337,7 +337,8 @@ def main() -> int:
 
 # ── `bdxguard policy [on|off]` ─────────────────────────────────────────────────
 
-_SHELL_FORM = re.compile(r"bdxguard(?:\.exe)?[\"']?\s+policy-hook\s*$", re.IGNORECASE)
+# The program takes the word as it is written here, and on the same line.
+_SHELL_FORM = re.compile(r"(?i:bdxguard(?:\.exe)?)[\"']?[ \t]+policy-hook[ \t\n]*$")
 
 
 def settings_file(env, home: str) -> str:
@@ -351,7 +352,7 @@ def _ours(hook) -> bool:
         return False
     if hook.get("args") == [HOOK_ARG]:
         return os.path.basename(hook["command"].replace("\\", "/")).lower().startswith("bdxguard")
-    return not hook.get("args") and bool(_SHELL_FORM.search(hook["command"]))
+    return hook.get("args") is None and bool(_SHELL_FORM.search(hook["command"]))  # `[]` is no shell either
 
 
 def _claude_form(value) -> str | None:
@@ -654,6 +655,9 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
     system = platform or sys.platform
     managed = policy_managed.Found(system)
     stopped = managed.stops_own(system)
+    unread = policy_managed.own_not_read(settings) if settings is not None else None
+    if unread:
+        unread = f"Claude Code does not read this file, because {unread}: the line does nothing until that is put right"
     if argv == ["policy"]:
         out.write(f"Boxdawn guard rules for connected servers' tools and fetched pages: {_state(settings, exe)} in "
                   f"{path}"
@@ -661,9 +665,13 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
         if settings is not None and is_on(settings):
             if hooks_off:
                 out.write(f"  {_HOOKS_OFF}\n")
-            if stopped:
-                out.write(f"  But {stopped}.\n")
+            for but in (unread, stopped):
+                if but:
+                    out.write(f"  But {but}.\n")
             out.write(f"  If bdxguard.exe is not there or takes longer than {TIMEOUT} seconds, the call goes on.\n")
+            if not unread:
+                out.write("  A value in this file that Claude Code does not take keeps it from reading the whole file, this line "
+                          "too, and a headless session does not say so: `claude doctor` lists such a value.\n")
         # The hook gets the environment the managed settings give it, and what they name stands (measured).
         by_org = managed.env.get(policy_files.ORG_ENV, "").strip()
         asked = {**env, policy_files.ORG_ENV: by_org} if by_org else env
@@ -687,7 +695,7 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
         out.write("  This hook does not get the plugin's `never_ask` setting: where a rule asks, you are asked.\n")
         policy_managed.say(managed, env=env, own_env=(settings or {}).get("env"), home=home, platform=system,
                            org_there=org_there, out=out,
-                           own_line=settings is not None and is_on(settings) and not (hooks_off or stopped))
+                           own_line=settings is not None and is_on(settings) and not (hooks_off or unread or stopped))
         _host_states(env, home, out)
         return 0
     if settings is None:
@@ -737,8 +745,9 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
         out.write(f"Boxdawn guard: the rules' hook line {'was added to' if changed else 'is already in'} {path}.\n")
     if hooks_off:
         out.write(f"But {_HOOKS_OFF}.\n")
-    if stopped:
-        out.write(f"But {stopped}.\n")
+    for but in (unread, stopped):
+        if but:
+            out.write(f"But {but}.\n")
     out.write((f"An empty rule file was made: {person}\n" if made else f"Your rule file: {person}\n")
               + "Sessions started from now on ask it before a connected server's tool or a fetch.\n")
     if changed:
