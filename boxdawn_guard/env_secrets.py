@@ -128,9 +128,36 @@ def _read(judge, command: str, how) -> list:
     return line.found
 
 
+_FETCHERS = secret_files.SENDERS | {"gh"}  # what they print may be anybody's text (a page, a pull request's title)
+_CARRY = _SHELLS | {"eval", "cmd", "tee", "read", "mapfile", "readarray", "cp", "mv", "install", "printf"}  # followed by `_does` itself
+
+
+def held_back(judge, command: str, names: frozenset) -> frozenset:
+    """Of `evaluate`'s `runner_files`, those this line may put a secret of the environment in, and
+    `$GITHUB_OUTPUT` where it may put in text it fetched: later steps can have an output in their commands. All of
+    them where the line cannot be followed."""
+    from boxdawn_guard.command_guard import _TooLong
+    out, outer = set(), judge.env
+    try:
+        for fetched in (False, True):
+            line = _Line(judge, command, fetched)
+            judge.env = line.values
+            _drive(line._bash(command, NOTHING))
+            out |= {n for n in names if line.files.get("$" + n, NOTHING).rank and (not fetched or n == "GITHUB_OUTPUT")}
+    except _TooLong:
+        raise
+    except Exception:  # noqa: BLE001
+        return names
+    finally:
+        judge.env = outer
+    return frozenset(out)
+
+
 class _Line:
-    def __init__(self, judge, text: str) -> None:
+    def __init__(self, judge, text: str, fetched: bool = False) -> None:
         self.j = judge
+        self.fetched = fetched  # follow text from outside in place of the environment: any program may hand it on
+        self.saved = False  # and a file it was saved in may be any
         self.found: list = []
         self.held: dict[str, Held] = {}  # by variable: `X`, PowerShell's own `$x`
         self.values: dict = {}  # those whose value the line writes out, as the judge's `env`
@@ -289,6 +316,8 @@ class _Line:
 
     def _file(self, word: Word) -> Held:
         """What the file this word names holds: `f`, `@f`, `f=@f`, `--body-file=f`."""
+        if self.saved:
+            return ALL
         if word.file.rank or not (self.files or word.raw or word.held.rank):
             return word.file
         value = word.value
@@ -376,12 +405,12 @@ class _Line:
     def _variable(self, name: str) -> Held:
         if name in self.held:
             return self.held[name]
-        return Held(1, name) if is_secret_name(name) else NOTHING
+        return Held(1, name) if is_secret_name(name) and not self.fetched else NOTHING
 
     def _set(self, name: str, held: Held, value: Optional[str], adds: bool = False) -> None:
         if adds:
             held, value = _most(held, self._variable(name)), None
-        elif not held.rank and value is None and is_secret_name(name):
+        elif not held.rank and value is None and is_secret_name(name) and not self.fetched:
             held = Held(1, name)  # `X_TOKEN=$(vault read …)`: still what its name says
         self.held[name] = held
         self.values[name] = [(-1, value if value is not None and len(value) <= 4096 else None, None)]
@@ -412,7 +441,7 @@ class _Line:
         """`export`, `export -p`, `declare -x`, `declare -p` print the environment, `declare -p X_TOKEN` that one."""
         flags = "".join(w[1:] for w in words if w.startswith("-"))
         names = [w for w in words if not w.startswith("-")]
-        if keyword not in ("export", "declare", "typeset") or set(flags) - set("pxgr"):
+        if self.fetched or keyword not in ("export", "declare", "typeset") or set(flags) - set("pxgr"):
             return NOTHING
         if not names:
             return ALL if keyword == "export" or not flags or set("px") & set(flags) else NOTHING
@@ -491,6 +520,11 @@ class _Line:
         values = [w.value for w in words]
         flags = [v for v in values if v and v.startswith("-")]
         given = _most(*(w.held for w in words))
+        if self.fetched and low in _FETCHERS:
+            self.saved = self.saved or any(re.match(r"-[a-zA-Z]*[oO]|--output|--remote-name|-P", f) for f in flags) or low not in ("curl", "gh")
+            return ALL
+        if self.fetched and low not in _CARRY:
+            return _most(fed, given, *(self._file(w) for w in words if low not in secret_files.METADATA_ONLY))
         if low == "gh":
             self._gh(words, fed)
             return NOTHING

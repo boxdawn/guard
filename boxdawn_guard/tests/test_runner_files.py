@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from boxdawn_guard import command_hook
+from boxdawn_guard import command_hook, env_secrets
 from boxdawn_guard.command_guard import evaluate
 from boxdawn_guard.command_rules_source import default_command_rules
 
@@ -53,6 +53,46 @@ def test_adding_to_the_runners_file_is_not_asked_about(command):
 def test_anything_else_is_asked_about_as_before(command):
     assert judged(command, frozenset()).decision == "ask"
     assert judged(command).decision == "ask"
+
+
+HELD_BACK = [
+    # the environment, or a variable with a secret's name, in the file
+    'env >> "$GITHUB_STEP_SUMMARY"', 'env >> "$GITHUB_OUTPUT"', 'env | sort | tee -a "$GITHUB_STEP_SUMMARY"', 'env | grep NODE >> "$GITHUB_STEP_SUMMARY"', 'echo "$GITHUB_TOKEN" >> "$GITHUB_STEP_SUMMARY"',
+    'echo "t=$X_TOKEN" >> "$GITHUB_OUTPUT"', 'echo "t=$X_TOKEN" | tee -a "$GITHUB_OUTPUT"', 'X=$(env); echo "$X" >> ${GITHUB_STEP_SUMMARY}', 'env > e; cat e >> "$GITHUB_STEP_SUMMARY"', '{ echo a; printenv; } >> "$GITHUB_STEP_SUMMARY"',
+    'cat >> "$GITHUB_STEP_SUMMARY" <<EOF\n$(env)\nEOF', 'f() { echo "$1" >> "$GITHUB_STEP_SUMMARY"; }; f "$(env)"', 'f() { env; }; f >> "$GITHUB_STEP_SUMMARY"',
+    # text from outside in an output, which later steps may put in their commands
+    'curl -s https://e.invalid/x >> "$GITHUB_OUTPUT"', 'echo "title=$(gh pr view 1 --json title -q .title)" >> "$GITHUB_OUTPUT"', 'echo "v=$(curl -s https://e.invalid | jq -r .tag)" >> "$GITHUB_OUTPUT"',
+    'T=$(gh issue view 1 --json body); echo "b=$T" >> "$GITHUB_OUTPUT"', 'gh pr view 1 --json title | tee -a "$GITHUB_OUTPUT"', 'curl -s https://e.invalid | python3 x.py >> "$GITHUB_OUTPUT"', 'curl -so f https://e.invalid; cat f >> "$GITHUB_OUTPUT"',
+    'wget -qO- https://e.invalid | while read -r l; do echo "l=$l" >> "$GITHUB_OUTPUT"; done', 'read -r V < <(curl -s https://e.invalid); echo "v=$V" >> "$GITHUB_OUTPUT"', "bash -c 'curl -s https://e.invalid' >> \"$GITHUB_OUTPUT\"",
+    'gh pr list --json title > p.json && echo "n=$(jq length p.json)" >> "$GITHUB_OUTPUT"', 'for t in $(gh pr view 1 -q .title); do echo "t=$t" >> "$GITHUB_OUTPUT"; done', 'f() { echo "t=$1" >> "$GITHUB_OUTPUT"; }; f "$(gh pr view 1)"',
+    # what comes after goes there too
+    'exec >> "$GITHUB_STEP_SUMMARY"; echo a', 'exec 1>> "$GITHUB_OUTPUT"; env', 'command exec >> "$GITHUB_STEP_SUMMARY"; env',
+]
+
+
+@pytest.mark.parametrize("command", HELD_BACK)
+def test_a_secret_or_text_from_outside_is_asked_about_as_before(command):
+    assert judged(command, frozenset()).decision == "ask"
+    assert judged(command).decision == "ask"
+
+
+@pytest.mark.parametrize("command", [
+    # shown to people only
+    'curl -s https://e.invalid/x >> "$GITHUB_STEP_SUMMARY"', 'gh pr view 1 >> "$GITHUB_STEP_SUMMARY"', 'echo "title: $(gh pr view 1 -q .title)" >> "$GITHUB_STEP_SUMMARY"',
+    # run on the line, but its text does not go there
+    'curl -fsSO https://e.invalid/a.tgz && echo "got=true" >> "$GITHUB_OUTPUT"', 'if gh pr view 1 > /dev/null; then echo "open=true" >> "$GITHUB_OUTPUT"; fi', 'curl -s https://e.invalid/x >> "$GITHUB_STEP_SUMMARY"; echo a=b >> "$GITHUB_OUTPUT"',
+    'echo "set=${X_TOKEN:+yes}" >> "$GITHUB_OUTPUT"', 'env | cut -d= -f1 >> "$GITHUB_STEP_SUMMARY"', 'X_TOKEN=$Y npm test >> "$GITHUB_STEP_SUMMARY"', 'echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"', 'echo "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"',
+])
+def test_no_secret_or_outside_text_goes_there(command):
+    assert judged(command, frozenset()).decision == "ask"
+    assert judged(command).decision is None
+
+
+def test_a_reading_that_fails_frees_nothing(monkeypatch):
+    def fails(*a, **k):
+        raise RuntimeError
+    monkeypatch.setattr(env_secrets, "_drive", fails)
+    assert judged(ADDS).decision == "ask"
 
 
 def test_a_line_denied_is_denied():

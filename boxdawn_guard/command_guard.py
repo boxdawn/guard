@@ -1580,10 +1580,11 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
 def _only_added_to(name: str, command: str) -> bool:
     """The line has `name`, as the shell has its words (`GITHUB_"OUTPUT"`), nowhere but after `>>` or `tee -a`:
     a line that also sets it, or removes, reads or runs the file, is judged as without `runner_files`. So is one
-    that may put a link in the file's place first (`ln`, or the runner's folder by its name)."""
+    that may put a link in the file's place first (`ln`, or the runner's folder by its name), and one that may
+    turn all it prints from there on to the file (`exec`)."""
     plain = re.sub(r"""['"\\]""", "", command.replace("\\\n", ""))
     added = r"(?:>>|\btee[ \t]+(?:-a|--append)[ \t])[ \t]*\$(?:" + name + r"\b|\{" + name + r"\})"
-    return name not in re.sub(added, "", plain) and not re.search(r"\bln\b|_runner_file_commands", plain)
+    return name not in re.sub(added, "", plain) and not re.search(r"\bln\b|\bexec\b|_runner_file_commands", plain)
 
 
 def _evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
@@ -3135,6 +3136,8 @@ def _judged_once(command: str, *, cwd: str, home: str, rules: CommandRules,
     judge = _Judge(cwd=cwd, home=home, rules=rules, known_env=dict(known_env or {}), reads_scripts=True)
     cut = False
     try:
+        if names := _RUNNER_FILES.get():
+            _RUNNER_FILES.set(names - env_secrets.held_back(judge, command, names))  # `evaluate` puts it back
         judge.run(command, depth=0)
         judge.environment_secrets(env_secrets.read_bash(judge, command))
     except _TooLong:
