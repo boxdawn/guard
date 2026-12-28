@@ -359,9 +359,11 @@ def config(ver: str, model_url: str, servers: dict) -> str:
 
 def snapshots(root: str, repo: str, ver: str, env: dict) -> list[str]:
     """OpenCode 2: the guard took a snapshot of the repository before the shell command that ran (`git tag
-    ok-ran`) and none before the one it refused, as its own `undo list` says, asked of the program OpenCode
-    installed with none of the guard's variables set. OpenCode 1: no snapshot. The snapshots are in
-    `.boxdawn-guard/opencode` of the home folder, and stay there until the guard's own clean-up."""
+    ok-ran`) and none before the ones that did not run (refused, or asked about with nobody there), as its own
+    `undo list` says, asked of the program OpenCode installed with none of the guard's variables set. OpenCode 1:
+    none at all, the one at a session's start included (it would be taken in the background: it is waited for).
+    The snapshots are in `.boxdawn-guard/opencode` of the home folder, and stay there until the guard's own
+    clean-up."""
     _, npm_os = platform_names()
     name = "bdxguard.exe" if os.name == "nt" else "bdxguard"
     found = [os.path.join(d, name) for d, _, files in os.walk(root)
@@ -369,16 +371,19 @@ def snapshots(root: str, repo: str, ver: str, env: dict) -> list[str]:
     if not found:
         return ["snapshots: the guard program OpenCode installed was not found"]
     plain = {k: v for k, v in env.items() if not k.startswith("CLAUDE_")}
-    p = subprocess.run([found[0], "undo", "list", repo], env=plain, capture_output=True, timeout=120,
+    if ver == "v1":
+        time.sleep(10)
+    p =subprocess.run([found[0], "undo", "list", repo], env=plain, capture_output=True, timeout=120,
                        stdin=subprocess.DEVNULL, creationflags=HIDE)
     listed = (p.stdout + p.stderr).decode("utf-8", "replace")
     if ver == "v1":
-        return [] if "ok-ran" not in listed else [f"snapshots: OpenCode 1 took one: {listed[-500:]!r}"]
+        return [] if "No snapshots of" in listed else [f"snapshots: OpenCode 1 took one: {listed[-500:]!r}"]
     failures = []
     if "before: git tag ok-ran" not in listed:
         failures.append(f"snapshots: none before the command that ran: {listed[-500:]!r}")
-    if "push --force" in listed:
-        failures.append(f"snapshots: one before the refused command: {listed[-500:]!r}")
+    for line in ("push --force", "reset --hard"):
+        if line in listed:
+            failures.append(f"snapshots: one before a command that did not run ({line}): {listed[-500:]!r}")
     return failures
 
 

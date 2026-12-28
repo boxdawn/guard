@@ -131,11 +131,72 @@ def test_no_snapshot_for_a_refused_call_another_kind_or_opencode_1(project, monk
     assert not os.path.exists(os.path.join(_data(), "undo"))
 
 
+def _allowed(project, line, **more):
+    """What the plugin sends once the person has allowed a line that was asked about."""
+    return _shell(project, line, kind="snapshot", **more)
+
+
 @_needs_git
-def test_a_call_that_is_asked_about_gets_one(project, monkeypatch, capsys):
+def test_a_call_that_is_asked_about_gets_one_when_it_is_allowed_and_not_before(project, monkeypatch, capsys):
     out = _hook(_shell(project, "git reset --hard"), monkeypatch, capsys)
     assert out["decision"] == "ask"
-    assert [r["before"] for r in _snapshots(project)] == ["git reset --hard"]
+    assert not os.path.exists(os.path.join(_data(), "undo"))  # a refused question leaves no row either
+    notes = os.path.join(project, "notes.txt")
+    with open(notes, "w", encoding="utf-8") as f:
+        f.write("written while the question was open\n")
+    assert _hook(_allowed(project, "git reset --hard"), monkeypatch, capsys) is None
+    rows = _snapshots(project)
+    assert [(r["before"], r.get("session")) for r in rows] == [("git reset --hard", "ses_1")]
+    os.remove(notes)
+    _store(project).restore(rows[0]["n"])
+    with open(notes, encoding="utf-8") as f:
+        assert f.read() == "written while the question was open\n"
+
+
+@_needs_git
+def test_a_line_asked_about_because_it_took_too_long_gets_one_when_it_is_allowed(project, monkeypatch, capsys):
+    assert opencode_hook._late(_shell(project, "ls"))["decision"] == "ask"
+    assert _hook(_allowed(project, "python wipe.py"), monkeypatch, capsys) is None
+    assert [r["before"] for r in _snapshots(project)] == ["python wipe.py"]
+
+
+@_needs_git
+def test_no_snapshot_is_taken_when_allowed_with_snapshots_off_or_in_1(project, monkeypatch, capsys):
+    _hook(_allowed(project, "python wipe.py", api=1), monkeypatch, capsys)
+    _note(project, monkeypatch, capsys, "off")
+    assert _hook(_allowed(project, "python wipe.py"), monkeypatch, capsys) is None
+    assert not os.path.exists(os.path.join(_data(), "undo"))
+
+
+@_needs_git
+@pytest.mark.parametrize("kind", ["shell", "snapshot"])
+def test_a_line_run_outside_the_project_says_that_its_folder_is_not_in_the_snapshot(project, monkeypatch, capsys, kind):
+    there = os.path.join(os.path.abspath(os.sep), "next door")  # not there: the hook looks at names alone
+    _hook(_shell(project, "python wipe.py", kind=kind, cwd=there), monkeypatch, capsys)
+    before, = [r["before"] for r in _snapshots(project)]
+    assert before == f"(run in {there}, outside this project: no file there is in this snapshot) python wipe.py"
+    assert "outside this project" in _note(project, monkeypatch, capsys)
+
+
+@_needs_git
+def test_a_long_folder_outside_the_project_leaves_room_for_the_line(project, monkeypatch, capsys, tmp_path):
+    there = str(tmp_path / "/".join(["a" * 40] * 6))
+    _hook(_allowed(project, "python wipe.py", cwd=there), monkeypatch, capsys)
+    before, = [r["before"] for r in _snapshots(project)]
+    assert before.startswith("(run in ...") and before.endswith("in this snapshot) python wipe.py") and len(before) <= 200
+
+
+@_needs_git
+@pytest.mark.parametrize("where", ["", "src", "src/..", "SRC" if os.name == "nt" else "src/"])
+def test_a_line_run_inside_the_project_is_named_as_it_is(project, monkeypatch, capsys, where):
+    assert _hook(_shell(project, "python wipe.py", cwd=os.path.join(project, where)), monkeypatch, capsys) is None
+    assert [r["before"] for r in _snapshots(project)] == ["python wipe.py"]
+
+
+@_needs_git
+def test_the_guards_own_list_line_run_elsewhere_still_takes_none(project, monkeypatch, capsys, tmp_path):
+    _hook(_shell(project, "bdxguard undo list", cwd=str(tmp_path)), monkeypatch, capsys)
+    assert not _snapshots(project)
 
 
 @_needs_git
@@ -360,7 +421,7 @@ def test_the_plugin_names_the_session_and_starts_undo_in_2_only():
         entry = f.read()
     two, one = source.split("// --- OpenCode 1.x ---")
     assert '["opencode-start"]' in two and '["opencode-start"]' in entry and '["opencode-undo"]' in entry
-    assert two.count("startUndo(base())") == 1 and "{ session: ev.sessionID }" in two
+    assert two.count("startUndo(base())") == 1 and "session: ev.sessionID" in two
     assert "startUndo" not in one and "session" not in one
     # The start's input is the one `start_main` reads.
     assert "JSON.stringify({ project })" in two
@@ -451,6 +512,112 @@ def test_an_opencode_without_the_command_still_loads_the_plugin(plugin_tree, how
     run, _ = plugin_tree
     out, ran = run(how, [])
     assert out == {"names": [], "said": []} and ran == []
+
+
+_CALLS = """
+import cp from "node:child_process"
+import { EventEmitter } from "node:events"
+import { syncBuiltinESMExports } from "node:module"
+const [plugin, how, answer] = process.argv.slice(2)
+const ran = []
+// The guard program: what it is started with and given, in order with what the person does.
+cp.spawn = (file, args) => {
+  const child = new EventEmitter()
+  child.stdout = new EventEmitter()
+  child.stdin = new EventEmitter()
+  child.kill = child.unref = () => {}
+  child.stdin.end = (text) => {
+    const given = text ? JSON.parse(text) : {}
+    ran.push([args[0], given])
+    setTimeout(() => {
+      if (given.kind === "shell" && answer) child.stdout.emit("data", Buffer.from(answer))
+      child.emit("close", given.kind === "snapshot" && how === "broken" ? 3 : 0)
+    }, 5)
+  }
+  return child
+}
+syncBuiltinESMExports()
+const { setup } = (await import(plugin)).default
+let before, threw = null
+const ctx = {
+  location: { directory: process.cwd() },
+  tool: { hook: async (_, fn) => { before = fn } },
+  permission: { hook: async () => {}, assert: async (q) => {
+    ran.push(["asked", { action: q.action }])
+    await new Promise((done) => setTimeout(done, 20))
+    ran.push([how === "no" ? "refused" : "allowed", {}])
+    if (how === "no") throw new Error("the person said no")
+  } },
+}
+if (how === "one") for (const name of Object.keys(ctx)) delete ctx[name]  // 1.19.6 calls `setup` too, with none of these
+if (how === "half") delete ctx.permission
+try {
+  await setup(ctx)
+  if (how !== "start") await before({ tool: "shell", sessionID: "ses_1", agent: "build", messageID: "m", id: "c",
+                                      input: { command: "git reset --hard", workdir: "sub" } })
+} catch (err) { threw = String(err && err.message) }
+await new Promise((done) => setTimeout(done, 50))
+console.log(JSON.stringify({ ran, threw }))
+"""
+
+
+@pytest.fixture
+def calls(tmp_path):
+    """The plugin in node, with the guard program played by the test (on every system): what happened, in order."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("needs node")
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    name = subprocess.run([node, "-p", "process.platform + '-' + process.arch"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    scope = tmp_path / "node_modules" / "@boxdawn"
+    for package in ("oc", f"oc-{name}"):
+        (scope / package).mkdir(parents=True)
+        (scope / package / "package.json").write_text('{"name": "@boxdawn/%s", "type": "module"}' % package)
+    shutil.copy(os.path.join(root, "plugin-opencode", "index.js"), scope / "oc" / "index.js")
+    (tmp_path / "calls.mjs").write_text(_CALLS)
+
+    def run(how, answer=None):
+        done = subprocess.run([node, str(tmp_path / "calls.mjs"), (scope / "oc" / "index.js").as_uri(), how,
+                               json.dumps(answer) if answer else ""], capture_output=True, text=True, timeout=60, cwd=str(tmp_path))
+        assert done.returncode == 0, done.stderr
+        out = json.loads(done.stdout.strip().splitlines()[-1])
+        return [x if x != "opencode-hook" else given["kind"] for x, given in out["ran"]], out
+    return run
+
+
+_ASK = {"decision": "ask", "reason": "Boxdawn guard: asks"}
+
+
+def test_the_plugin_has_the_snapshot_taken_after_the_person_allows_the_line(calls, tmp_path):
+    order, out = calls("yes", _ASK)
+    assert order == ["opencode-start", "shell", "asked", "allowed", "snapshot"] and out["threw"] is None
+    given = out["ran"][-1][1]
+    where = os.path.realpath(str(tmp_path))
+    assert (given["api"], given["command"], given["session"]) == (2, "git reset --hard", "ses_1")
+    assert os.path.realpath(given["project"]) == where and os.path.realpath(given["cwd"]) == os.path.join(where, "sub")
+
+
+def test_a_line_the_person_refuses_has_no_snapshot(calls):
+    order, out = calls("no", _ASK)
+    assert order == ["opencode-start", "shell", "asked", "refused"] and out["threw"] == "the person said no"
+
+
+def test_a_snapshot_that_fails_does_not_stop_a_line_the_person_allowed(calls):
+    order, out = calls("broken", _ASK)
+    assert order[-1] == "snapshot" and out["threw"] is None
+
+
+@pytest.mark.parametrize("answer", [None, {"decision": "allow", "command": "git status"}, {"decision": "deny", "reason": "no"}])
+def test_a_line_not_asked_about_is_one_call_of_the_program(calls, answer):
+    assert calls("yes", answer)[0] == ["opencode-start", "shell"]
+
+
+@pytest.mark.parametrize("how", ["one", "half"])
+def test_where_the_plugin_does_not_load_as_2_loads_it_no_snapshot_is_begun(calls, how):
+    order, out = calls(how)
+    assert order == [] and out["threw"]
 
 
 # --- what is decided is as it was ---------------------------------------------------------------------

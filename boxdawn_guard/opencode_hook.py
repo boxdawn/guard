@@ -52,8 +52,10 @@ Undo, in 2 only (as for Gemini CLI, `gemini_hook`): on unless the data folder (`
 home folder, next to the person's rule files. Measured with OpenCode 2.6.7 (12-27): the shell tool's calls from
 Code Mode and from a subagent come through the same hook, and OpenCode waits for the hook however long it
 takes. So the snapshot is taken here after the decision, in the time left (`copilot_hook.snapshot_in_time`),
-before a shell call that is not refused; a line the person types themselves comes through no hook and gets
-none. `start_main` is run once by the plugin's `setup` (the first snapshot and the clean-up, in the
+before a shell call that is neither refused nor asked about; a line the person types themselves comes through no
+hook and gets none. The plugin asks its question itself, so an asked line's snapshot is taken when the person has
+allowed it (`"kind": "snapshot"`, no answer): what they changed while the question was open is in it, and a line
+they refused is not in the list. `start_main` is run once by the plugin's `setup` (the first snapshot and the clean-up, in the
 background). `undo_main` prints the list and the line that puts a snapshot back, and turns snapshots off and
 on. The restore line the agent sends is refused, for the person to type in a terminal; so is the line that
 turns snapshots off or on. Nothing shows the judgment record, so none is kept. 1 keeps nothing.
@@ -112,6 +114,19 @@ def _keeps() -> str:
 def _program() -> str:
     """This program, which the restore line runs: `bin/bdxguard` of this OS's package (from source, Python)."""
     return os.path.abspath(sys.executable)
+
+
+def _named(command: str, cwd, project: str) -> str:
+    """The line as the snapshot list shows it. Run outside the project, it says so in front: that folder's files
+    are in no snapshot of the project, and the list is what the person picks from."""
+    from boxdawn_guard import command_hook
+    if not isinstance(cwd, str) or not cwd.strip() or command_hook._UNDO_ONLY.fullmatch(command):
+        return command  # the guard's own `undo` line is known by its text (`_snapshot_before`)
+    there, root = (os.path.normcase(os.path.realpath(p)) for p in (cwd, project))
+    if there == root or there.startswith(root.rstrip("\\/") + os.sep):
+        return command
+    shown = cwd if len(cwd) <= 80 else "..." + cwd[-77:]  # a row keeps 200 characters
+    return f"(run in {shown}, outside this project: no file there is in this snapshot) {command}"
 
 
 def _answer(decision: str, reason: str | None) -> dict:
@@ -295,6 +310,9 @@ def decide(payload: dict) -> dict | None:
         return _rule_places()
     if api in (1, 2) and kind == "rules":
         return _decide_rules(payload)
+    if api == 2 and kind == "snapshot":  # a line the person has just allowed: `_snapshot` does the rest
+        _keeps()
+        return None
     if api not in (1, 2) or kind not in ("shell", "automation", "edit"):
         return _deny(_CANNOT_READ)
     if kind == "edit":
@@ -411,16 +429,17 @@ def main() -> int:
 
 def _snapshot(payload: dict, out: dict | None, room: float) -> None:
     """Undo on: a snapshot of the project before a shell call of 2 that is not refused, in the `room` seconds
-    left (`copilot_hook.snapshot_in_time`). Only where `decide` got as far as `_keeps`."""
+    left (`copilot_hook.snapshot_in_time`); for one that is asked about, not before it is allowed ("snapshot").
+    Only where `decide` got as far as `_keeps`."""
     command, project = payload.get("command"), payload.get("project")
-    if payload.get("api") != 2 or payload.get("kind") != "shell" or not isinstance(command, str) \
-            or not isinstance(project, str) or not project.strip() or (out or {}).get("decision") == "deny" \
+    if payload.get("api") != 2 or payload.get("kind") not in ("shell", "snapshot") or not isinstance(command, str) \
+            or not isinstance(project, str) or not project.strip() or (out or {}).get("decision") in ("deny", "ask") \
             or os.environ.get("CLAUDE_PLUGIN_DATA") != data_dir():
         return
     session = payload.get("session")
     from boxdawn_guard.copilot_hook import snapshot_in_time
-    snapshot_in_time({"tool_name": "PowerShell" if os.name == "nt" else "Bash", "tool_input": {"command": command},
-                      "cwd": project, "session_id": session if isinstance(session, str) else None},
+    snapshot_in_time({"tool_name": "PowerShell" if os.name == "nt" else "Bash",
+                      "tool_input": {"command": _named(command, payload.get("cwd"), project)}, "cwd": project, "session_id": session if isinstance(session, str) else None},
                      {"permissionDecision": out["decision"]} if out else None, room)
 
 

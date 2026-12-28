@@ -25,7 +25,9 @@
 // - In 2 the shell tool's calls from Code Mode and from a subagent come through the same hook, and OpenCode
 //   waits for the hook however long it takes (measured with 2.6.7, 12-27). So the guard program takes a
 //   snapshot of the project in the same call, after its decision and within its own time, before a shell
-//   command it does not refuse (`opencode_hook.py`). A line the person types comes through no hook. 1 has none.
+//   command it lets run (`opencode_hook.py`). For a command it asks about, a second call does, once the
+//   person has allowed it. A line the person types comes through no hook. 1 has none: it calls `setup` as
+//   well as `server`, with no `tool` to hook (seen with 1.19.6), so nothing is begun before the hooks are in.
 // - A plugin that fails to load is passed over and the commands run: nothing here can change that.
 //   Anything that goes wrong once it has loaded stops the command.
 import { spawn } from "node:child_process"
@@ -196,6 +198,15 @@ function serverTool(ev) {
   return { server, tools: [...new Set([name, name.replace(/[^a-zA-Z0-9_-]/g, "_")])] }
 }
 
+// OpenCode 2: the snapshot before a command the person has just allowed. Taken now and not before the question:
+// what they changed while it was open is in it, and a command they refused is not in the list. One that fails
+// stops nothing, as for a command that is not asked about.
+async function snapshotBefore(call) {
+  try {
+    await runGuard(JSON.stringify({ host: "opencode", api: 2, kind: "snapshot", ...call }))
+  } catch {}
+}
+
 // OpenCode 2: the project's first snapshot and the clean-up of old ones, by the guard program in the
 // background (`bdxguard opencode-start`). Not waited for, and nothing it does or fails to do is said.
 function startUndo(project) {
@@ -221,7 +232,7 @@ const UNDO_GUIDE = [
   "1. Each numbered row is the project as it was just before the command shown on it. `NO SNAPSHOT` rows are commands that ran without one. Show the person the rows that matter, in their language, and say which one you would pick and why.",
   "2. Ask the person which number to go back to.",
   "3. Do not run the restore line yourself: the guard refuses it from the agent. Give the person the restore line from the note, with their number in place of `<n>`, to type themselves in a terminal. Going back takes a snapshot of the state just before, so it can be undone too.",
-  `If the note says snapshots were turned off or on, or that there are none, say so plainly and stop. Only the person turns them off or on, with \`/${UNDO_COMMAND} off\` and \`/${UNDO_COMMAND} on\`. Snapshots cover files inside the project folder only, not its .git folder, node_modules and similar folders, files over 50 MB, databases or anything outside the folder.`,
+  `If the note says snapshots were turned off or on, or that there are none, say so plainly and stop. Only the person turns them off or on, with \`/${UNDO_COMMAND} off\` and \`/${UNDO_COMMAND} on\`. A row that says its command was run outside the project has none of that folder's files: going back does not bring them back; say so. Snapshots cover files inside the project folder only, not its .git folder, node_modules and similar folders, files over 50 MB, databases or anything outside the folder.`,
 ].join("\n")
 
 // The guard program's note for the command (`bdxguard opencode-undo [off|on]`, run in the project's folder).
@@ -289,7 +300,6 @@ function folder(base, workdir) {
 
 async function setup(ctx) {
   const base = () => (ctx.location && ctx.location.directory) || process.cwd()
-  startUndo(base())
 
   await ctx.tool.hook("execute.before", async (ev) => {
     const input = ev.input || {}
@@ -311,7 +321,7 @@ async function setup(ctx) {
       return
     }
     if (typeof command !== "string") throw new Error("Boxdawn guard: no command to judge; refusing")
-    // `session`: named on the snapshot the guard takes before a shell command it does not refuse.
+    // `session`: named on the snapshot the guard takes before a shell command it lets run.
     const answer = await judge(2, kind, command, cwd, base(), kind === "shell" ? { session: ev.sessionID } : {})
     if (!answer) return
     if (answer.decision === "deny") throw new Error(answer.reason || "Boxdawn guard: refused")
@@ -325,6 +335,7 @@ async function setup(ctx) {
         metadata: { required: true, boxdawn: true, reason },
         source: { type: "tool", messageID: ev.messageID, id: ev.id },
       })
+      if (kind === "shell") await snapshotBefore({ command, cwd, project: base(), session: ev.sessionID })
       return
     }
     if (answer.decision === "allow" && typeof answer.command === "string") {
@@ -401,6 +412,8 @@ async function setup(ctx) {
         ? "Boxdawn guard: this search would read secret files, which a stored command cannot leave out; refusing"
         : answer.reason || "Boxdawn guard: refused"
   })
+
+  startUndo(base())
 
   // Last, and never a reason for the plugin not to load: without the plugin every command runs.
   try {
