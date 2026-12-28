@@ -70,6 +70,47 @@ def test_no_content_reaches_a_line(tmp_path):
     assert all(set(line) <= allowed and line["agent_host"] == "claude" for line in lines(tmp_path))
 
 
+def grok(tool, tool_input, event="PostToolUse", **extra):
+    """A hook input as Grok Build's terminal sends it (2.0.25): its own names, and the event in its spelling too."""
+    own = {"PostToolUse": "post_tool_use", "PostToolUseFailure": "post_tool_use_failure"}[event]
+    return call(tool, tool_input, event, hookEventName=own, workspaceRoot=PROJECT, toolName=tool, **extra)
+
+
+@pytest.mark.parametrize("tool,tool_input,kind,effect,where", [
+    ("run_terminal_command", {"command": "echo hi"}, "shell", "run", None),
+    ("read_file", {"target_file": f"{PROJECT}/notes.txt"}, "file_read", "read", "inside"),
+    ("read_file", {"target_file": OUTSIDE}, "file_read", "read", "outside"),
+    ("read_file", {"target_file": "file:///work/proj/notes.txt"}, "file_read", "read", "unknown"),
+    ("grep", {"pattern": "x", "path": PROJECT}, "search", "read", "inside"),
+    ("grep", {"pattern": "x"}, "search", "read", "unknown"),
+    ("list_dir", {"pattern": "*.txt", "target_directory": PROJECT}, "search", "read", "inside"),
+    ("write", {"file_path": f"{PROJECT}/new.txt", "content": "x"}, "file_write", "write", "inside"),
+    ("search_replace", {"file_path": f"{PROJECT}/notes.txt"}, "file_write", "write", "inside"),
+    ("spawn_subagent", {"prompt": "x"}, "agent", "run", None),
+    ("web_search", {"query": "x"}, "web", "read", "remote"),
+    ("Read", {"path": f"{PROJECT}/notes.txt"}, "file_read", "read", "inside"),
+    ("todo_write", {"todos": []}, "other", "unknown", None),
+    ("something__new", {"text": "x"}, "other", "unknown", None),  # not said to be an MCP call: not guessed
+])
+def test_a_call_in_groks_terminal_is_named_as_groks(tool, tool_input, kind, effect, where):
+    line = call_log.entry(grok(tool, tool_input), now=NOW)
+    assert (line["agent_host"], line["tool"], line["kind"], line["effect"], line.get("where")) == ("grok", tool, kind, effect, where)
+    assert "server" not in line and line.get("from") == ("file_outside" if where == "outside" else "web" if kind == "web" else None)
+
+
+def test_an_mcp_call_in_groks_terminal_names_its_server():
+    given = {"tool_name": "my-srv__fail", "tool_input": {"text": SECRET}}
+    line = call_log.entry(grok("my-srv__fail", given, "PostToolUseFailure"), now=NOW)
+    assert (line["agent_host"], line["phase"], line["kind"], line["server"], line["from"]) == ("grok", "post_failed", "mcp", "my-srv", "mcp")
+    assert "server_from" not in line and SECRET not in json.dumps(line)
+
+
+def test_groks_names_are_only_groks():
+    line = call_log.entry(call("run_terminal_command", {"command": "x"}), now=NOW)
+    assert (line["agent_host"], line["kind"], line["effect"]) == ("claude", "other", "unknown")
+    assert not set(call_log.GROK_KINDS) & set(call_log.KINDS) and set(call_log.GROK_KINDS.values()) <= set(call_log.EFFECTS)
+
+
 def test_a_subagents_type_is_not_kept():
     line = call_log.entry(call("Bash", {}, agent_id="a1", agent_type="my-reviewer"), now=NOW)
     assert line["agent"] == "a1" and "agent_type" not in line and "my-reviewer" not in json.dumps(line)

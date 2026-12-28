@@ -459,7 +459,7 @@ The guard's messages are in English, or in Korean when Korean is this machine's 
 "<plugin data folder>/current/bdxguard.exe" calls
 ```
 
-`/boxdawn-guard:log` shows this summary too, after the deny and ask record. The line is written in the background by a hook that gives no decision, so the agent does not wait for it. A tool whose name is not in the hook's list gets no line. Each day's file is deleted once the day is more than 30 days past. It is on unless you turn it off: `call_log` in `/plugin`. The first session after the record starts says so once, with where to see it and how to turn it off. The full list of what a line holds is in [PRIVACY.md](PRIVACY.md).
+`/boxdawn-guard:log` shows this summary too, after the deny and ask record. The line is written in the background by a hook that gives no decision, so the agent does not wait for it. Grok Build's terminal runs this plugin and keeps the record too, but there the agent waits for the line (about 0.1 second a call with grok 2.0.25 on Windows) and `call_log` does not turn it off. A tool whose name is not in the hook's list gets no line. Each day's file is deleted once the day is more than 30 days past. It is on unless you turn it off: `call_log` in `/plugin`. The first session after the record starts says so once, with where to see it and how to turn it off. The full list of what a line holds is in [PRIVACY.md](PRIVACY.md).
 
 To take the lines themselves elsewhere, `bdxguard calls export` prints them as JSON lines, and `bdxguard calls export csv` as a table; `--since YYYY-MM-DD` leaves out the days before. It prints to its output only, and nothing is sent anywhere.
 
