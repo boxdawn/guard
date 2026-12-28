@@ -18,10 +18,10 @@ from boxdawn_guard import secret_files
 
 # The one table of names. `TOKEN_COUNT`, `MAX_TOKENS`, `AWS_ACCESS_KEY_ID` are none.
 # `_PASS` counts after these words only: `TESTS_PASS` is how many passed. `_PWD` is mostly a folder. An address
-# (`DATABASE_URL`) has its password in it.
+# (`DATABASE_URL`) has its password in it; Sentry says its DSN is safe to keep public.
 _SECRET_NAME = re.compile(r"""(?:\w*_)?(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|SECRET_ACCESS_KEY|PAT|PASSWD|PASSPHRASE
     |(?:DB|DATABASE|MYSQL|POSTGRES|PG|REDIS|SMTP|MAIL|FTP|SFTP|SSH|SMB|ADMIN|USER)_PASS
-    |(?:DATABASE|DB|REDIS|MONGO|MONGODB|POSTGRES|POSTGRESQL|PG|MYSQL|AMQP|RABBITMQ|BROKER)_(?:URL|URI|DSN)|DSN|CONNECTION_STRING)
+    |(?:DATABASE|DB|REDIS|MONGO|MONGODB|POSTGRES|POSTGRESQL|PG|MYSQL|AMQP|RABBITMQ|BROKER)_(?:URL|URI|DSN)|(?<!SENTRY_)DSN|CONNECTION_STRING)
     |PGPASSWORD|MYSQL_PWD""", re.A | re.X)
 
 

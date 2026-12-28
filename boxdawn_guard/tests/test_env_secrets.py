@@ -59,7 +59,8 @@ def test_a_secrets_name(name):
                                   "AWS_ACCESS_KEY", "KEY", "PUBLIC_KEY", "MYTOKEN", "TOKENIZER", "PATH", "GITHUB_OUTPUT", "",
                                   # a count of tests that passed, a folder, an address with no password
                                   "PASS", "TESTS_PASS", "NUM_PASS", "BUILD_PASS", "PWD", "OLDPWD", "ORIG_PWD", "DB_PWD", "CACHE_KEY", "ISSUE_KEY", "URL", "BASE_URL", "PREVIEW_URL", "DB_NAME",
-                                  "DATABASE_URLS", "COMPAT", "PATTERN", "MYPAT", "ADSN", "SUPERUSER_PASS", "MYSQL_PWDS", "MY_PGPASSWORD_FILE"])
+                                  "DATABASE_URLS", "COMPAT", "PATTERN", "MYPAT", "ADSN", "SUPERUSER_PASS", "MYSQL_PWDS", "MY_PGPASSWORD_FILE",
+                                  "SENTRY_DSN", "NEXT_PUBLIC_SENTRY_DSN"])
 def test_not_a_secrets_name(name):
     assert not env_secrets.is_secret_name(name, any_case=True)
 
