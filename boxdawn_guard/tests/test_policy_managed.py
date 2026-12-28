@@ -399,8 +399,22 @@ def test_policy_and_log_say_when_claude_code_may_leave_out_the_file_that_turns_t
     assert judgment_log._cli(["log"]) == 0
     for text in (said(machine), capsys.readouterr().out):
         first = text.split("\n")[0]
-        assert ("the guard turned on there does not run at all" in first and "`claude doctor`" in first) == may_not_run
-        assert ("does not run at all" in text) == may_not_run
+        assert ("runs without the guard, unless" in first and "`claude doctor`" in first) == may_not_run
+        assert ("runs without the guard" in text) == may_not_run
+
+
+def test_a_settings_file_in_another_code_page_is_not_called_wrong(machine):
+    # Measured: Claude Code reads it, the guard with it (Notepad's ANSI on a Korean Windows).
+    file = machine[0] / ".claude" / "settings.json"
+    file.write_bytes(json.dumps({**ON, "env": {"A": "\ud55c\uae00"}}, ensure_ascii=False).encode("cp949"))
+    assert policy_hook.guard_may_not_run(str(file)) is None
+
+
+def test_a_name_from_the_settings_file_is_said_as_plain_text(machine):
+    file = machine[0] / ".claude" / "settings.json"
+    put(file, {**ON, "hooks": {"a\nb\x1b[31m\u202e" + "x" * 5000: {"PreToolUse": NO_COMMAND}}})
+    text = policy_hook.guard_may_not_run(str(file))
+    assert text.count("\n") == 1 and "\x1b" not in text and "\u202e" not in text and len(text) < 900
 
 
 @pytest.mark.parametrize("platform, rule_file", [

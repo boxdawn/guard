@@ -368,11 +368,16 @@ def _claude_form(value) -> str | None:
 def guard_may_not_run(path: str) -> str | None:
     """What to say when the person's settings file at `path` turns this guard's plugin on and holds something for
     which Claude Code left the whole file out, the plugin with it (measured: 2.1.337, Linux, `-p`). None says
-    nothing about the file: most of what it can be wrong in is not looked at here."""
+    nothing about the file: most of what it can be wrong in is not looked at here. What is said is of a session that
+    starts now: one that runs keeps the guard it started with, or goes on without it (measured)."""
     try:
         with open(path, "rb") as f:
-            if b"boxdawn-guard@" not in f.read():
-                return None  # not turned on there
+            raw = f.read()
+        if b"boxdawn-guard@" not in raw:
+            return None  # not turned on there
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None  # saved in another code page: Claude Code reads it all the same (measured)
     except FileNotFoundError:
         return None
     except OSError as e:
@@ -392,9 +397,10 @@ def guard_may_not_run(path: str) -> str | None:
         return None  # what this guard does not write again, Claude Code may well read (a key twice: measured)
     if not wrong:
         return None
-    return (f"Boxdawn guard: Claude Code may leave out the whole of {path}, because {wrong}. Then the guard turned on "
-            "there does not run at all: no command is denied or asked about, and a headless session may not say so. Run "
-            "`claude doctor` to see, and start a new session once the file is put right.\n")
+    return (f"Boxdawn guard: Claude Code may leave out the whole of {path}, because {wrong}. A session started while it is "
+            "like that then runs without the guard, unless the guard is turned on somewhere else too (an organization's "
+            "settings), and a headless session may not say so. Run `claude doctor` to see, and start a new session once the "
+            "file is put right.\n")
 
 
 class _Twice(ValueError):

@@ -80,6 +80,7 @@ def _wrong_hook(hook) -> str | None:
 
 def not_loaded(value: dict) -> str | None:
     """What keeps every hook of this settings file from being loaded, or None when nothing seen here does."""
+    from boxdawn_guard.policy_hook import _plain
     hooks = value.get("hooks")
     if "hooks" not in value:
         return None
@@ -87,7 +88,7 @@ def not_loaded(value: dict) -> str | None:
         return "`hooks` is not an object"
     for name, held in hooks.items():
         if name not in _ALL_OR_NONE and isinstance(held, dict) and any(held.get(event) for event in _ALL_OR_NONE):
-            return f"`hooks.{name}` holds hooks and is no event"
+            return f"`hooks.{_plain(name, 60)}` holds hooks and is no event"
     for event in _ALL_OR_NONE:
         groups = hooks.get(event)
         if groups is None:
