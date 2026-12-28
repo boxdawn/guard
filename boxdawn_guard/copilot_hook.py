@@ -328,10 +328,15 @@ def _undo_note(payload: dict, word: str, host: str, command: str, *, program: st
             return f"{head}\nThe guard's data folder is not known here: no list and no restore line."
         off = os.path.join(data_dir, UNDO_OFF)
         if word == "off":
-            os.makedirs(data_dir, exist_ok=True)
-            with open(off, "w", encoding="utf-8") as f:
-                f.write(f"Snapshots in {host} turned off with {command}{sep}off.\n"
-                        f"Run {command}{sep}on, or delete this file, to turn them back on.\n")
+            try:
+                os.makedirs(data_dir, exist_ok=True)
+                with open(off, "w", encoding="utf-8") as f:
+                    f.write(f"Snapshots in {host} turned off with {command}{sep}off.\n"
+                            f"Run {command}{sep}on, or delete this file, to turn them back on.\n")
+            except OSError as exc:  # a full disk: the file is there with nothing in it, and that turns them off
+                if undo_on(data_dir):
+                    return (f"{head}\nSnapshots could not be turned off ({type(exc).__name__}: {str(exc)[:200]}): "
+                            "they are still on.")
             return (f"{head}\nSnapshots are now off: no snapshot is taken before the next commands. The ones "
                     f"taken so far stay and can still be put back. {command}{sep}on turns them back on.")
         if word == "on":

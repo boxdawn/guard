@@ -420,6 +420,7 @@ _PATTERNS = tuple((re.compile("(.+?)".join(map(re.escape, en.split("{}"))) + "$"
 SEARCH_NOTE = "Boxdawn 차단기는 .env 같은 비밀 파일을 폴더 검색에서 뺍니다. 빠진 파일이 있을 수 있습니다. 파일 하나를 검색하려면 그 경로를 주세요."
 GREP_NOTE = "Boxdawn 차단기가 비밀 파일을 빼려고 이 grep 에 --exclude 를 붙였습니다. 빠진 파일이 있을 수 있습니다."
 FAILED = "Boxdawn 차단기가 고장 나서 ({}) 막습니다"
+NO_ROOM = "Boxdawn 차단기: 디스크에 남은 자리가 적어서, 지금부터 명령은 프로젝트 사본 없이 실행됩니다. 그 명령이 지우거나 바꾼 파일은 되살릴 수 없습니다. 자리가 생기면 사본을 다시 뜹니다."
 
 
 # Beside a reason, which command of the line it is about (`Verdict.places`).
