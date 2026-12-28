@@ -26,7 +26,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable, Optional
 
-from boxdawn_guard import secret_files
+from boxdawn_guard import disk_tools, secret_files
 from boxdawn_guard.command_guard import (
     CommandRules, Value, Verdict, _DOCUMENT, _MAX_DEPTH, _PS_DASHES, _REREADS_MOST, _STDIN_FILES, _Judge, _OutOfTime,
     _SECOND_LOOK, _TooLong, _cmd_code, _code_or_file, _in_time, _joined, _judged_twice, _noted_in_time, _on_time,
@@ -160,7 +160,9 @@ _ADD_TYPE_SPEC = ({"typedefinition": _V, "memberdefinition": _V, "name": _V, "na
                   {"an": "assemblyname", "ra": "referencedassemblies", "using": "usingnamespace", "ns": "namespace",
                    "pspath": "literalpath", "lp": "literalpath", "ot": "outputtype", "oa": "outputassembly"},
                   ("typedefinition",))
-_DESTROYERS = frozenset({"format-volume", "clear-disk", "initialize-disk", "remove-partition"})
+_DESTROYERS = frozenset({"format-volume", "clear-disk", "initialize-disk", "remove-partition", "reset-physicaldisk"})
+# These take a disk out of a pool, or delete a virtual disk or a pool: asked about.
+_DISK_REMOVERS = frozenset({"remove-physicaldisk", "remove-virtualdisk", "remove-storagepool"})
 # Anything of these anywhere: a variable may change unseen.
 _REASSIGNS = frozenset({"set-variable", "new-variable", "remove-variable", "clear-variable",
                         "invoke-expression"})
@@ -960,6 +962,9 @@ class _PowerShell:
         self._fetch(c, raw, name)
         if name in _DESTROYERS:
             j.flag("deny", "destroy.by_design", f"`{raw}` destroys data by design")
+            return
+        if name in _DISK_REMOVERS:
+            j.flag("ask", "disk.erase", disk_tools.CHANGES.format(raw))
             return
         if name in _SPECS:
             b = self._bind(c, name)

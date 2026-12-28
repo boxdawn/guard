@@ -42,7 +42,7 @@ from typing import Any, Callable, NamedTuple, Optional
 import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
 
-from boxdawn_guard import grep_walk, hook_time, secret_files
+from boxdawn_guard import disk_tools, grep_walk, hook_time, secret_files
 from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apart to load fast
     _CLAUDE_SETTINGS, _DEVICE_DRIVE, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS,
     _path_text, _posix_text, _text_where, _turns_guard_off, changes_copilot_off, changes_droid_off, changes_gemini_off,
@@ -4692,6 +4692,8 @@ class _Judge:
             if first in _CMD_CHANGES:
                 self.flag("ask", "code.inline_risky", "`cmd` code deletes files, runs other programs or rewrites data")
                 self._cmd_delete(first, words[1:], depth, moved)
+                if first in ("format", "cipher", "diskpart"):  # what they do to a disk (`disk_tools`)
+                    self._judge(first, list(words[1:]), depth)
                 continue  # the lines after it are read too
             if first == "start":
                 rest = [w for w in words[1:] if not w.startswith("/")]
@@ -8164,13 +8166,54 @@ class _Judge:
                                                 "by (what it saw last time, its records): the guard runs it itself")
 
     def _diskutil(self, name: str, args: list[Value], depth: int) -> None:
-        """macOS `diskutil`: a verb that erases or repartitions a disk or volume asks."""
+        """macOS `diskutil`: a verb that erases or repartitions a disk or volume asks. `diskutil [quiet] verb`
+        (its manual): the word `quiet` may stand before the verb. `ar` and `cs` are the short names of
+        `appleRAID` and `coreStorage`."""
         words = [a for a in args if a is not None and not a.startswith("-")]
+        if words and words[0].lower() == "quiet":
+            words = words[1:]
         verb = words[0] if words else ""
-        if verb.lower() in ("apfs", "cs", "appleraid") and len(words) > 1:
+        group = _DISKUTIL_GROUPS.get(verb.lower())
+        if group and len(words) > 1:
             verb = f"{verb} {words[1]}"
+            if f"{group} {words[1].lower()}" in _DISKUTIL_ERASE:
+                self.flag("ask", "disk.erase", f"`diskutil {verb}` erases a disk or volume")
+                return
         if verb.lower() in _DISKUTIL_ERASE:
             self.flag("ask", "disk.erase", f"`diskutil {verb}` erases a disk or volume")
+
+    def _disk_tools(self, name: str, args: list[Value], depth: int) -> None:
+        """A tool that erases a device or volume by a subcommand or an option (`disk_tools`): what erases
+        a whole device is denied, what removes a key or a member or writes a table asks."""
+        self._disk_said(disk_tools.judge(name, args))
+
+    def _disk_said(self, said) -> None:
+        """What `disk_tools` said, under the rule of its level."""
+        if said and said[0] == "deny":
+            self.flag("deny", "destroy.by_design", said[1])
+        elif said:
+            self.flag("ask", "disk.erase", said[1])
+
+    def _diskpart(self, name: str, args: list[Value], depth: int) -> None:
+        """Windows `diskpart` takes its commands from a script (`/s <file>`) or from its input. They are
+        read where they can be (`disk_tools.diskpart`); a script or an input that cannot be read, and
+        `diskpart` alone, ask: `clean` erases a whole disk and is not asked about by diskpart."""
+        if any(a is not None and a.lower() in ("/?", "-?", "/help") for a in args):
+            return
+        script = next((args[i + 1] for i, a in enumerate(args[:-1]) if a is not None and a.lower() == "/s"), False)
+        texts: list[Value] = []
+        if script is not False:
+            for base in list(dict.fromkeys(self.workdirs or [self.cwd]))[:_SCRIPT_FOLDERS_MOST]:
+                got = None if script is None or base is None else self._task_file(base, [script])
+                texts.append(None if got is None else got[2])
+        else:
+            how, text = self.stdin_now
+            texts.append(text if how else None)
+            if text and "\\" in text:  # `printf 'select disk 1\nclean\n' | diskpart`: also as printf writes it
+                texts.append(re.sub(r"\\[nr]", "\n", text))
+        for text in texts:
+            self._disk_said(("ask", disk_tools.DISKPART_UNSEEN.format("diskpart")) if text is None
+                            else disk_tools.diskpart(text))
 
     def _security(self, name: str, args: list[Value], depth: int) -> None:
         """macOS `security delete-keychain` removes keychain files. A path that does not start
@@ -8358,9 +8401,11 @@ _ENV_RUNNERS["bundler"] = _ENV_RUNNERS["bundle"]
 _DISKUTIL_ERASE = frozenset({
     "erasedisk", "erasevolume", "reformat", "zerodisk", "randomdisk", "secureerase", "eraseoptical",
     "partitiondisk", "splitpartition", "mergepartitions",
-    "apfs deletecontainer", "apfs deletevolume", "apfs erasevolume", "apfs deletevolumegroup",
-    "cs delete", "cs deletevolume", "appleraid delete",
+    "apfs deletecontainer", "apfs deletevolume", "apfs erasevolume", "apfs deletevolumegroup", "apfs deletesnapshot",
+    "cs delete", "cs deletelvg", "cs deletevolume", "appleraid delete",
 })
+# The verbs that take a second one, by the name the list above writes them with.
+_DISKUTIL_GROUPS = {"apfs": "apfs", "cs": "cs", "corestorage": "cs", "ar": "appleraid", "appleraid": "appleraid"}
 # `tmutil` verbs that delete Time Machine backups or local snapshots, or stop the backups.
 _TMUTIL_DELETE = frozenset({
     "delete", "deletelocalsnapshots", "thinlocalsnapshots", "deleteinprogress", "disable", "removedestination",
@@ -8424,6 +8469,7 @@ _HANDLERS = {
     "tmutil": _Judge._backups, "vssadmin": _Judge._backups, "wbadmin": _Judge._backups, "wmic": _Judge._backups,
     "zfs": _Judge._backups, "zpool": _Judge._backups, "btrfs": _Judge._backups,
     "lvremove": _Judge._backups, "vgremove": _Judge._backups,
+    **dict.fromkeys(disk_tools.NAMES, _Judge._disk_tools), "diskpart": _Judge._diskpart,
 }
 
 

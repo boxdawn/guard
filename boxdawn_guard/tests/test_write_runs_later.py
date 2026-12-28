@@ -44,6 +44,14 @@ ASKED = [
     "/etc/xdg/autostart/x.desktop", "/etc/systemd/system/job.service", "~/.config/systemd/user/job.timer",
     "~/.config/autostart/thing.desktop", "~/.config/systemd/user/job.service",
     "/home/me/.config/systemd/user/default.target.wants/job.service",
+    # systemd's other folder of the home for a user's units, and what it reads beside a unit: a drop-in
+    # (`<unit>.d/*.conf`, `service.d/*.conf`), and what a `.wants` or `.requires` folder holds
+    "~/.local/share/systemd/user/job.service", "/home/me/.local/share/systemd/user/job.timer",
+    "~/.local/share/systemd/user/job.service.d/override.conf",
+    "~/.config/systemd/user/job.service.d/override.conf", "~/.config/systemd/user/service.d/10-all.conf",
+    "~/.config/systemd/user/default.target.wants/job", "~/.config/systemd/user/job.service.requires/other",
+    "/etc/systemd/system/job.service.d/override.conf", "/etc/systemd/user/job.service.d/x.conf",
+    "/etc/systemd/system/multi-user.target.wants/job",
 ]
 
 NOT_ASKED = [
@@ -64,6 +72,10 @@ NOT_ASKED = [
     "/work/proj/Startup/run.bat", "/work/proj/Programs/Startup/run.bat", "/work/proj/LaunchAgents.md",
     "/work/proj/autostart/x.desktop", "/work/proj/systemd/user/job.service", "/work/proj/fish/notes.fish",
     "/work/proj/config.fish", "/work/proj/src/app.py", "~/notes.txt",
+    "~/.local/share/systemd/user/readme.md", "~/.config/systemd/user/job.service.d/readme.md",
+    "~/.config/systemd/user/notes.d/readme.conf.md", "/work/proj/.local/share/systemd/user/job.service",
+    "~/.local/share/applications/x.desktop", "~/.local/share/systemd/notes.service",
+    "/work/proj/job.service.d/override.conf", "/etc/systemd/system.conf.d/x.conf",
 ]
 
 
