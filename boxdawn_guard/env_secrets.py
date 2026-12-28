@@ -118,7 +118,7 @@ def _read(judge, command: str, how) -> list:
     try:
         shown = _drive(how(line, command, NOTHING))
         if shown.rank == ALL.rank and on_runner() and not line.unread:
-            line.say("read", "the whole environment, its secrets included, is shown in this job's log")
+            line.say("read", "the whole environment, its secrets included, can end up in this job's log")
     except _TooLong:
         raise
     except Exception:  # noqa: BLE001 - it only adds; what it found up to here counts

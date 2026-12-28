@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from boxdawn_guard import env_secrets, powershell_guard
+from boxdawn_guard import env_secrets, messages_ko, powershell_guard
 from boxdawn_guard.command_guard import _Judge, evaluate, evaluate_file_tool
 from boxdawn_guard.command_rules_source import default_command_rules
 
@@ -199,6 +199,13 @@ NOT_SHOWN = ["env | grep NODE", "env | grep -i token", "env | head -3", "env > e
 @pytest.mark.parametrize("command", SHOWN)
 def test_on_the_screen_in_a_job(command, in_a_job):
     assert said(command) == ASK
+
+
+def test_the_reason_says_it_can_end_up_in_the_log(in_a_job):
+    """What an agent's command prints is not in every job's log."""
+    (reason,) = evaluate("env", **WHERE).reasons
+    assert "can end up in this job's log" in reason
+    assert "로그에 남을 수 있습니다" in messages_ko.translate(reason)
 
 
 @pytest.mark.parametrize("command", SHOWN)

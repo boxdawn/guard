@@ -66,8 +66,8 @@ _TABLE = (
     ("`{}` reads the whole environment of a process: `{}`", "`{0}`: 프로세스의 환경 변수 전체를 읽습니다: `{1}`"),
     ("`ps` shows the whole environment of processes, their secrets included",
      "`ps`: 비밀까지 든 프로세스의 환경 변수 전체를 보여 줍니다"),
-    ("the whole environment, its secrets included, is shown in this job's log",
-     "비밀까지 든 환경 변수 전체가 이 작업의 로그에 나옵니다"),
+    ("the whole environment, its secrets included, can end up in this job's log",
+     "비밀까지 든 환경 변수 전체가 이 작업의 로그에 남을 수 있습니다"),
     ("`git {}` would put a real-looking {} key into git, from `{}`: take it out, or list the file in `.gitignore` "
      "and `git rm --cached` it if it is staged; if it belongs in git, the person can run this in their own terminal",
      "`git {0}`: 진짜로 보이는 {1} 키가 git 에 들어갑니다: `{2}`. 키를 빼거나, 그 파일을 `.gitignore` 에 넣고 "
