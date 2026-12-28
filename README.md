@@ -62,7 +62,7 @@ The plugin carries builds for Windows x64, macOS (Apple silicon and Intel) and L
 
 Start a new Claude Code session after installing: a session that was already open does not pick up the guard. After uninstalling or reinstalling, restart any session that was open; until then its Bash and PowerShell calls are blocked, because the guard blocks a command whenever it cannot run.
 
-**A mistake in `~/.claude/settings.json` can turn the guard off.** The line that turns the plugin on is in that file, and Claude Code can leave the whole file out when one value in it is not valid. In our test a comma too many, a `PreToolUse` hook with no `command`, a number for `model` or a text for `permissions` was enough: the session went on without the guard (Claude Code 2.1.337, `claude -p` on WSL, guard 0.4.54; not run in an interactive session, on Windows or on macOS). By [its docs](https://code.claude.com/docs/en/settings) an interactive session shows a dialog about the file when it starts, and `claude -p` shows none. `claude doctor` lists what Claude Code did not accept. For some of these mistakes, a comma too many and a hook with no `command` among them and a wrong `model` or `permissions` not, `"<plugin data folder>/current/bdxguard.exe" log` or `policy`, typed in a terminal, says in its first line that the guard may not run. A guard that an administrator turned on ("For a team or company" below) still denied the command with the same mistakes in this file.
+**A mistake in `~/.claude/settings.json` can turn the guard off.** The line that turns the plugin on is in that file, and Claude Code can leave the whole file out when one value in it is not valid. In our test a comma too many, a `PreToolUse` hook with no `command`, a number for `model` or a text for `permissions` was enough: the session went on without the guard (Claude Code 2.1.337, `claude -p` on WSL, guard 0.4.54; not run in an interactive session, on Windows or on macOS). By [its docs](https://code.claude.com/docs/en/settings) an interactive session shows a dialog about the file when it starts, and `claude -p` shows none. `claude doctor` lists what Claude Code did not accept. For some of these mistakes, a comma too many and a hook with no `command` among them and a wrong `model` or `permissions` not, `"<plugin data folder>/current/bdxguard.exe" log` or `policy`, typed in a terminal, says in its first line (since 0.4.56) that the guard may not run. A guard that an administrator turned on ("For a team or company" below) still denied the command with the same mistakes in this file.
 
 **A project can turn off a guard you installed yourself.** `"disableAllHooks": true` in the project's `.claude/settings.json` or `.claude/settings.local.json` turns off every hook that is not from managed settings, and the guard is a hook. In our test, set up as above, the denied command then went through with no message. Look at those two files before you run `claude -p` in a repository you do not know. A guard that an administrator turned on ("For a team or company" below) still denied the command.
 
@@ -276,7 +276,7 @@ Not measured: interactive sessions, a real model, native Linux, macOS, Windows, 
 }
 ```
 
-- `"<plugin data folder>/current/bdxguard.exe" policy managed` prints what goes in each of the two files on the system it is run on, and writes nothing. With them in place, `policy` on a user's machine says whether it finds the line and the program the line names, and what it sees that keeps them from working. It does not see settings that came another way than these files, nor all that Claude Code checks in them.
+- Since 0.4.56, `"<plugin data folder>/current/bdxguard.exe" policy managed` prints what goes in each of the two files on the system it is run on, and writes nothing. With them in place, `policy` on a user's machine says whether it finds the line and the program the line names, and what it sees that keeps them from working. It does not see settings that came another way than these files, nor all that Claude Code checks in them.
 - Why a file of its own: when a `PreToolUse` or `PermissionRequest` hook in a managed settings file is not valid, such as one with no `command`, Claude Code loads none of that file's hooks. In our test a bad hook beside these lines let every call through; with these lines in a file of their own the rules held. Claude Code names the entry when it starts, and `claude doctor` lists it.
 - The program is called `bdxguard.exe` on every system. Without `onFailure`, a mistake in this line lets every call through and says nothing, so after setting it up, try a call your rules deny.
 - `BOXDAWN_GUARD_ORG_POLICY` names the file, so that its absence shows: every MCP tool call and every fetch is then asked about, as with a file that cannot be read. Without it, a machine where the file is gone is one with no rules.
@@ -444,13 +444,13 @@ Not looked at: a `CLAUDE.md` in a folder above or below the project's, a file on
 
 ## Your own rules for MCP tools and fetched pages
 
-Off until you turn it on. You can write which MCP servers' tools and which web hosts the guard asks about or denies, in a file of your own. Antigravity CLI, Gemini CLI and OpenCode can go by the same file, for fewer kinds of call: see [below](#the-same-rule-file-in-other-agents). In Claude Code,
+Off until you turn it on. You can write which MCP servers' tools and which web hosts the guard asks about or denies, in a file of your own. Since 0.4.56 Antigravity CLI, Gemini CLI and OpenCode can go by the same file, for fewer kinds of call: see [below](#the-same-rule-file-in-other-agents). In Claude Code,
 
 ```
 "<plugin data folder>/current/bdxguard.exe" policy on
 ```
 
-adds one hook line to your Claude Code `settings.json` and makes an empty rule file at `~/.boxdawn-guard/policy.json`; `policy off` takes that line out again, and `policy` alone says whether the line is there, what it sees that keeps it from running, and which rule files were read. It does not see everything: a line that is there may still not run, for example when Claude Code leaves that `settings.json` out over a value that is not valid ([Install](#install)). `claude doctor` lists such a value. The file:
+adds one hook line to your Claude Code `settings.json` and makes an empty rule file at `~/.boxdawn-guard/policy.json`; `policy off` takes that line out again, and `policy` alone says whether the line is there, which rule files were read and, since 0.4.56, what it sees that keeps the line from running. It does not see everything: a line that is there may still not run, for example when Claude Code leaves that `settings.json` out over a value that is not valid ([Install](#install)). `claude doctor` lists such a value. The file:
 
 ```json
 {"v": 1,
@@ -466,7 +466,7 @@ The line `policy on` adds has a time limit of 10 seconds and does not stop the c
 
 ### The same rule file in other agents
 
-The guard goes by `~/.boxdawn-guard/policy.json` in three other agents too, where its edition for that agent is installed. For Antigravity CLI and Gemini CLI you turn it on with the same program as above; for OpenCode there is nothing to turn on, so a rule file you wrote for Claude Code counts there as well.
+Since 0.4.56 the guard goes by `~/.boxdawn-guard/policy.json` in three other agents too, where its edition for that agent is installed. For Antigravity CLI and Gemini CLI you turn it on with the same program as above. **In OpenCode there is nothing to turn on: from 0.4.56 a rule file that is there counts**, one you wrote for Claude Code too.
 
 | Agent | Turn it on | Calls the rules are held against | A rule that asks |
 |---|---|---|---|

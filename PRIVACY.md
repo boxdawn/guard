@@ -28,7 +28,7 @@ Installing and updating the guard are downloads your tool makes from Boxdawn's r
 
 **Small files next to the records.** `call_salt`: 32 random bytes, made on this machine, that the hashes in the tool call record and in `definitions/` are salted with. `call_log_told`: an empty file that says the one line about the tool call record was shown. `calls-off`: an empty file that is there while `call_log` is turned off, so that `bdxguard calls` can say so; it is made and removed at a session's start and when a tool call ends. None of them holds a name, a path or text, and none is sent anywhere.
 
-**Your rule files** (off until you run `policy on`). In Claude Code, the guard reads `~/.boxdawn-guard/policy.json` and, where there is one, your organization's file, on your machine, before an MCP tool call or a fetch. It sends neither file anywhere. A rule's `note` is shown to you and is not written to any record. Three other editions read the same files: see [Other tools](#other-tools).
+**Your rule files** (off until you run `policy on`). In Claude Code, the guard reads `~/.boxdawn-guard/policy.json` and, where there is one, your organization's file, on your machine, before an MCP tool call or a fetch. It sends neither file anywhere. A rule's `note` is shown to you and is not written to any record. Since 0.4.56 three other editions read the same files: see [Other tools](#other-tools).
 
 What the guard keeps on your machine is in the plugin's data folder, `~/.claude/plugins/data/boxdawn-guard-boxdawn/` in Claude Code. Deleting that folder deletes it.
 
@@ -41,7 +41,7 @@ What the guard keeps on your machine is in the plugin's data folder, `~/.claude/
 
 The tool call record and the change notice (with its line about hidden characters) are in the Claude Code edition only; the other editions keep neither record.
 
-Your rule files, and your organization's where there is one, are also read on your machine by the editions for Antigravity CLI and Gemini CLI, once you run `policy on --host antigravity` or `--host gemini`, and by the one for OpenCode, whenever there is such a file. They send neither file anywhere, do not show a rule's `note`, and keep no record of what a rule refused. The reason for a refusal goes to the agent, and so to the model your tool uses: it says which kind of rule was met, not the rule's text. The remaining editions read no rule file.
+Since 0.4.56 your rule files, and your organization's where there is one, are also read on your machine by the editions for Antigravity CLI and Gemini CLI, once you run `policy on --host antigravity` or `--host gemini`, and by the one for OpenCode, whenever there is such a file. They send neither file anywhere, do not show a rule's `note`, and keep no record of what a rule refused. The reason for a refusal goes to the agent, and so to the model your tool uses: it says which kind of rule was met, not the rule's text. The remaining editions read no rule file.
 
 ## With a Boxdawn API key
 
