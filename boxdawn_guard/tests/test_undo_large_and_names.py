@@ -144,6 +144,21 @@ def test_a_restore_names_what_came_back_and_what_went_back(project, capsys):
     assert _read(project, "src/app.py") == b"print('v2, not committed')\n"
 
 
+def test_a_restore_says_which_command_its_snapshot_was_taken_before(project, capsys):
+    _take(project, "rm notes.txt\necho x")
+    os.remove(os.path.join(project, "notes.txt"))
+    capsys.readouterr()
+    assert undo._cli(["undo", "restore", "1", project]) == 0
+    assert "  Snapshot 1 was taken before: rm notes.txt\\necho x" in capsys.readouterr().out.splitlines()
+
+
+def test_a_snapshot_of_a_sessions_start_names_no_command(project, capsys):
+    undo.start(project, _data())
+    capsys.readouterr()
+    assert undo._cli(["undo", "restore", "1", project]) == 0
+    assert "was taken before" not in capsys.readouterr().out
+
+
 def test_a_restore_that_changes_nothing_says_so(project, capsys):
     _take(project)
     capsys.readouterr()

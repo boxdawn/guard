@@ -1693,6 +1693,8 @@ def _cli(argv: list[str]) -> int:
             print(f"{back} of the {total} files in snapshot {target['n']} are as they were then. "
                   f"The state just before this is snapshot {present['n']}. "
                   f"Files that are not in snapshot {target['n']} stay in place.")
+            if target.get("before"):
+                print(f"  Snapshot {target['n']} was taken before: {_shown(target['before'])}")
             if new is None:
                 print("  Which files were different is not known.")
             elif not new and not older:
