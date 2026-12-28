@@ -22,8 +22,9 @@ OpenCode 2.x turns a plugin off by its ID, and a project's own config counts: a 
 - A command the model runs in another folder (`workdir`) is judged as going there from the folder OpenCode was opened in: deleting files of the folder above is refused as it is with `cd ..` first.
 - On Windows each command is judged under both the PowerShell and the Bash rules.
 - A change to an OpenCode config or to code OpenCode loads asks first, as a config can turn the guard off: an `opencode.json(c)` in any folder (OpenCode reads them from its folder up to the root), anything in a `.opencode/plugin(s)` or `tool(s)` folder, in the global and system folders their `config.json` and plugins, and the guard's own package. A path is read as written and where it leads on disk (a link, a Windows short name). A file edit (OpenCode 2.x: `write`, `edit`, `patch` and Code Mode's file writes; 1.x: `write`, `edit` and `apply_patch`) and a shell command that writes, moves or removes one are both judged, from the folder the command runs in, a glob for what it matches. OpenCode 2.x asks you, with `--auto` too, and refuses it with nobody there. 1.x cannot ask and lets edits through by default, so it refuses the change, and the reason tells you to make it yourself.
+- A rule file of your own (`~/.boxdawn-guard/policy.json`) counts here as soon as it is there: in 2.x for MCP servers' tools and fetched pages, in 1.x for pages fetched by the `webfetch` tool only. A rule that asks is a refusal here. The form of the file, and what it is not held against: [Your own rules](https://github.com/boxdawn/guard#your-own-rules-for-mcp-tools-and-fetched-pages).
 
-Shell commands and changes to OpenCode's config and plugin files are judged. This edition has no settings, takes no snapshots and keeps no record.
+Shell commands and changes to OpenCode's config and plugin files are judged, and what your own rule file is about. This edition has no settings, takes no snapshots and keeps no record.
 
 Tested with OpenCode 2.4.5 and 1.19.6 on Windows and on Linux, installed by OpenCode from a registry on the test machine, with a stand-in model.
 
