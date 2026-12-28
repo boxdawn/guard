@@ -258,12 +258,41 @@ def _decide_files(tool: str, paths: list[str], cwd: str) -> dict | None:
     return None
 
 
+def _rules_for_server_tool(name: str, context) -> dict | None:
+    """The person's and the org's rule files (`tool_policy`) for a call to a connected server's tool, when
+    Gemini CLI sends one here: this extension's own hook line names no such tool, so only a line the
+    person or the org added does. No rule file: nothing, and no judging code is loaded.
+
+    Gemini CLI says which server and which of its tools in `mcp_context`, from what it holds itself, not
+    from what the model wrote (`server_name`, and `tool_name` as the server calls it): with that there,
+    those two are the call, whatever the name is. The name it gives the tool, `mcp_<server>_<tool>`, has
+    other characters written `_` and its middle cut out past 63 characters, so the two are not held
+    against it. Without `mcp_context` (Gemini CLI leaves it out when it does not find the server's
+    settings) the name is every server and tool it may be cut into; one with its middle cut out, or with
+    no cut or more than are tried, meets the strongest thing a file says about any server.
+
+    A rule that asks refuses: no ask of a hook's is known to reach the person in Gemini CLI. The rule's
+    note is not passed on: the model reads this text."""
+    from boxdawn_guard import policy_hook
+    from boxdawn_guard.tool_policy import mcp_cuts
+    if isinstance(context, dict):
+        server, tool = context.get("server_name"), context.get("tool_name")
+        named = isinstance(server, str) and isinstance(tool, str) and server.strip() and tool.strip()
+        names = [(server, tool)] if named else None
+    else:
+        names = None if "..." in name else mcp_cuts(name)
+    said = policy_hook.answer_mcp(names, unattended=False, asks=False, given=isinstance(context, dict))
+    return None if said is None else _deny(said[1])
+
+
 def decide(payload: dict) -> dict | None:
     if payload.get("hook_event_name") != "BeforeTool":
         return None
     name, args = payload.get("tool_name"), payload.get("tool_input")
     if not isinstance(name, str):
         return _deny("Boxdawn guard: Gemini CLI sent no tool call to judge; refusing")
+    if isinstance(payload.get("mcp_context"), dict) or name.startswith("mcp_"):
+        return _rules_for_server_tool(name, payload.get("mcp_context"))
     if name != _SHELL_TOOL and name != _MANY_FILES and name not in _FILE_TOOLS:
         return None
     if not isinstance(args, dict):

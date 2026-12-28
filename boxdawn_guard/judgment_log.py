@@ -339,5 +339,10 @@ def _cli(argv: list[str]) -> int:
     if not data_dir and getattr(sys, "frozen", False):  # <data>/current/bdxguard.exe
         data_dir = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))
     prune(data_dir)
+    from boxdawn_guard.policy_hook import guard_may_not_run, settings_file
+    off = guard_may_not_run(settings_file(os.environ, os.path.expanduser("~")))
+    if off:  # the path may hold a letter this output cannot write
+        code = sys.stdout.encoding or "utf-8"
+        sys.stdout.write(off.encode(code, "replace").decode(code) + "\n")
     sys.stdout.write(show(data_dir))
     return 0

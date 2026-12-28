@@ -257,11 +257,21 @@ def _verdict(out: dict | None) -> tuple[str | None, str | None]:
     return said.get("permissionDecision"), said.get("permissionDecisionReason")
 
 
+_JUDGED = ("beforeShellExecution", "beforeReadFile")
+
+
 def decide(payload: dict) -> dict:
     global _went_on
     _went_on = False
     event = payload.get("hook_event_name")
-    if event not in ("beforeShellExecution", "beforeReadFile"):
+    if not isinstance(event, str) or not event.strip():
+        # Which line of the hooks file this came by is not known, so it may be the one for a command.
+        return _answer("deny", "Boxdawn guard: Grok Build did not say which event this is; refusing")
+    if event not in _JUDGED:
+        if event.strip().lower() in {name.lower() for name in _JUDGED}:
+            # One of the two written another way: it is not known that Grok Build would run it unjudged.
+            return _answer("deny", "Boxdawn guard: Grok Build named the event in a way this guard does not know; "
+                                   "refusing")
         return _answer("allow")
     project = _project(payload)
     if not project:

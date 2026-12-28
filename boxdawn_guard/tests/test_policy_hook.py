@@ -374,7 +374,7 @@ def test_status_says_what_is_on_and_which_files_were_read(place):
     cli(place, "on")
     put(person_file(home), "{broken")
     code, said = cli(place)
-    assert ": on in " in said and "cannot be used" in said
+    assert ": the hook line is there in " in said and "cannot be used" in said
     assert not settings(home).with_name("settings.json.tmp").exists()
 
 
@@ -510,6 +510,25 @@ def test_the_persons_file_is_read_from_the_systems_home_too(place, tmp_path):
     out = io.StringIO()
     policy_hook.cli(["policy"], env={}, home=str(home), platform="linux", out=out, other_home=str(real))
     assert str(person_file(real)) in out.getvalue() and str(person_file(home)) in out.getvalue()
+    # Why there is a second file of the person's is said on its line, and on no other.
+    first, second = [x for x in out.getvalue().splitlines() if x.startswith("  your file ")]
+    assert str(person_file(home)) in first and "account's own home" not in first
+    assert str(person_file(real)) in second and "your account's own home folder" in second and "asks the file in each" in second
+    out = io.StringIO()
+    policy_hook.cli(["policy"], env={}, home=str(home), platform="linux", out=out, other_home=str(home))
+    assert "account's own home" not in out.getvalue() and out.getvalue().count("  your file ") == 1
+
+
+def test_on_says_beforehand_what_the_change_notice_will_say_of_this_line(place):
+    home, _ = place
+    code, said = cli(place, "on")
+    assert code == 0 and "With `change_notice` on" in said and "hooks are new in your settings: that is this line" in said
+    code, said = cli(place, "on")                      # nothing was written: nothing will be said of it
+    assert code == 0 and "is already in" in said and "change_notice" not in said
+    code, said = cli(place, "on", exe="D:/other/current/bdxguard.exe")   # written again: the notice says "changed"
+    assert code == 0 and "was written again" in said and "hooks changed in your settings: that is this line" in said
+    code, said = cli(place, "off")
+    assert code == 0 and "change_notice" not in said
 
 
 def test_status_says_what_the_line_does_not_do(place):
@@ -627,7 +646,7 @@ def test_a_line_written_by_hand_as_one_shell_line_is_this_guards_too(place):
     home, _ = place
     by_hand = {"type": "command", "command": '"C:/Users/me/.claude/plugins/data/x/current/bdxguard.exe" policy-hook'}
     put(settings(home), {"hooks": {"PreToolUse": [{"matcher": "mcp__.*|WebFetch", "hooks": [by_hand]}]}})
-    assert "on, not as `policy on` writes it (it is written as one shell line" in cli(place)[1]
+    assert "the hook line is there, not as `policy on` writes it (it is written as one shell line" in cli(place)[1]
     code, said = cli(place, "on")
     assert code == 0 and "it is written as one shell line" in said and "was written again" in said
     assert json.loads(settings(home).read_text("utf-8")) == STANDARD
@@ -663,7 +682,7 @@ def test_on_writes_a_line_that_differs_as_it_should_be_and_says_what_differed(pl
     theirs = {"type": "command", "command": "their-check"}
     line = {"type": "command", "command": "C:/data/current/bdxguard.exe", **hook}
     put(settings(home), {"model": "x", "hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [theirs, line]}]}})
-    assert "on, not as `policy on` writes it" in cli(place)[1] and what in cli(place)[1]
+    assert "the hook line is there, not as `policy on` writes it" in cli(place)[1] and what in cli(place)[1]
     code, said = cli(place, "on")
     assert code == 0 and what in said and "was written again" in said and "is already in" not in said
     assert json.loads(settings(home).read_text("utf-8")) == {"model": "x", "hooks": {"PreToolUse": [
@@ -671,7 +690,7 @@ def test_on_writes_a_line_that_differs_as_it_should_be_and_says_what_differed(pl
     before = settings(home).read_bytes()
     code, said = cli(place, "on")
     assert code == 0 and "is already in" in said and settings(home).read_bytes() == before
-    assert ": on in " in cli(place)[1]
+    assert ": the hook line is there in " in cli(place)[1]
 
 
 def test_a_line_that_is_there_twice_becomes_one(place):
@@ -688,7 +707,7 @@ def test_the_view_does_not_fault_the_programs_place_where_it_cannot_know_it(plac
     put(settings(home), STANDARD)
     out = io.StringIO()
     assert policy_hook.cli(["policy"], env={}, home=str(home), platform="linux", exe=None, out=out) == 0
-    assert ": on in " in out.getvalue()
+    assert ": the hook line is there in " in out.getvalue()
 
 
 def nested(depth):
@@ -706,3 +725,16 @@ def test_how_deep_an_input_may_be_is_counted_here_and_is_the_same_on_every_syste
         assert isinstance(read(raw), policy_hook.Unreadable), depth
         assert ask(place, read(raw))[0] == "deny", depth                              # the strongest thing said
     assert not policy_hook.too_deep({"a": [{"b": 1}] * 1000}) and policy_hook.too_deep([[[]]] * 3) is False
+
+
+def test_the_answer_for_what_the_files_said_knows_nothing_of_the_agent():
+    """`ruling`: what `judge` answers once it has read the call, given only what each file said."""
+    ask_, deny = tool_policy.Met("ask", "policy.mcp_unlisted"), tool_policy.Met("deny", "policy.mcp", NOTE)
+    assert policy_hook.ruling([], unattended=False) is None and policy_hook.ruling([], unattended=True) is None
+    assert policy_hook.ruling([("person", ask_)], unattended=False)[0] == "ask"
+    assert policy_hook.ruling([("person", ask_)], unattended=True)[::4] == ("deny", True)
+    assert policy_hook.ruling([("person", ask_)], unattended=False, never_ask=True)[::4] == ("deny", True)
+    assert policy_hook.ruling([("org", ask_)], unattended=False, never_ask=True)[::4] == ("ask", False)
+    decision, reason, for_person, findings, escalated = policy_hook.ruling([("person", ask_), ("org", deny)], unattended=False)
+    assert (decision, escalated) == ("deny", False) and NOTE in for_person and NOTE not in reason
+    assert findings == (("policy.mcp_unlisted", "ask"), ("policy.mcp", "deny"))

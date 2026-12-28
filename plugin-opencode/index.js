@@ -102,6 +102,96 @@ async function judge(api, kind, command, cwd, project, extra = {}) {
   return answer
 }
 
+// --- the person's and the org's rule files ("my rules": `bdxguard policy`) ------------------------
+//
+// A rule file may refuse a connected server's tools or the fetching of a host. As measured with 2.6.7 and
+// 2.4.5 (12-27), and with 1.19.6 for its `webfetch`:
+// - In 2 a server's tool comes to the tool hook with the server in `info.options.namespace` (the name
+//   OpenCode has it under: other characters written `_`) and the tool as the server names it in
+//   `info.name`, from Code Mode and with Code Mode off. OpenCode's own tools of Code Mode come the same
+//   way under `opencode` and `automation`, which a server may be named too: a tool there is OpenCode's
+//   own by its name in the list here (where a server of that name has a tool of the same name,
+//   OpenCode's own is what runs: seen for `create` and `models`), or under `opencode.session`, a name
+//   no server comes under (a `.` in a server's name is written `_`); any other is that server's.
+// - A server's tool called by its flat name (`prod-db_query`) while Code Mode is on is run by OpenCode
+//   itself and comes with no `info` at all (`codemode` true in 2.6.7, false in 2.4.5): which server it
+//   is cannot be told. OpenCode's own tools come with `info`.
+// - A fetch from Code Mode (`fetch()`) is no tool call: it comes to the permission hook only, as the
+//   `webfetch` tool does too.
+// - In 1 a server's tool comes as `<server>_<tool>` and nothing says it is a server's: not judged.
+// A rule that asks refuses (the guard program). A machine with no rule file pays no process at these
+// calls: the files are looked for here first. Where they are is asked of the guard program once.
+
+const OPENCODES_OWN = {
+  opencode: [
+    "worktree_create",
+    "worktree_list",
+    "worktree_remove",
+    "models",
+    "list_mcp_events",
+    "list_mcp_resources",
+    "read_mcp_resource",
+  ],
+  automation: ["create", "update", "list", "pause", "resume", "delete"],
+}
+
+let rulePlaces
+
+// Whether a rule file may be there. Throws when the guard program does not say where they are.
+async function rulesThere() {
+  if (!rulePlaces) {
+    if (program.error) throw new Error(`Boxdawn guard: ${program.error}; refusing`)
+    let said
+    try {
+      said = JSON.parse(await runGuard(JSON.stringify({ host: "opencode", api: 2, kind: "rule-places" })))
+    } catch (err) {
+      if (err instanceof SyntaxError) said = null
+      else throw err
+    }
+    if (
+      !said ||
+      !Array.isArray(said.places) ||
+      !said.places.every((p) => typeof p === "string") ||
+      typeof said.always !== "boolean"
+    )
+      throw new Error("Boxdawn guard: could not read its own answer; refusing")
+    rulePlaces = said
+  }
+  if (rulePlaces.always) return true
+  return rulePlaces.places.some((place) => {
+    try {
+      statSync(place)
+      return true
+    } catch (err) {
+      return !(err && err.code === "ENOENT") // a file that cannot be looked at is asked about
+    }
+  })
+}
+
+// Throws when a rule file refuses the call. `what`: `{ mcp }` or `{ web }`, as the guard program reads them.
+async function rules(api, what) {
+  if (!(await rulesThere())) return
+  const answer = await judge(api, "rules", undefined, undefined, undefined, what)
+  if (!answer) return
+  if (answer.decision !== "deny") throw new Error("Boxdawn guard: could not read its own answer; refusing")
+  throw new Error(answer.reason || "Boxdawn guard: refused")
+}
+
+// A call of OpenCode 2's tool hook as a server's tool: undefined when it is not one, null when it is
+// one whose server cannot be told, else the server and the tool's two names.
+function serverTool(ev) {
+  const info = ev.info
+  if (info === undefined || info === null) return null
+  const options = info.options
+  const server = options && options.namespace
+  if (typeof server !== "string") return undefined
+  const name = info.name
+  if (Object.hasOwn(OPENCODES_OWN, server) && OPENCODES_OWN[server].includes(name)) return undefined
+  if (server.startsWith("opencode.")) return undefined // `opencode.session`: a server's `.` is written `_`
+  if (typeof name !== "string") return null
+  return { server, tools: [...new Set([name, name.replace(/[^a-zA-Z0-9_-]/g, "_")])] }
+}
+
 function folder(base, workdir) {
   return typeof workdir === "string" && workdir.trim() ? path.resolve(base, workdir) : base
 }
@@ -122,7 +212,12 @@ async function setup(ctx) {
       kind = "automation"
       command = input.action.command
       cwd = base()
+    } else if (ev.tool === "webfetch") {
+      await rules(2, { web: typeof input.url === "string" ? input.url : null })
+      return
     } else {
+      const mcp = serverTool(ev)
+      if (mcp !== undefined) await rules(2, { mcp })
       return
     }
     if (typeof command !== "string") throw new Error("Boxdawn guard: no command to judge; refusing")
@@ -189,6 +284,17 @@ async function setup(ctx) {
       ev.message = answer.reason || "Boxdawn guard: refused"
       return
     }
+    if (ev.action === "webfetch" && ev.effect !== "deny") {
+      // The `webfetch` tool, and Code Mode's `fetch()`, which comes here only.
+      const url = (ev.resources || [])[0]
+      try {
+        await rules(2, { web: typeof url === "string" ? url : null })
+      } catch (err) {
+        ev.effect = "deny"
+        ev.message = err.message
+        return
+      }
+    }
     // A shell automation's command, asked once when the automation is made.
     if (meta.unattended !== true || typeof meta.command !== "string" || ev.effect === "deny") return
     let answer
@@ -222,6 +328,10 @@ async function server(ctx) {
         const answer = await judge(1, "edit", undefined, base(), base(), files)
         // 1 cannot ask: the guard answers a change it asks about as a deny or as no decision.
         if (answer) throw new Error(answer.reason || "Boxdawn guard: refused")
+        return
+      }
+      if (input.tool === "webfetch") {
+        await rules(1, { web: typeof args.url === "string" ? args.url : null })
         return
       }
       if (input.tool !== "bash") return
