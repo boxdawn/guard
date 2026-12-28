@@ -9,11 +9,12 @@ from pathlib import Path
 
 import pytest
 
-CI = Path(__file__).resolve().parents[2] / "ci"
+from boxdawn_guard import call_log
+from boxdawn_guard.settings_paths import WRITING_TOOLS
+
+CI =Path(__file__).resolve().parents[2] / "ci"
 NODE = shutil.which("node")
-DENIED = {"v": 1, "t": 1, "tool": "Bash", "decision": "deny", "escalated": False, "build": None,
-          "findings": [{"rule": "rm.outside", "level": "deny", "target": "outside"}, {"rule": "rm.outside", "level": "deny", "target": "outside"}]}
-ASKED = {**DENIED, "decision": "ask", "findings": [{"rule": "secret.read", "level": "ask", "target": "project"}]}
+DENIED, ASKED = ("deny", ["rm.outside", "rm.outside"]), ("ask", ["secret.read"])  # a decision and the rules it has
 
 pytestmark = pytest.mark.skipif(not CI.is_dir(), reason="not a checkout")
 
@@ -26,15 +27,20 @@ def test_the_program_is_named_by_tag_and_hash():
 
 
 def test_the_hook_lines_name_what_the_plugin_names():
-    """The action's settings are written in guard.js, and the plugin's in hooks.json: the same tools and events."""
+    """The action's settings are written in guard.js, and the plugin's in hooks.json: every tool of Claude Code's that the
+    plugin judges or records. The plugin's lines also name other agents' tools."""
     script = (CI / "guard.js").read_text(encoding="utf-8")
     plugin = json.loads((CI.parent / "plugin/hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
-    record = {e["matcher"] for event in ("PostToolUse", "PostToolUseFailure") for e in plugin[event] if e["hooks"][0]["args"] == ["record"]}
-    assert record == {re.search(r'const every = "([^"]+)";', script)[1]}
-    judged = [e["matcher"] for e in plugin["PreToolUse"] if e["hooks"][0].get("args") == []]
-    assert f'PreToolUse: [{{ matcher: "{"|".join(judged)}", hooks: [judge] }}]' in script
-    (skill,) = plugin["PreSkillShellCommand"]
-    assert f'PreSkillShellCommand: [{{ matcher: "{skill["matcher"]}", hooks: [judge] }}]' in script
+
+    def named(event, args):
+        return {name for e in plugin[event] if e["hooks"][0].get("args") == args for name in e["matcher"].split("|")}
+
+    record = set(re.search(r'const every = "([^"]+)";', script)[1].split("|"))
+    assert record == {*call_log.KINDS, "mcp__.*"} and record <= named("PostToolUse", ["record"]) & named("PostToolUseFailure", ["record"])
+    judged = set(re.search(r'PreToolUse: \[\{ matcher: "([^"]+)", hooks: \[judge\]', script)[1].split("|"))
+    assert {"Bash", "PowerShell", "Read", "Grep", *WRITING_TOOLS} <= judged <= named("PreToolUse", [])
+    skill = set(re.search(r'PreSkillShellCommand: \[\{ matcher: "([^"]+)", hooks: \[judge\]', script)[1].split("|"))
+    assert skill == named("PreSkillShellCommand", [])
 
 
 def _run(tmp_path, **env):
@@ -55,6 +61,9 @@ def _post(tmp_path, judged=(), calls=(), fail="false", change=lambda _: None):
         file.write_text(file.name, encoding="ascii")
     data.mkdir()
     (data / "in-place").write_text("", encoding="ascii")
+    # Made here and not kept: test_call_log.py counts the lines of a record that are in memory.
+    judged = [{"v": 1, "t": 1, "tool": "Bash", "decision": decision, "escalated": False, "build": None,
+               "findings": [{"rule": rule, "level": decision, "target": "outside"} for rule in rules]} for decision, rules in judged]
     for name, lines in (("judged", judged), ("calls", calls)):
         if lines:
             (data / name).mkdir()
