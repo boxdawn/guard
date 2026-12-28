@@ -74,6 +74,8 @@ async function main() {
   if (process.env.RUNNER_ENVIRONMENT !== "github-hosted") {
     throw new Error("this action is for GitHub-hosted runners: it changes the machine's Claude Code settings and does not take that back");
   }
+  // A second one would write its own data folder over the first one's, and the first would report changed settings.
+  if (fs.existsSync(SETTINGS)) throw new Error("the guard is already in place in this job: use this action once a job");
   const { tag, sha256 } = JSON.parse(fs.readFileSync(path.join(__dirname, "program.json"), "utf8"));
   const expected = sha256[process.arch];
   if (!expected) throw new Error(`no build for ${process.arch}`);
