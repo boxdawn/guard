@@ -61,6 +61,8 @@ _TABLE = (
     ("`{}` posts the whole environment, its secrets included", "`{0}`: 비밀까지 든 환경 변수 전체를 올립니다"),
     ("`{}` sends the whole environment, its secrets included, out of this computer",
      "`{0}`: 비밀까지 든 환경 변수 전체를 이 컴퓨터 밖으로 보냅니다"),
+    ("`{}` sends part of the environment, which may hold its secrets, out of this computer",
+     "`{0}`: 환경 변수 일부를 이 컴퓨터 밖으로 보냅니다. 그 안에 비밀이 있을 수 있습니다"),
     ("`{}` reads the whole environment of a process: `{}`", "`{0}`: 프로세스의 환경 변수 전체를 읽습니다: `{1}`"),
     ("`ps` shows the whole environment of processes, their secrets included",
      "`ps`: 비밀까지 든 프로세스의 환경 변수 전체를 보여 줍니다"),

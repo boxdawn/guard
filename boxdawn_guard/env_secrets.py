@@ -267,8 +267,8 @@ class _Line:
             word = yield self._word(to)
             if word.into is not None:
                 left = _most(left, (yield self._run(word.into, out)))
-            elif out.rank == ALL.rank and (word.value or "").startswith(("/dev/tcp/", "/dev/udp/")):
-                self.say("send", f"`{word.value}` sends the whole environment, its secrets included, out of this computer")
+            elif (word.value or "").startswith(("/dev/tcp/", "/dev/udp/")):
+                self._sends(word.value, out)
             elif word.value in ("/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/fd/1", "/dev/fd/2"):
                 left = out
             else:
@@ -549,12 +549,18 @@ class _Line:
                 self._set(v, fed, None)
 
     def _sender(self, name: str, words: list, fed: Held) -> None:
-        """Only the whole environment: one secret in a request is how an API is called."""
+        """What a program that sends is given: its words, its stdin, the files it is told to upload."""
         sent = _most(fed, *(_most(w.held, w.file) for w in words))
-        if sent.rank < ALL.rank and self.files:
+        if self.files:
             paths = secret_files.sent_paths(name.lower(), [w.value for w in words])
             sent = _most(sent, *(self._file(Word(p, raw=p)) for p in paths))
-        if sent.rank == ALL.rank:
+        self._sends(name, sent)
+
+    def _sends(self, name: str, sent: Held) -> None:
+        """Not one secret (rank 1): in a request that is how an API is called."""
+        if sent.rank == SOME.rank:
+            self.say("send", f"`{name}` sends part of the environment, which may hold its secrets, out of this computer")
+        elif sent.rank == ALL.rank:
             self.say("send", f"`{name}` sends the whole environment, its secrets included, out of this computer")
 
     def _gh(self, words: list, fed: Held) -> None:
