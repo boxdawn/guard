@@ -62,6 +62,8 @@ The plugin carries builds for Windows x64, macOS (Apple silicon and Intel) and L
 
 Start a new Claude Code session after installing: a session that was already open does not pick up the guard. After uninstalling or reinstalling, restart any session that was open; until then its Bash and PowerShell calls are blocked, because the guard blocks a command whenever it cannot run.
 
+**A mistake in `~/.claude/settings.json` can turn the guard off.** The line that turns the plugin on is in that file, and Claude Code can leave the whole file out when one value in it is not valid. In our test a comma too many, a `PreToolUse` hook with no `command`, a number for `model` or a text for `permissions` was enough: the session went on without the guard (Claude Code 2.1.337, `claude -p` on WSL, guard 0.4.54; not run in an interactive session, on Windows or on macOS). By [its docs](https://code.claude.com/docs/en/settings) an interactive session shows a dialog about the file when it starts, and `claude -p` shows none. `claude doctor` lists what Claude Code did not accept. A guard that an administrator turned on ("For a team or company" below) still denied the command with the same mistakes in this file.
+
 **No questions at all:** `never_ask` in `/plugin`, off unless you turn it on. What the guard would ask about then goes on or is refused, and Claude is told to give you what was refused, for you to run if you want it. [What goes on and what does not](#never_ask).
 
 Nothing needs setting up. The install may say that the plugin's options are not set yet; each has a default the guard runs on, and the API key is only for a paid plan. A command the guard denies shows in Claude Code as `Not run · permission denied`, with a reason such as `PreToolUse:Bash hook error: Boxdawn guard: …`: Claude Code calls it a hook error, but it is the guard's decision, not a failure. When the guard asks, Claude Code's confirmation shows the guard's reason.
@@ -445,7 +447,7 @@ Claude Code only, and off until you turn it on. You can write which MCP servers'
 "<plugin data folder>/current/bdxguard.exe" policy on
 ```
 
-adds one hook line to your Claude Code `settings.json` and makes an empty rule file at `~/.boxdawn-guard/policy.json`; `policy off` takes that line out again, and `policy` alone says whether it is on and which rule files were read. The file:
+adds one hook line to your Claude Code `settings.json` and makes an empty rule file at `~/.boxdawn-guard/policy.json`; `policy off` takes that line out again, and `policy` alone says whether it is on and which rule files were read. When Claude Code leaves that `settings.json` out over a value that is not valid ([Install](#install)), the line does not run, though `policy` says it is on. The file:
 
 ```json
 {"v": 1,
