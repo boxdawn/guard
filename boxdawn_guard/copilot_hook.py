@@ -25,6 +25,7 @@ import io
 import json
 import os
 import re
+import shlex
 import sys
 import time
 from collections.abc import Callable
@@ -50,8 +51,8 @@ _SHELL_INPUT = ("write_powershell", "write_bash")
 # in the headers of an `apply_patch` (its text, or `input` or `patch` holding it). Judged in this guard's data
 # folder (`settings_paths.changes_guard_data`) and in Copilot CLI's settings and plugin files
 # (`settings_paths.changes_copilot_off`, and the Claude Code settings files it reads, `writes_guard_off`), and
-# where Claude Code's `Write` is asked about a file that runs later or another agent's (`_file_tool`); anywhere
-# else they get no decision.
+# where Claude Code's `Write` is asked about a file that runs later or another agent's (`_file_tool`); the files
+# an `apply_patch` deletes are judged as the shell's `rm` of them too (`deleted`). Anywhere else no decision.
 _FILE_TOOLS = ("create", "edit", "str_replace_editor", "apply_patch")
 # The guard's prompt hooks run by hand: given a prompt that says `off`, they make the file that turns
 # snapshots off (`_undo_note`), which only the person's undo command should; the line of Gemini CLI's
@@ -116,11 +117,30 @@ def decide(payload: dict) -> dict | None:
     return {k: verdict[k] for k in ("permissionDecision", "permissionDecisionReason")}
 
 
+def deleted(paths: list[str], cwd: str, named: str, *, asks: bool) -> tuple[dict, frozenset]:
+    """The files a patch deletes, judged as a shell's `rm <file>` of them, and the rules met (`opencode_hook`
+    too). `named`: the tool, in the reason. Not `asks` (nothing to ask with): as `rm -f`, which is refused where
+    `rm` is asked about. A file it moves away is not one of them."""
+    os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
+    from boxdawn_guard import command_hook
+    # A patch names each file as it is: a pattern's letters stand in as a plain one (`command_hook._patch_verdict`).
+    line = f"rm {'' if asks else '-f '}-- " + " ".join(shlex.quote(re.sub(r"[*?\[]", "_", p)) for p in paths)
+    out = command_hook.decide({"tool_name": "Bash", "tool_input": {"command": line}, "cwd": cwd,
+                               "permission_mode": "default"})
+    said = dict((out or {}).get("hookSpecificOutput", {}))
+    if said.get("permissionDecision") not in ("ask", "deny"):
+        return {}, frozenset()
+    reason = re.sub(r"`rm`(?=[ :])", lambda _: f"`{named}`", said.get("permissionDecisionReason") or "Boxdawn guard")
+    return {"permissionDecision": said["permissionDecision"], "permissionDecisionReason": reason}, \
+        command_hook.last_rules()
+
+
 def _file_tool(tool: str, payload: dict) -> dict | None:
     """A Copilot file tool (`_FILE_TOOLS`) that changes this guard's data folder, a settings or plugin file
     that can turn it off, a file that runs by itself later (`settings_paths.writes_runs_later`) or one another
-    agent or an editor runs commands from (`writes_for_another`) asks; any other call gets no decision."""
-    from boxdawn_guard.command_hook import _patch_files, _said
+    agent or an editor runs commands from (`writes_for_another`) asks; a file an `apply_patch` deletes is judged
+    as the shell's `rm` of it; any other call gets no decision."""
+    from boxdawn_guard.command_hook import _PATCH_HEAD, _patch_files, _said
     from boxdawn_guard.settings_paths import (changes_copilot_off, changes_guard_data, writes_for_another,
                                               writes_guard_off, writes_runs_later)
     args = payload.get("toolArgs")
@@ -129,11 +149,15 @@ def _file_tool(tool: str, payload: dict) -> dict | None:
             args = json.loads(args)
         except ValueError:
             pass  # an `apply_patch` may hand its text as it is
+    gone = []
     if tool == "apply_patch":
         text = args if isinstance(args, str) else next(
             (args[k] for k in ("input", "patch") if isinstance(args, dict) and isinstance(args.get(k), str)), None)
         files = _patch_files({"input": text})
         paths = [] if files is None else files[0] + files[1]
+        # Not `files[1]`: that has the files it moves away too.
+        heads = [_PATCH_HEAD.match(ln) for ln in dict.fromkeys(text.split("\n") + text.splitlines())] if paths else []
+        gone = [h.group(2).strip() for h in heads if h and (h.group(1) or "").lower() == "delete" and h.group(2).strip()]
     elif isinstance(args, dict) and args.get("command") != "view":
         paths = [args.get("path")]
     else:
@@ -141,6 +165,9 @@ def _file_tool(tool: str, payload: dict) -> dict | None:
     cwd = payload.get("cwd")
     cwd = cwd if isinstance(cwd, str) and cwd.strip() else os.getcwd()
     home = os.path.expanduser("~")
+    removal = deleted(gone, cwd, tool, asks=True)[0] if gone else {}
+    if removal.get("permissionDecision") == "deny":
+        return removal
     for path in [p.strip() for p in paths if isinstance(p, str) and p.strip()]:
         if changes_guard_data(path, cwd=cwd, home=home):
             return _answer("ask", _said([f"`{tool}` changes `{path}`, in this guard's data folder: a change "
@@ -165,7 +192,7 @@ def _file_tool(tool: str, payload: dict) -> dict | None:
             return {"permissionDecision": verdict["permissionDecision"],
                     "permissionDecisionReason": verdict.get("permissionDecisionReason", "").replace(
                         "`Write`", f"`{tool}`", 1)}  # the line's first word, in English and in Korean
-    return None
+    return removal or None
 
 
 def _snapshot(payload: dict, out: dict | None, room: float) -> None:

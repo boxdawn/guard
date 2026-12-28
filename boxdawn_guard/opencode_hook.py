@@ -46,6 +46,9 @@ measured with both on Windows and Linux against a stand-in model (12-07, 12-08):
   folder) is judged as Claude Code's `Write` to it is: asked about in 2, refused in 1. A change to a file
   another agent or an editor runs commands from is asked about in 2 only (`_decide_runs_later`): how often
   such a change comes was not measured in OpenCode, and 1 has nobody to approve a refusal.
+- A file a patch deletes is judged as the shell's `rm` of it (`copilot_hook.deleted`): one outside the project
+  is asked about in 2 and refused in 1. In 2 the plugin sends them as `deleted`: the files the `edit` permission
+  says so of (`metadata.files`, `status`; seen in 2.4.5 and 2.6.7). In 1 they are read in the patch.
 
 Nothing in OpenCode lists or puts back snapshots, nor shows the judgment record, so neither is
 kept here (as for Copilot, Codex, Grok Build desktop and Antigravity).
@@ -66,7 +69,8 @@ _AUTO_FLAGS = frozenset({"auto", "yolo", "dangerously-skip-permissions"})
 # Subcommands with nobody known to be there to approve: `run`, a server.
 _NOBODY_COMMANDS = frozenset({"run", "serve"})
 # The file headers of an `apply_patch` (1.19.6 `opencode/src/patch/index.ts` `parsePatchHeader`).
-_PATCH_HEADS = ("*** Add File:", "*** Delete File:", "*** Update File:", "*** Move to:")
+_DELETE_HEAD = "*** Delete File:"
+_PATCH_HEADS = ("*** Add File:", _DELETE_HEAD, "*** Update File:", "*** Move to:")
 # What OpenCode's `trim()` (JavaScript) takes off a name, and Python's `strip()`: U+FEFF is only in the first.
 _BLANKS = (" \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0           "
            "     　﻿")
@@ -142,13 +146,56 @@ def _edited(payload: dict) -> list[str] | None:
     return found
 
 
+def _deleted(payload: dict) -> list[str] | None:
+    """The files a change deletes: `deleted` (2), and those `patch` (1) says so of. None: not of that form."""
+    named = payload.get("deleted", [])
+    if not isinstance(named, list) or not all(isinstance(p, str) for p in named):
+        return None
+    lines = [line.strip(_BLANKS) for line in (payload.get("patch") or "").splitlines()]
+    named = named + [line[len(_DELETE_HEAD):].strip(_BLANKS) for line in lines if line.startswith(_DELETE_HEAD)]
+    return [p for p in named if p.strip()]
+
+
 def _decide_edit(payload: dict, api: int, cwd: str) -> dict | None:
-    """A change to files ("edit"): an ask when one of them is an OpenCode config or plugin file, then
-    what `_decide_runs_later` says. The judging code is not loaded for any other change, as most are."""
-    from boxdawn_guard import settings_paths
+    """A change to files ("edit"): what `_decide_deleted` refuses, else what `_decide_settings` says, else what
+    `_decide_deleted` asks. The judging code is not loaded for any other change, as most are."""
     files = _edited(payload)
-    if files is None:
+    gone = None if files is None else _deleted(payload)
+    if files is None or gone is None:
         return _deny(_CANNOT_READ)
+    removal = _decide_deleted(gone, api, cwd) if gone else None
+    if removal and removal["decision"] == "deny":
+        return removal
+    return _decide_settings(files, api, cwd) or removal
+
+
+def _decide_deleted(gone: list[str], api: int, cwd: str) -> dict | None:
+    """The files a patch deletes, as the shell's `rm` of them. 1 cannot ask: judged there as `rm -f`, which is
+    refused outside the project, and what that asks about is settled as a shell command's ask is (`decide`),
+    but for a change to an OpenCode config, which `_decide_settings` answers."""
+    os.environ["BDX_GUARD_HOST"] = "opencode"
+    os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "false"
+    from boxdawn_guard import copilot_hook
+    said, rules = copilot_hook.deleted(gone, cwd, "patch" if api == 2 else "apply_patch", asks=api == 2)
+    if not said:
+        return None
+    reason = said["permissionDecisionReason"]
+    if said["permissionDecision"] == "deny":
+        return _deny(reason)
+    if api == 2:
+        return _answer("ask", reason)
+    from boxdawn_guard import command_hook
+    from boxdawn_guard.codex_hook import _NOBODY, _SECRET_RULES
+    if rules & _SECRET_RULES:
+        return _deny(reason)
+    if _SETTINGS_RULE not in rules and _nobody_there(_opencode_command_line()):
+        return _deny(reason + "; " + command_hook._said([_NOBODY], ()))
+    return None
+
+
+def _decide_settings(files: list[str], api: int, cwd: str) -> dict | None:
+    """An ask when one of the files is an OpenCode config or plugin file, then what `_decide_runs_later` says."""
+    from boxdawn_guard import settings_paths
     home = os.path.expanduser("~")
     dirs = settings_paths.opencode_dirs(home)
     hit = next((f for f in files if settings_paths.writes_opencode_off(f, cwd=cwd, home=home, opencode_dirs=dirs)),

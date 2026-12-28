@@ -22,6 +22,8 @@
 //   its own `required` question and wait for the answer (measured: the change goes on once the person
 //   allows it, and is refused when they do not, with `--auto` too, or when nobody is there). In 1 the
 //   `write`, `edit` and `apply_patch` tools are judged before they run.
+// - A file a patch deletes is judged as the shell's `rm` of it. In 2 the `edit` permission says which ones a
+//   patch deletes (`metadata.files`, `status` "deleted": seen in 2.4.5 and 2.6.7); in 1 the patch does.
 // - A plugin that fails to load is passed over and the commands run: nothing here can change that.
 //   Anything that goes wrong once it has loaded stops the command.
 import { spawn } from "node:child_process"
@@ -84,7 +86,7 @@ function runGuard(input) {
 
 // The guard's answer: null (no decision) or { decision, reason, command }. Throws when there is none.
 // `cwd` is where the command runs, `project` the folder OpenCode was opened in. `extra`: for a change to
-// files ("edit"), `paths` and `patch`.
+// files ("edit"), `paths`, `deleted` and `patch`.
 async function judge(api, kind, command, cwd, project, extra = {}) {
   if (program.error) throw new Error(`Boxdawn guard: ${program.error}; refusing`)
   const text = (
@@ -258,7 +260,10 @@ async function setup(ctx) {
       if (ev.effect === "deny") return
       let answer
       try {
-        answer = await judge(2, "edit", undefined, base(), base(), { paths: [...(ev.resources || [])] })
+        const deleted = (Array.isArray(meta.files) ? meta.files : [])
+          .filter((f) => f && f.status === "deleted" && typeof f.file === "string")
+          .map((f) => f.file)
+        answer = await judge(2, "edit", undefined, base(), base(), { paths: [...(ev.resources || [])], deleted })
       } catch (err) {
         answer = { decision: "deny", reason: err.message }
       }
