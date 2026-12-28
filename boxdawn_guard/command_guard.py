@@ -42,7 +42,7 @@ from typing import Any, Callable, NamedTuple, Optional
 import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
 
-from boxdawn_guard import disk_tools, grep_walk, hook_time, secret_files
+from boxdawn_guard import disk_tools, env_secrets, grep_walk, hook_time, secret_files
 from boxdawn_guard.settings_paths import (  # noqa: F401 - judged here, kept apart to load fast
     _CLAUDE_SETTINGS, _DEVICE_DRIVE, _DROID_FILES, _OPENCODE_CODE_FOLDERS, _OPENCODE_CONFIGS, WRITING_TOOLS,
     _path_text, _posix_text, _text_where, _turns_guard_off, changes_copilot_off, changes_droid_off, changes_gemini_off,
@@ -3117,6 +3117,7 @@ def _judged_once(command: str, *, cwd: str, home: str, rules: CommandRules,
     cut = False
     try:
         judge.run(command, depth=0)
+        judge.environment_secrets(env_secrets.read_bash(judge, command))
     except _TooLong:
         cut = True
     except Exception as exc:  # noqa: BLE001 - a guard that crashes must not pass
@@ -5463,6 +5464,14 @@ class _Judge:
             self.flag("deny", "secret.send", f"`{name}` sends the secret file `{path}` out", self._where(path))
         else:
             self.flag("ask", "secret.read", f"`{name}` reads the secret file `{path}`", self._where(path))
+
+    def environment_secrets(self, found: Optional[list]) -> None:
+        """What `env_secrets` found on the line: only ever added, and not where a send is refused already."""
+        for kind, reason in found or ():
+            if kind == "send" and not any(f.rule == "secret.send" for f in self.findings):
+                self.flag("deny", "secret.send", reason, "outside")
+            elif kind == "read":
+                self.flag("ask", "secret.read", reason)
 
     def _secret_args(self, name: str, args: list[Value]) -> None:
         for path in self._named_secrets(name, args):

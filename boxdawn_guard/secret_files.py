@@ -208,6 +208,11 @@ _CURL_SHORT = re.compile(r"-[sSkLvfiIgGNqO#]*([dFT])(.*)", re.S)
 _FILE_IN_VALUE = re.compile(r"[@<]([^;]+)")
 
 
+def is_process_environment(path: str) -> bool:
+    """Linux: every variable a process was started with, `/proc/1/environ`, `/proc/*/environ`."""
+    return re.fullmatch(r"/proc/[^/]+/(?:task/[^/]+/)?environ", path) is not None
+
+
 def is_secret(path: str, *, glob_matches_dots: bool = False) -> bool:
     """`glob_matches_dots`: a shell `*` skips a leading dot, a ripgrep glob does not."""
     p = path.replace("\\", "/").lower().rstrip("/")
@@ -224,6 +229,8 @@ def is_secret(path: str, *, glob_matches_dots: bool = False) -> bool:
     if _PRIVATE_KEY.fullmatch(name) and not name.endswith(".pub"):
         return True
     if name.endswith(".json") and _in_aws_cache(parent):
+        return True
+    if is_process_environment(p):
         return True
     if posixpath.basename(parent) == ".ssh":
         return not (name.endswith(".pub") or name.startswith("known_hosts") or name in _SSH_NOT_SECRET)
