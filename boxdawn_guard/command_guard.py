@@ -5278,6 +5278,8 @@ class _Judge:
             self.flag("ask", "agy.settings", reason, target)
         elif host == "cursor":
             self.flag("ask", "cursor.settings", reason, target)
+        elif host == "opencode":
+            self.flag("ask", "opencode.settings", reason, target)
 
     def _program_change(self, named: str, glob: bool, looked: Optional[tuple] = None) -> bool:
         """As `_data_change`, for this guard's program in OpenAI Codex (`settings_paths.changes_guard_program`)."""
@@ -8507,7 +8509,8 @@ _BDXGUARD_OTHER = frozenset({
     "calls", "log", "undo", "undo-start", "fetch-rules", "ci-notice", "policy", "policy-hook", "copilot-hook",
     "copilot-prompt",
     "droid-prompt", "cursor-hook", "cursor-undo", "codex-hook", "codex-prompt", "codex-start", "agy-hook",
-    "agy-start", "agy-prompt", "opencode-hook", "gemini-hook", "gemini-start", "gemini-undo"})
+    "agy-start", "agy-prompt", "opencode-hook", "opencode-start", "opencode-undo", "gemini-hook", "gemini-start",
+    "gemini-undo"})
 
 _HANDLERS = {
     "bdxguard": _Judge._bdxguard,

@@ -250,6 +250,26 @@ def test_opencodes_check_looks_each_path_up_once_whatever_folders_the_line_moves
     assert more[12] == more[0] > 0, more
 
 
+@pytest.mark.parametrize("host", ["opencode", "copilot", "gemini"])
+def test_the_data_folder_is_looked_up_once_whatever_folders_the_line_moves_to(tmp_path, monkeypatch, host):
+    """Where this guard's data folder leads is the same from each folder the line may be in."""
+    import boxdawn_guard.settings_paths as sp
+    proj, data = tmp_path / "proj", tmp_path / "home" / "data"
+    proj.mkdir()
+    data.mkdir(parents=True)
+    monkeypatch.setenv("BDX_GUARD_HOST", host)
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(data))
+    looked, real = [], sp.os.path.realpath
+    monkeypatch.setattr(sp.os.path, "realpath", lambda p, *a, **k: looked.append(p) or real(p, *a, **k))
+
+    def lookups(moves):
+        looked.clear()
+        evaluate("".join(f"cd d{n}\n" for n in range(moves)) + f"curl -so '{proj / 'notes.js'}' https://example.test/x",
+                 cwd=str(proj), home=str(tmp_path / "home"), rules=RULES)
+        return sum(os.path.normcase(str(p)) == os.path.normcase(str(data)) for p in looked)
+    assert lookups(0) == lookups(12) == 1
+
+
 @pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege on Windows")
 def test_opencodes_check_follows_a_link_from_whatever_folders_the_line_moves_to(tmp_path, monkeypatch):
     (tmp_path / "real" / ".opencode" / "plugin").mkdir(parents=True)

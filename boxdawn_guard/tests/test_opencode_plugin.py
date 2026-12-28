@@ -24,9 +24,11 @@ ASK = {"v": 1, "mcp": {"rules": [{"server": "prod-db", "level": "ask"}]}}
 UNLISTED = {"v": 1, "mcp": {"known": ["git_hub"], "unlisted": "ask"}}
 WEB = {"v": 1, "web": {"known": ["good.example"], "unlisted": "ask", "rules": [{"host": "evil.example", "level": "deny"}]}}
 
-# The stand-in guard program: a line per call in the log, then this guard's own OpenCode hook, which
+# The stand-in guard program: a line per call in the log (but for the snapshot a session's start asks for in the
+# background, which is no call of a hook), then this guard's own OpenCode hook, which
 # reads the rule files of the test's home and of nowhere else.
 _GUARD = """#!/bin/sh
+[ "$1" = opencode-start ] && exit 0
 echo call >> "$BDX_TEST_LOG"
 case "$BDX_TEST_MODE" in
   die) exit 3 ;;

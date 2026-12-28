@@ -1391,6 +1391,11 @@ def _cli(argv: list[str]) -> int:
         elif os.path.isfile(os.path.join(root, ".antigravity-plugin", "plugin.json")):
             from boxdawn_guard.agy_hook import data_dir as agy_data
             data_dir = agy_data()
+        elif os.path.basename(os.path.dirname(os.path.dirname(program))).startswith("oc-") and \
+                os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(program)), "package.json")):
+            # OpenCode's plugin runs it from this OS's npm package (`@boxdawn/oc-<os>-<cpu>/bin/bdxguard`).
+            from boxdawn_guard.opencode_hook import data_dir as opencode_data
+            data_dir = opencode_data()
         else:  # <data>/current/bdxguard.exe
             data_dir = os.path.dirname(os.path.dirname(program))
     if not data_dir:

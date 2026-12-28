@@ -50,8 +50,18 @@ measured with both on Windows and Linux against a stand-in model (12-07, 12-08):
   is asked about in 2 and refused in 1. In 2 the plugin sends them as `deleted`: the files the `edit` permission
   says so of (`metadata.files`, `status`; seen in 2.4.5 and 2.6.7). In 1 they are read in the patch.
 
-Nothing in OpenCode lists or puts back snapshots, nor shows the judgment record, so neither is
-kept here (as for Copilot, Codex, Grok Build desktop and Antigravity).
+Undo, in 2 only (as for Gemini CLI, `gemini_hook`): on unless the data folder (`data_dir`) holds
+`copilot_hook.UNDO_OFF`. OpenCode gives a plugin no folder, so the guard's is `.boxdawn-guard/opencode` in the
+home folder, next to the person's rule files. Measured with OpenCode 2.6.7 (12-27): the shell tool's calls from
+Code Mode and from a subagent come through the same hook, and OpenCode waits for the hook however long it
+takes. So the snapshot is taken here after the decision, in the time left (`copilot_hook.snapshot_in_time`),
+before a shell call that is neither refused nor asked about; a line the person types themselves comes through no
+hook and gets none. The plugin asks its question itself, so an asked line's snapshot is taken when the person has
+allowed it (`"kind": "snapshot"`, no answer): what they changed while the question was open is in it, and a line
+they refused is not in the list. `start_main` is run once by the plugin's `setup` (the first snapshot and the clean-up, in the
+background). `undo_main` prints the list and the line that puts a snapshot back, and turns snapshots off and
+on. The restore line the agent sends is refused, for the person to type in a terminal; so is the line that
+turns snapshots off or on. Nothing shows the judgment record, so none is kept. 1 keeps nothing.
 """
 from __future__ import annotations
 
@@ -78,6 +88,49 @@ _CANNOT_READ = "Boxdawn guard: OpenCode sent an input the guard cannot read; ref
 # OpenCode 1 with someone there: a change to its config is refused, as it cannot be asked about.
 _SETTINGS_RULE = "opencode.settings"
 _BY_HAND = "OpenCode 1.x cannot ask you first: make the change yourself if you mean it"
+# In `.boxdawn-guard` of the home folder: the guard's snapshots of OpenCode's projects and the file that turns
+# them off.
+_DATA = "opencode"
+_UNDO_WORDS = ("/boxdawn-undo off", "/boxdawn-undo on")
+_RESTORE_BY_HAND = "type the line yourself in a terminal if you mean it"
+
+
+def data_dir() -> str:
+    """The guard's folder for OpenCode. A change to it by the agent is asked about
+    (`settings_paths.changes_guard_data`), as one to OpenCode's own config is."""
+    return os.path.join(os.path.expanduser("~"), ".boxdawn-guard", _DATA)
+
+
+def _keeps() -> str:
+    """The guard's settings where snapshots are kept (2's shell calls), as Claude Code hands its plugin's:
+    the data folder, returned."""
+    from boxdawn_guard.copilot_hook import undo_on
+    data = data_dir()
+    os.environ["CLAUDE_PLUGIN_DATA"] = data
+    os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "true" if undo_on(data) else "false"
+    os.environ["CLAUDE_PLUGIN_OPTION_UNDO_INSTEAD_OF_GIT_ASKS"] = "false"  # what is asked stays as it was
+    os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
+    # From whatever started OpenCode (a Claude Code session, say): the project is the one the plugin names.
+    os.environ.pop("CLAUDE_PROJECT_DIR", None)
+    return data
+
+
+def _program() -> str:
+    """This program, which the restore line runs: `bin/bdxguard` of this OS's package (from source, Python)."""
+    return os.path.abspath(sys.executable)
+
+
+def _named(command: str, cwd, project: str) -> str:
+    """The line as the snapshot list shows it. Run outside the project, it says so in front: that folder's files
+    are in no snapshot of the project, and the list is what the person picks from."""
+    from boxdawn_guard import command_hook
+    if not isinstance(cwd, str) or not cwd.strip() or command_hook._UNDO_ONLY.fullmatch(command):
+        return command  # the guard's own `undo` line is known by its text (`_snapshot_before`)
+    there, root = (os.path.normcase(os.path.realpath(p)) for p in (cwd, project))
+    if there == root or there.startswith(root.rstrip("\\/") + os.sep):
+        return command
+    shown = cwd if len(cwd) <= 80 else "..." + cwd[-77:]  # a row keeps 200 characters
+    return f"(run in {shown}, outside this project: no file there is in this snapshot) {command}"
 
 
 def _answer(decision: str, reason: str | None) -> dict:
@@ -200,6 +253,16 @@ def _decide_settings(files: list[str], api: int, cwd: str) -> dict | None:
     dirs = settings_paths.opencode_dirs(home)
     hit = next((f for f in files if settings_paths.writes_opencode_off(f, cwd=cwd, home=home, opencode_dirs=dirs)),
                None)
+    if hit is None and api == 2:
+        # The guard's data folder: a file there turns snapshots off. Asked about, as OpenCode's own config is.
+        os.environ["CLAUDE_PLUGIN_DATA"] = data_dir()
+        held = next((f for f in files if settings_paths.changes_guard_data(f, cwd=cwd, home=home)), None)
+        del os.environ["CLAUDE_PLUGIN_DATA"]  # what follows is judged as it was
+        if held is not None:
+            from boxdawn_guard import command_hook
+            return _answer("ask", "Boxdawn guard: " + command_hook._said(
+                [f"this changes `{held}`, in this guard's data folder: a change there can turn its snapshots "
+                 "off or spoil them"], ()))
     if hit is None:
         return _decide_runs_later(files, api, cwd, home)
     from boxdawn_guard import command_hook
@@ -294,6 +357,9 @@ def decide(payload: dict) -> dict | None:
         return _rule_places()
     if api in (1, 2) and kind == "rules":
         return _decide_rules(payload)
+    if api == 2 and kind == "snapshot":  # a line the person has just allowed: `_snapshot` does the rest
+        _keeps()
+        return None
     if api not in (1, 2) or kind not in ("shell", "automation", "edit"):
         return _deny(_CANNOT_READ)
     if kind == "edit":
@@ -314,6 +380,7 @@ def decide(payload: dict) -> dict | None:
         {shell: _gone_to(shell, there) for shell in ("PowerShell", "Bash")}
     os.environ["CLAUDE_PLUGIN_OPTION_UNDO"] = "false"
     os.environ["CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG"] = "false"
+    data = _keeps() if api == 2 and kind == "shell" else None
     os.environ["BDX_GUARD_HOST"] = "opencode"  # OpenCode's config files are settings too (`command_guard._where`)
     # Here, not at the top: `main` has to answer for a failure to load the rules code.
     from boxdawn_guard import command_hook
@@ -336,6 +403,10 @@ def decide(payload: dict) -> dict | None:
     for _, _, said, _ in found:
         if said.get("permissionDecision") == "deny":
             return _deny(said.get("permissionDecisionReason"))
+    from boxdawn_guard import copilot_hook
+    if copilot_hook.OWN_SWITCH.search(command):  # the line of `/boxdawn-undo off` and `on`, sent by the agent
+        return _deny("Boxdawn guard: " + command_hook._said(
+            [copilot_hook.SWITCH.format(*_UNDO_WORDS), copilot_hook.SWITCH_BY_HAND.format(*_UNDO_WORDS)], ()))
     asked = [row for text in texts for row in counted_asks([r[1:] for r in found if r[0] == text], text)]
     nobody = kind == "automation" or (api == 1 and _nobody_there(_opencode_command_line()))
     if asked:
@@ -345,6 +416,10 @@ def decide(payload: dict) -> dict | None:
             # Judged again in the mode for nobody being there, so the reason says so (as for Codex).
             again, _ = judge(text, shell, _UNATTENDED)
             return _deny(again.get("permissionDecisionReason") or reason)
+        if data and command_hook._UNDO_RESTORE.search(command) and \
+                command_hook._copies_to_go_back_to({"cwd": project}, data):
+            # Going back writes over the project's files: the person runs that line, the agent does not.
+            return _deny((reason or "Boxdawn guard") + "; " + command_hook._said([_RESTORE_BY_HAND], ()))
         if api == 2:
             return _answer("ask", reason)
         for _, _, said, rules in asked:
@@ -389,5 +464,62 @@ def main() -> int:
         out = decide(payload) if isinstance(payload, dict) else _deny(_CANNOT_READ)
     except Exception as exc:  # noqa: BLE001 - a broken guard must not wave a command through
         out = _deny(f"Boxdawn guard: failed ({type(exc).__name__}); refusing")
+    answer.decided(out or None)
+    if isinstance(payload, dict):
+        try:
+            _snapshot(payload, out, answer.left())
+        except Exception:  # noqa: BLE001 - a snapshot that fails must not stop or change a call
+            pass
     answer.say(out or None)
+    return 0
+
+
+def _snapshot(payload: dict, out: dict | None, room: float) -> None:
+    """Undo on: a snapshot of the project before a shell call of 2 that is not refused, in the `room` seconds
+    left (`copilot_hook.snapshot_in_time`); for one that is asked about, not before it is allowed ("snapshot").
+    Only where `decide` got as far as `_keeps`."""
+    command, project = payload.get("command"), payload.get("project")
+    if payload.get("api") != 2 or payload.get("kind") not in ("shell", "snapshot") or not isinstance(command, str) \
+            or not isinstance(project, str) or not project.strip() or (out or {}).get("decision") in ("deny", "ask") \
+            or os.environ.get("CLAUDE_PLUGIN_DATA") != data_dir():
+        return
+    session = payload.get("session")
+    from boxdawn_guard.copilot_hook import snapshot_in_time
+    snapshot_in_time({"tool_name": "PowerShell" if os.name == "nt" else "Bash",
+                      "tool_input": {"command": _named(command, payload.get("cwd"), project)}, "cwd": project, "session_id": session if isinstance(session, str) else None},
+                     {"permissionDecision": out["decision"]} if out else None, room)
+
+
+def start_main() -> int:
+    """`opencode-start`, run once by the plugin's `setup` with `{"project": ...}`: with undo on, the project's
+    first snapshot; with snapshots kept, the clean-up of projects not used for a while. Both in the background,
+    as Gemini CLI's session start (`gemini_hook.start_main`). Prints nothing."""
+    try:
+        stdin = sys.stdin
+        raw = stdin.buffer.read().decode("utf-8-sig") if hasattr(stdin, "buffer") else stdin.read()
+        payload = json.loads(raw or "{}")
+        project = payload.get("project") if isinstance(payload, dict) else None
+        data = _keeps()
+        from boxdawn_guard import undo
+        from boxdawn_guard.copilot_hook import undo_on
+        if isinstance(project, str) and project.strip() and undo_on(data):
+            undo.in_background("undo-start", undo.project_of({"cwd": project}))
+        if os.path.isdir(os.path.join(data, "undo")):
+            undo.in_background("undo-clean")
+    except Exception:  # noqa: BLE001 - OpenCode must start whatever happens here
+        pass
+    return 0
+
+
+def undo_main(argv: list[str]) -> int:
+    """`opencode-undo [off|on]`, run in the project's folder: the snapshot list and the line that puts one back,
+    or snapshots turned off or on (`copilot_hook._undo_note`)."""
+    word = argv[0] if len(argv) == 1 and argv[0] in ("off", "on") else ""
+    if hasattr(sys.stdout, "reconfigure"):  # an output that cannot show a character must not end the note
+        sys.stdout.reconfigure(errors="backslashreplace")
+    _keeps()
+    from boxdawn_guard.copilot_hook import _undo_note
+    note = _undo_note({"cwd": os.getcwd()}, word, "OpenCode", "/boxdawn-undo", program=_program(),
+                      by="the guard's `/boxdawn-undo` command")
+    sys.stdout.write(note + "\n")
     return 0

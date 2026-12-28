@@ -62,7 +62,7 @@ _FILE_TOOLS = ("create", "edit", "str_replace_editor", "apply_patch")
 # which turns them back on, and which prose has ("undo on Windows"). One pattern for every host that has the
 # file. As usually written: not a wall.
 OWN_SWITCH = re.compile(r"(?im)(?<![\w.-])(?:copilot|droid|codex|agy)-prompt(?![\w.-])"
-                        r"|gemini-undo[\"']?\s+[\"']?(?:off|on)\b"
+                        r"|(?:gemini|opencode)-undo[\"']?\s+[\"']?(?:off|on)\b"
                         r"|boxdawn-guard:undo[\"']?\s+[\"']?off(?=[^\S\r\n]*(?:[\"'`)\]\\;&|\r]|$))")
 SWITCH = "this turns the guard's snapshots off or on, which only the person's `{}` and `{}` do"
 SWITCH_BY_HAND = "type `{}` or `{}` yourself if you mean it"

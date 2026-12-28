@@ -517,7 +517,8 @@ def _copilot_config(text: str, named: tuple) -> bool:
 # `gemini_hook` and Antigravity's `agy_hook` set it). There that folder is held as the host's own settings are, and a
 # file or folder made in it counts too (`command_guard._Judge._made_in_data`). Claude Code turns snapshots off in its
 # settings and keeps the folder in `.claude/plugins`.
-_DATA_HOSTS = ("copilot", "droid", "gemini", "codex", "agy", "cursor")  # cursor: Grok Build desktop (`cursor_hook`)
+# cursor: Grok Build desktop (`cursor_hook`). opencode: 2's shell calls only (`opencode_hook._keeps`).
+_DATA_HOSTS = ("copilot", "droid", "gemini", "codex", "agy", "cursor", "opencode")
 
 
 def data_host() -> Optional[str]:
@@ -543,7 +544,12 @@ def changes_guard_data(path: str, *, cwd: str, home: str, windows: bool = os.nam
         return False
     folders = [_path_text(data, data, home, windows=windows)] + ([] if windows else [_posix_text(data, data, home)])
     if windows == (os.name == "nt"):
-        real = _real_path(data, data, home, real_dirs)
+        # Where the folder itself leads is the same from every folder the line may be in: looked up once (`looked`).
+        kept = looked if looked is not None else {}
+        key = ("data", data, "")  # three parts: no path and folder (`_changes`) is this key
+        if key not in kept:
+            kept[key] = _real_path(data, data, home, real_dirs)
+        real = kept[key]
         if real:
             folders.append(_path_text(real, data, home, windows=True) if windows else _posix_text(real, data, home))
     word = re.split(r"[\\/]", data.rstrip("\\/"))[-1].lower()

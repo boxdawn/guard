@@ -79,6 +79,11 @@ elif sys.argv[1:2] == ["agy-prompt"]:
     from boxdawn_guard.agy_hook import prompt_main as main
 elif sys.argv[1:2] == ["opencode-hook"]:
     from boxdawn_guard.opencode_hook import main
+elif sys.argv[1:2] == ["opencode-start"]:
+    from boxdawn_guard.opencode_hook import start_main as main
+elif sys.argv[1:2] == ["opencode-undo"]:
+    from boxdawn_guard.opencode_hook import undo_main
+    sys.exit(undo_main(sys.argv[2:]))
 elif sys.argv[1:2] == ["gemini-hook"]:
     from boxdawn_guard.gemini_hook import main
 elif sys.argv[1:2] == ["gemini-start"]:
