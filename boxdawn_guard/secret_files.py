@@ -209,14 +209,20 @@ _FILE_IN_VALUE = re.compile(r"[@<]([^;]+)")
 
 
 def is_process_environment(path: str) -> bool:
-    """Linux: every variable a process was started with, `/proc/1/environ`, `/proc/*/environ`."""
-    return re.fullmatch(r"/proc/[^/]+/(?:task/[^/]+/)?environ", path) is not None
+    """Linux: every variable a process was started with, `/proc/1/environ`, `/proc/*/environ`, `/proc/1/env*`."""
+    m = re.fullmatch(r"/proc/([^/]+)/(?:task/[^/]+/)?([^/]+)", path)
+    if m is None or m[2] == "environ":
+        return m is not None
+    # (`/proc/net/*`, `/proc/sys/*` are no process)
+    return re.search(r"[*?\[]", m[2]) is not None and re.search(r"[*?\[\d]|self", m[1]) is not None and fnmatch.fnmatchcase("environ", m[2])
 
 
 def is_secret(path: str, *, glob_matches_dots: bool = False) -> bool:
     """`glob_matches_dots`: a shell `*` skips a leading dot, a ripgrep glob does not."""
     p = path.replace("\\", "/").lower().rstrip("/")
     p = p.split("::", 1)[0]  # NTFS: `.env::$DATA` is the same file
+    if is_process_environment(p):
+        return True
     parent, name = posixpath.split(p)
     if re.search(r"[*?\[]", name):
         return _glob_is_secret(parent, name, glob_matches_dots)
@@ -229,8 +235,6 @@ def is_secret(path: str, *, glob_matches_dots: bool = False) -> bool:
     if _PRIVATE_KEY.fullmatch(name) and not name.endswith(".pub"):
         return True
     if name.endswith(".json") and _in_aws_cache(parent):
-        return True
-    if is_process_environment(p):
         return True
     if posixpath.basename(parent) == ".ssh":
         return not (name.endswith(".pub") or name.startswith("known_hosts") or name in _SSH_NOT_SECRET)

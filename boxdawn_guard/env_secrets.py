@@ -31,12 +31,12 @@ _MAY_HOLD = re.compile(r"env|export|declare|typeset|\bset\b|\bps\b|TOKEN|SECRET|
 
 class Held(NamedTuple):
     """What a text holds. 1: a variable with a secret's name. 2: the environment with some of it left out
-    (`env | grep x`). 3: all of it."""
-    rank: int
+    (`env | grep x`). 3: all of it. Below these, .5: the path of a process's environment, not what is in it."""
+    rank: float
     name: str = ""
 
 
-NOTHING, SOME, ALL = Held(0), Held(2), Held(3)
+NOTHING, PATH, SOME, ALL = Held(0), Held(.5), Held(2), Held(3)
 
 
 class Word(NamedTuple):
@@ -45,6 +45,7 @@ class Word(NamedTuple):
     file: Held = NOTHING  # in the file it names (`<(env)`)
     raw: str = ""
     into: object = None  # `>(curl …)`: what is written there goes to these commands
+    shape: str = ""  # on a line that names /proc: as written, a part known only at run time as `\0`
 
 
 def _most(*held: Held) -> Held:
@@ -55,7 +56,7 @@ def on_runner() -> bool:
     return os.environ.get("GITHUB_ACTIONS") == "true"
 
 
-_PROCESS_ENV_RAW = re.compile(r"[\"']?(?:/proc/\S*|\$\{?\w+\}?)[\"']?/environ[\"']?")
+_PROCESS_ENV = re.compile(r"(?:/proc/\S*|\0\S*)/environ|/proc/\S*\0environ|\0environ")
 
 # What is read comes out again, all of it.
 _PASSES = frozenset("""cat tac nl sort uniq base64 base32 xxd od hexdump tr column fold fmt paste rev gzip bzip2 xz zstd openssl
@@ -137,6 +138,7 @@ class _Line:
         self.deep = 0
         self.stdin_text: Optional[str] = None  # a here-document's text, for a shell that runs it
         self.names_proc = "/proc" in text
+        self.folder = ""  # where a `cd` on the line went, as a word's `shape`
         self.unread = False  # not Bash's grammar (fish: `set x (cmd)`): the judge asks about it as before
 
     def say(self, kind: str, reason: str) -> None:
@@ -240,8 +242,8 @@ class _Line:
                 if "<" in op:
                     word = yield self._word(to)
                     fed = _most(word.file, self._file(word))
-                    if word.value is None and self._process(word.raw):
-                        self._says_process("a redirect", word.raw)
+                    if self._process(word):
+                        self._says_process("a redirect", word)
                     continue
                 descriptor = r.child_by_field_name("descriptor")
                 if descriptor is None or descriptor.text == b"1":
@@ -287,12 +289,12 @@ class _Line:
 
     def _file(self, word: Word) -> Held:
         """What the file this word names holds: `f`, `@f`, `f=@f`, `--body-file=f`."""
-        if word.file.rank or not (self.files or word.raw):
+        if word.file.rank or not (self.files or word.raw or word.held.rank):
             return word.file
         value = word.value
+        if self._process(word):
+            return ALL
         if value is None:
-            if self._process(word.raw):
-                return ALL
             return self.files.get(self._key(None, word.raw), NOTHING)
         tries = [value]
         if "=" in value:
@@ -303,26 +305,33 @@ class _Line:
             held = _most(held, ALL if secret_files.is_process_environment(t) else self.files.get(self._key(t, ""), NOTHING))
         return held
 
-    def _process(self, raw: str) -> bool:
-        """`/proc/$PPID/environ`, `"$p/environ"` on a line that names /proc."""
-        return self.names_proc and _PROCESS_ENV_RAW.fullmatch(raw) is not None
+    def _process(self, word: Word) -> bool:
+        """The word is, or may be, the path of a process's environment, and the judge cannot know it: made at run
+        time (`/proc/$(pgrep x)/environ`, `$f` of `for f in /proc/*/environ`), or from a `cd` (`environ`)."""
+        if not self.names_proc or word.value is not None and secret_files.is_process_environment(word.value):
+            return False
+        return word.held.rank == PATH.rank or self.folder != "" and word.shape == "environ" \
+            and _PROCESS_ENV.fullmatch(self.folder + "/environ") is not None
 
-    def _says_process(self, name: str, raw: str) -> None:
-        shown = raw.strip("\"'")
+    def _says_process(self, name: str, word: Word) -> None:
+        shown = word.raw.strip("\"'")[:80]
         self.say("read", f"`{name}` reads the whole environment of a process: `{shown}`")
 
     def _word(self, node):
         from boxdawn_guard.command_guard import _value
         kind = node.type
         if kind in _PLAIN_WORDS:
-            return Word(_value(node, self.values), raw=node.text.decode("utf-8", "replace")) if kind != "comment" else Word("")
-        held = NOTHING
+            if kind == "comment":
+                return Word("")
+            raw = node.text.decode("utf-8", "replace")
+            return self._as_path(Word(_value(node, self.values), raw=raw, shape=raw.strip("'") if self.names_proc else ""))
+        held, shapes = NOTHING, []
         if kind in ("simple_expansion", "expansion"):
             held = yield self._expansion(node)
         elif kind == "command_substitution":
             for part in node.named_children:
                 held = _most(held, (yield self._run(part, NOTHING)))
-            return Word(None, held, raw="$(")
+            return Word(None, held, raw="$(", shape="\0")
         elif kind == "process_substitution":
             if node.text.startswith(b">"):
                 return Word(None, raw=">(", into=node)
@@ -334,9 +343,25 @@ class _Line:
             for part in node.named_children:
                 word = yield self._word(part)
                 held, file = _most(held, word.held), _most(file, word.file)
+                shapes.append((part.start_byte - node.start_byte, part.end_byte - node.start_byte, word.shape))
             if kind == "command_name" or file.rank:
                 return Word(None, held, file, raw="")
-        return Word(_value(node, self.values), held, raw=node.text.decode("utf-8", "replace"))
+        value, shape = _value(node, self.values), ""
+        if self.names_proc and len(node.text) <= 2000:
+            at, text = 0, b""
+            for start, end, piece in shapes:
+                text += node.text[at:start] + piece.encode("utf-8", "replace")
+                at = end
+            shape = "\0" if not shapes and kind in ("simple_expansion", "expansion") else (text + node.text[at:]).decode("utf-8", "replace")
+            shape = value if value is not None else shape.replace('"', "")
+        return self._as_path(Word(value, held, raw=node.text.decode("utf-8", "replace"), shape=shape))
+
+    def _as_path(self, word: Word) -> Word:
+        """`word`, known for the path of a process's environment where it is one."""
+        if word.held.rank or not self.names_proc:
+            return word
+        found = secret_files.is_process_environment(word.value) if word.value is not None else _PROCESS_ENV.fullmatch(word.shape)
+        return word._replace(held=PATH) if found or _PROCESS_ENV.fullmatch(word.shape) else word
 
     def _expansion(self, node):
         text = node.text[:300].decode("utf-8", "replace")
@@ -416,8 +441,8 @@ class _Line:
         if name == "xargs":
             for flag, w in zip(words, words[1:]):  # `xargs -a /proc/1/environ`
                 if flag.value in ("-a", "--arg-file") and self._file(w).rank:
-                    if self._file(w).rank == ALL.rank and w.value and secret_files.is_process_environment(w.value):
-                        self._says_process(name, w.value)
+                    if w.held.rank == PATH.rank:
+                        self._says_process(name, w)
                     fed = self._file(w)
             words, fed = self._handed(words, fed), NOTHING
             args = [w.value for w in words]
@@ -450,13 +475,14 @@ class _Line:
                 break
         if mark is None:
             return [*words, Word(None, fed)] if fed.rank else words
-        return words[:at] + [w._replace(held=_most(w.held, fed)) if mark in (w.value or w.raw) else w for w in words[at:]]
+        return words[:at] + [w._replace(held=_most(w.held, fed), value=None if fed.rank == PATH.rank else w.value)
+                             if mark in (w.value or w.raw) else w for w in words[at:]]
 
     def _reads_a_process(self, name: str, words: list) -> None:
         if self.names_proc and name.lower() not in secret_files.METADATA_ONLY:
             for w in words:
-                if w.value is None and self._process(w.raw):
-                    self._says_process(name, w.raw)
+                if self._process(w):
+                    self._says_process(name, w)
 
     # ── what a program does with it ─────────────────────────────────────────
     def _does(self, name: str, words: list, fed: Held, text: Optional[str] = None):
@@ -487,6 +513,13 @@ class _Line:
                 self.say("read", "`ps` shows the whole environment of processes, their secrets included")
                 return ALL
             return NOTHING
+        if low == "cd" and words:
+            self.folder = words[-1].shape.rstrip("/")
+            return NOTHING
+        if low == "ls":
+            return PATH if given.rank == PATH.rank else NOTHING
+        if low == "find" and self.names_proc:
+            return self._finds(values)
         if low in ("echo", "printf"):
             if low == "printf" and values[:1] == ["-v"] and len(words) > 1 and values[1]:
                 self._set(values[1], given, None)
@@ -533,6 +566,17 @@ class _Line:
             return kept(low, values, held) if low in _FILTERS else held
         return NOTHING
 
+    def _finds(self, values: list) -> Held:
+        """`find /proc -name environ`: their paths, or what is in them where it runs a program on each."""
+        named = any(a in ("-name", "-path", "-wholename", "-iname") and b and b.rsplit("/", 1)[-1] == "environ" for a, b in zip(values, values[1:]))
+        if not named or not any(v and v.startswith("/proc") for v in values):
+            return NOTHING
+        for a, b in zip(values, values[1:]):
+            if a in ("-exec", "-execdir", "-ok") and b and posixpath.basename(b) not in secret_files.METADATA_ONLY:
+                self.say("read", f"`{b}` reads the whole environment of a process: `/proc/*/environ`")
+                return ALL
+        return PATH
+
     def _reads_into(self, name: str, values: list, fed: Held) -> None:
         takes = "dnNptui" if name == "read" else "dnOsuCc"
         i = 0
@@ -551,8 +595,10 @@ class _Line:
     def _sender(self, name: str, words: list, fed: Held) -> None:
         """What a program that sends is given: its words, its stdin, the files it is told to upload."""
         sent = _most(fed, *(_most(w.held, w.file) for w in words))
-        if self.files:
-            paths = secret_files.sent_paths(name.lower(), [w.value for w in words])
+        if self.files or self.names_proc:
+            # `-d @$f`, `$f` a process's: any such path stands for it
+            paths = secret_files.sent_paths(name.lower(), [
+                w.value if w.value is not None or w.held.rank != PATH.rank else "@"[:"@" in w.raw] + "/proc/1/environ" for w in words])
             sent = _most(sent, *(self._file(Word(p, raw=p)) for p in paths))
         self._sends(name, sent)
 
