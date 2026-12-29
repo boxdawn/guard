@@ -19,7 +19,8 @@ PLUGIN = os.path.join(_ROOT, "plugin-opencode")
 NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(not NODE, reason="needs node")
 SALT = bytes(range(32))
-NOW = 1798500000123  # 2026-12-29, in milliseconds
+NOW = 1798500000123  # in milliseconds
+TODAY = time.strftime("%Y%m%d", time.gmtime(NOW / 1000))
 
 _ASK = """
 import { readFileSync } from "node:fs"
@@ -145,10 +146,12 @@ def test_where_outside_text_comes_from():
 def test_a_scripts_fetches_get_a_line_each_and_the_script_none():
     calls = [{"tool": "fetch", "status": "completed", "input": {"method": "GET", "url": "https://a.example/x"}},
              {"tool": "prod-db.query", "status": "completed", "input": {"sql": "select 1"}},
-             {"tool": "fetch", "status": "error", "input": {"url": "https://b.example/"}}, None]
-    one, two = lines(event("execute", {"code": "secret"}, output={"output": "x", "toolCalls": calls, "files": []}))
+             {"tool": "fetch", "status": "error", "input": {"url": "https://b.example/"}}, None,
+             {"tool": "fetch", "status": "interrupted", "input": {"url": "https://c.example/"}}]
+    one, two, three = lines(event("execute", {"code": "secret"}, output={"output": "x", "toolCalls": calls, "files": []}))
     assert (one["kind"], one["tool"], one["phase"], one["host"]) == ("web", "fetch", "post", call_log.host_hash("a.example", SALT))
     assert (two["phase"], two["host"]) == ("post_failed", call_log.host_hash("b.example", SALT))
+    assert (three["phase"], three["host"]) == ("post_failed", call_log.host_hash("c.example", SALT))  # not waited for
 
 
 def test_nothing_that_was_said_is_in_a_line():
@@ -175,8 +178,7 @@ def test_the_guard_program_reads_the_record_back(tmp_path):
     data = tmp_path / "opencode"
     _record(data, (event("shell", output={"exitCode": 0}), {}), (event("webfetch", {"url": "https://a.example/"}), {}),
             (event("prod-db_query", namespace="prod-db"), {"server": {"server": "prod-db", "tools": ["query"]}}))
-    day = time.strftime("%Y%m%d", time.gmtime(NOW / 1000))
-    assert [p.name for p in (data / "calls").iterdir()] == [f"{day}.jsonl"]
+    assert [p.name for p in (data / "calls").iterdir()] == [f"{TODAY}.jsonl"]
     got = call_log.read(str(data))
     assert [line["tool"] for line in got] == ["shell", "webfetch", "prod-db_query"]
     assert list(call_log.export_rows(str(data))) == got  # whole
@@ -205,14 +207,20 @@ def _moved(data, to):
 def test_old_days_go_when_a_new_day_starts_and_nothing_else_does(tmp_path):
     folder = tmp_path / "calls"
     folder.mkdir()
-    for name in ("20261128.jsonl", "20261129.jsonl", "notes.txt", "20200101.txt"):
+    last, gone = (time.strftime("%Y%m%d", time.gmtime(NOW / 1000 - days * 86400))
+                  for days in (call_log.KEEP_DAYS, call_log.KEEP_DAYS + 1))
+    for name in (f"{last}.jsonl", f"{gone}.jsonl", "notes.txt", "20200101.txt"):
         (folder / name).write_text("{}\n")
     _record(tmp_path, (event("shell"), {}))
-    left = sorted(p.name for p in folder.iterdir())
-    cutoff = time.strftime("%Y%m%d", time.gmtime(NOW / 1000 - call_log.KEEP_DAYS * 86400))
-    assert left == sorted(n for n in ("20261128.jsonl", "20261129.jsonl") if n[:8] >= cutoff) + ["20200101.txt", "20261229.jsonl", "notes.txt"] \
-        or left == sorted(["20200101.txt", "notes.txt", time.strftime("%Y%m%d", time.gmtime(NOW / 1000)) + ".jsonl"]
-                          + [n for n in ("20261128.jsonl", "20261129.jsonl") if n[:8] >= cutoff])
+    assert {p.name for p in folder.iterdir()} == {f"{last}.jsonl", f"{TODAY}.jsonl", "notes.txt", "20200101.txt"}
+
+
+def test_an_old_day_that_cannot_be_deleted_does_not_stop_the_record(tmp_path):
+    # A folder of that name: `rmSync` refuses one, on every system, as it does a file held open on Windows.
+    (tmp_path / "calls" / "20200101.jsonl").mkdir(parents=True)
+    (tmp_path / "calls" / "20200102.jsonl").write_text("{}\n")
+    _record(tmp_path, (event("shell"), {}))
+    assert sorted(p.name for p in (tmp_path / "calls").iterdir() if p.is_file()) == [f"{TODAY}.jsonl"]
 
 
 def test_what_cannot_be_written_stops_nothing(tmp_path):
@@ -227,6 +235,16 @@ def test_a_salt_that_is_not_whole_is_left_and_gives_no_hash(tmp_path):
     _record(tmp_path, (event("webfetch", {"url": "https://a.example/"}), {}))
     line, = call_log.read(str(tmp_path))
     assert "host" not in line and (tmp_path / call_log.SALT_FILE).read_bytes() == b"short"
+
+
+def test_a_salt_that_is_no_file_or_is_large_is_not_read(tmp_path):
+    if os.name == "nt":
+        (tmp_path / call_log.SALT_FILE).mkdir()
+    else:
+        os.mkfifo(tmp_path / call_log.SALT_FILE)  # read, it would hold OpenCode until someone writes to it
+    _record(tmp_path, (event("webfetch", {"url": "https://a.example/"}), {}))
+    line, = call_log.read(str(tmp_path))
+    assert line["tool"] == "webfetch" and "host" not in line
 
 
 def test_lines_of_several_opencodes_at_once_are_all_kept(tmp_path):

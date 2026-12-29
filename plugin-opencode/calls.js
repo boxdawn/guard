@@ -10,7 +10,8 @@
 // - A shell command that ends with another code than 0 is "completed", with the code in `result.output.exitCode`.
 // - Only the shell says how long it took (`result.output.wallTimeSeconds`).
 // - A server's tool called from Code Mode comes by itself, before the `execute` it was in. A `fetch()` there
-//   does not: it is in the `result.output.toolCalls` of that `execute`, and "error" there may be a refusal too.
+//   does not: it is in the `result.output.toolCalls` of that `execute`. "error" there may be a refusal too, and
+//   "interrupted" is one the script did not wait for: neither brought anything back, so both are failed.
 //
 // On unless the data folder holds a file `calls-off`. Nothing here throws, and nothing opens a connection.
 import { createHash, randomBytes } from "node:crypto"
@@ -121,7 +122,7 @@ export function linesFor(ev, { project, server, now, salt }) {
   if (ev.tool === "execute" && server === undefined)
     return (Array.isArray(output.toolCalls) ? output.toolCalls : [])
       .filter((call) => call && call.tool === "fetch")
-      .map((call) => ids(web(line(call.status === "error" ? "post_failed" : "post", "web", "fetch"), (call.input || {}).url)))
+      .map((call) => ids(web(line(call.status === "completed" ? "post" : "post_failed", "web", "fetch"), (call.input || {}).url)))
   const kind = server !== undefined ? "mcp" : Object.hasOwn(KINDS, ev.tool) ? KINDS[ev.tool] : undefined
   if (!kind || !named(ev.tool)) return []
   if (ev.status !== "completed" && ev.status !== "error") return []
@@ -164,6 +165,8 @@ export function saltOf(data) {
         fs.rmSync(made, { force: true })
       }
     }
+    const there = fs.statSync(at) // looked at before it is read: a pipe would be waited on, a large file read whole
+    if (!there.isFile() || there.size !== SALT_BYTES) return undefined
     const salt = fs.readFileSync(at)
     return salt.length === SALT_BYTES ? salt : undefined
   } catch {
@@ -176,22 +179,25 @@ const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10).replaceAll("-", ""
 function prune(folder, now) {
   const oldest = dayOf(now - KEEP_DAYS * 86400000)
   for (const name of fs.readdirSync(folder))
-    if (/^\d{8}\.jsonl$/.test(name) && name.slice(0, 8) < oldest) fs.rmSync(path.join(folder, name), { force: true })
+    if (/^\d{8}\.jsonl$/.test(name) && name.slice(0, 8) < oldest)
+      try {
+        fs.rmSync(path.join(folder, name), { force: true })
+      } catch {} // held open by another program: it goes another day, and today's line is written
 }
 
 // Appends this call's line. Never throws.
 export function record(ev, { project, server, data = dataDir(), now = Date.now() }) {
   try {
     if (!ev || fs.existsSync(path.join(data, "calls-off"))) return
-    const lines = linesFor(ev, {
-      project,
-      server,
-      now,
-      salt: () => {
+    let read // the salt, read once for all the fetches of a script
+    const salt = () => {
+      if (!read) {
         fs.mkdirSync(data, { recursive: true })
-        return saltOf(data)
-      },
-    })
+        read = { salt: saltOf(data) }
+      }
+      return read.salt
+    }
+    const lines = linesFor(ev, { project, server, now, salt })
     if (!lines.length) return
     const folder = path.join(data, "calls")
     fs.mkdirSync(folder, { recursive: true })
