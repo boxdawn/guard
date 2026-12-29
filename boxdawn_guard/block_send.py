@@ -81,6 +81,16 @@ def _write_new_outbox(folder: Path, day: str, raw: bytes) -> None:
     os.replace(tmp, folder / f"outbox-{day}-{uuid.uuid4()}.jsonl")
 
 
+def _taken(answer: bytes) -> bool:
+    """Whether the server says it has the lines. A 200 alone does not: its body may have been cut off on the
+    way, or be a proxy's own page."""
+    try:
+        said = json.loads(answer)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(said, dict) and said.get("ok") is True
+
+
 def send(api_key: str | None, data_dir: str | None, *, url: str = BLOCKS_URL,
          timeout: float = SEND_TIMEOUT_SECONDS) -> str:
     """Send waiting lines; returns what happened, for the log line."""
@@ -89,6 +99,7 @@ def send(api_key: str | None, data_dir: str | None, *, url: str = BLOCKS_URL,
     folder = Path(data_dir) / block_log.LOG_DIR
     if not folder.is_dir():
         return "nothing to send"
+    import http.client
     import urllib.error
     import urllib.request
 
@@ -121,14 +132,16 @@ def send(api_key: str | None, data_dir: str | None, *, url: str = BLOCKS_URL,
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - fixed https URL
-                    resp.read()
+                    answer = resp.read()
             except urllib.error.HTTPError as exc:
                 if exc.code in (401, 403):
                     block_log.remove(data_dir)
                     return f"refused ({exc.code}); block record removed"
                 return f"server error ({exc.code}); kept {p.name}"
-            except (urllib.error.URLError, OSError) as exc:
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
                 return f"unreachable ({type(exc).__name__}); kept outbox"
+            if not _taken(answer):
+                return f"no whole answer; kept {p.name}"
             sent += len(lines)
         # Whatever came after what was read (a writer that opened the day
         # file just before the rename) goes to a new outbox, not away.
