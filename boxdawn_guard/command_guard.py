@@ -6447,8 +6447,9 @@ class _Judge:
     # a shell script this line runs ─────────────────────────────────────────
     def _read_script(self, word: str, name: str, args: list[Value]) -> None:
         """`bash x.sh`, `./x.sh`: what the script holds is read from disk, as
-        typed here. Only what would be refused asks; a delete of a path known
-        only at run time (`rm -rf "$TMP"`, how scripts clean up) does not."""
+        typed here. Only what would be refused asks, and a delete on another machine
+        (`_REMOTE_DELETES`); a delete of a path known only at run time (`rm -rf "$TMP"`,
+        how scripts clean up) does not."""
         try:
             self._read_task(name, args)  # and read as a script too, below: `./make` may be the project's own
         except Exception:  # noqa: BLE001 - reading what it runs only ever adds an ask; the script is read still
@@ -6523,7 +6524,7 @@ class _Judge:
             return
         if not self.script_deadline:
             self.script_deadline = time.monotonic() + _SCRIPT_SECONDS
-        refused, ran_out = [], False
+        refused, remote, ran_out = [], [], False
         try:
             texts = source() if source is not None else self._script_texts(path, shebang=direct)
         except _OutOfTime:
@@ -6547,8 +6548,10 @@ class _Judge:
                 # it runs out (of values set in the background, of values split) leaves the first
                 # reading's.
                 ran_out = True
-            refused += [(f, r) for f, r in zip(inner.findings, inner.reasons)
-                        if f.level == "deny" and f.rule != "rm.runtime"]
+            found = list(zip(inner.findings, inner.reasons))
+            refused += [(f, r) for f, r in found if f.level == "deny" and f.rule != "rm.runtime"]
+            remote += [(f, r) for f, r in found if f.level == "ask" and f.rule in _REMOTE_DELETES
+                       and not r.endswith(_SYNC_DELETES)]
             nested += inner.tasks_seen or []
             if ran_out:
                 break
@@ -6560,6 +6563,10 @@ class _Judge:
             self.flag("ask", "script.refused", f"`{path}` runs a command that would be refused")
             for finding, reason in list(dict.fromkeys(refused))[:_SCRIPT_REASONS_MOST]:
                 self._record("ask", finding.rule, reason, finding.target)
+        for at, (finding, reason) in enumerate(list(dict.fromkeys(remote))[:_SCRIPT_REASONS_MOST]):
+            if not at:
+                self._record("ask", finding.rule, f"`{path}` runs a command that deletes on another machine", finding.target)
+            self._record("ask", finding.rule, reason, finding.target)
         if nested and self.task_depth < _TASK_DEPTH_MOST:  # `$(MAKE) -C sub`, `"ci": "npm test"`, `sh x.sh`
             self.task_depth += 1
             outer = self.workdirs
@@ -11365,6 +11372,12 @@ def _google_storage_delete(name: str, words: list[str]) -> Optional[str]:
     letters = {c for w in rest[1:] if re.match("-[A-Za-z]", w) for c in re.split("[axyj]", w[1:])[0]}
     return f"{said} -d" if "d" in letters and "n" not in letters else None
 
+
+# Deletes on another machine, which no snapshot brings back: asked about in a script the line runs too, where a
+# command that only asks is else passed over (`_Judge._read_script_at`). Not a sync that deletes what its source
+# lacks: that is how a deploy script puts a site up.
+_REMOTE_DELETES = frozenset({"cloud.delete", "gh.delete", "helm.uninstall"})
+_SYNC_DELETES = "deletes files the source does not have"
 
 # Hosting and database services' own commands that delete an app, a volume, a bucket or a database, or take one down,
 # as the services' documents spell them: by program, its options that take the next word, and the commands (`a|b`: either).
