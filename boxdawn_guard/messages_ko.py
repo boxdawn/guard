@@ -348,6 +348,8 @@ _TABLE = (
     ("this puts `GEMINI_CLI_HOME` in a `.env` file: Gemini CLI would look for its extensions, this guard among them, "
      "in another folder",
      "`.env` 파일에 `GEMINI_CLI_HOME` 을 넣습니다. 그러면 Gemini CLI 가 이 차단기를 비롯한 확장을 다른 폴더에서 찾습니다"),
+    ("`opencode api` sends OpenCode a request that can run a command or change something there",
+     "`opencode api`: OpenCode 에 명령을 돌리거나 무언가를 바꿀 수 있는 요청을 보냅니다"),
     ("`gemini extensions {}` turns a Gemini CLI extension off in the sessions after this one; this guard is one",
      "`gemini extensions {0}`: 다음 세션부터 Gemini CLI 확장을 끕니다 (이 차단기도 확장입니다)"),
     ("only the person does that: type the line yourself after `!` in Codex, or in a terminal",
