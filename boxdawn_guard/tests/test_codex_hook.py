@@ -452,7 +452,7 @@ def test_the_codex_plugin_reads_its_own_manifest_and_hooks():
     assert manifest["name"] == "boxdawn-guard"
     with open(os.path.join(_CODEX, manifest["hooks"]), encoding="utf-8") as f:
         hooks = json.load(f)["hooks"]
-    assert list(hooks) == ["SessionStart", "UserPromptSubmit", "PreToolUse"]
+    assert list(hooks) == ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse"]
     for event, part in (("SessionStart", "codex-start"), ("UserPromptSubmit", "codex-prompt")):
         ((entry,),) = [g["hooks"] for g in hooks[event]]
         # No `onFailure`: a session or a prompt goes on when these fail.
@@ -469,6 +469,11 @@ def test_the_codex_plugin_reads_its_own_manifest_and_hooks():
     # Codex runs a hook in the session's shell, PowerShell on Windows (measured with 0.174.0): a line
     # that starts with a quoted path is a syntax error there, and `call` is not a command.
     assert entry["commandWindows"] == '& "${PLUGIN_ROOT}\\dist\\windows-x64\\bdxguard.exe" codex-hook'
+    # The call record: every tool (`call_log.CODEX_KINDS` picks), in the background, and no `onFailure`.
+    assert hooks["PostToolUse"] == [{"hooks": [{
+        "type": "command", "command": 'sh "${PLUGIN_ROOT}/scripts/codex.sh" codex-record',
+        "commandWindows": '& "${PLUGIN_ROOT}\\dist\\windows-x64\\bdxguard.exe" codex-record',
+        "async": True, "timeout": 20}]}]
     # Codex loads `skills/` when the manifest names none: only the undo skill, not Claude Code's.
     assert os.listdir(os.path.join(_CODEX, "skills")) == ["undo"]
     assert os.listdir(os.path.join(_CODEX, "skills", "undo")) == ["SKILL.md"]
@@ -489,6 +494,6 @@ def test_the_launcher_runs_a_build_the_plugin_carries():
     assert b"\r" not in text and max(text) < 128
     assert text.startswith(b"#!/bin/sh\n")
     assert b'exec "$r/dist/$b/bdxguard" "$s"' in text
-    assert b"  codex-start|codex-prompt) s=$1 ;;\n  *) s=codex-hook ;;\n" in text
+    assert b"  codex-start|codex-prompt|codex-record) s=$1 ;;\n  *) s=codex-hook ;;\n" in text
     for build in (b"macos-arm64", b"macos-x64", b"linux-arm64", b"linux-x64"):
         assert b"b=" + build in text

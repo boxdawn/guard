@@ -8519,7 +8519,7 @@ _MAKES_TAKE = {"touch": frozenset({"-d", "-t", "-r", "--date", "--reference"}),
 
 # `bdxguard`'s words (`packaging/guard_entry.py`). Those that write what the guard keeps: what it saw last
 # time, the call record, what it can restore.
-_BDXGUARD_WRITES = frozenset({"definitions", "record", "undo-clean"})
+_BDXGUARD_WRITES = frozenset({"definitions", "record", "codex-record", "undo-clean"})
 # The others: they read (the call record, the judgment record, what can be restored; `undo` restores what
 # the person asks for), fetch the rules, or are a hook, which reads what it is given. `policy` has its own
 # branch in `_bdxguard`.

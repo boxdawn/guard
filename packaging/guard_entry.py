@@ -28,8 +28,9 @@ if sys.argv[1:2] in (["undo"], ["undo-start"], ["undo-clean"]):
     from boxdawn_guard.undo import _cli
     sys.exit(_cli(sys.argv[1:]))
 
-if sys.argv[1:2] in (["record"], ["calls"]):
+if sys.argv[1:2] in (["record"], ["codex-record"], ["calls"]):
     # `record`: PostToolUse and PostToolUseFailure, in the background (async). No decision, no output.
+    # `codex-record`: the same from Codex's `PostToolUse`.
     from boxdawn_guard.call_log import _cli
     sys.exit(_cli(sys.argv[1:]))
 

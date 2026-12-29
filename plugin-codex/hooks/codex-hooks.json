@@ -37,6 +37,19 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${PLUGIN_ROOT}/scripts/codex.sh\" codex-record",
+            "commandWindows": "& \"${PLUGIN_ROOT}\\dist\\windows-x64\\bdxguard.exe\" codex-record",
+            "async": true,
+            "timeout": 20
+          }
+        ]
+      }
     ]
   }
 }
