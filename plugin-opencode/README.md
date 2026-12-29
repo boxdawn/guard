@@ -50,7 +50,7 @@ Measured with OpenCode 2.6.7 and 2.4.5 on Linux, with a stand-in model: the comm
 
 Since 0.4.58, after a tool call has run or failed, the plugin appends one line to `calls/YYYYMMDD.jsonl` in `.boxdawn-guard/opencode` in your home folder: when, which kind of tool and its name, an MCP server's name, whether a file tool's path is inside the project, whether the call brought text in from outside the project, whether it failed, how long a shell command took, the size of the result, and whether the result held characters a reader does not see. The command, paths, addresses, arguments and result text are not kept; of a fetched page there is a salted hash of the host. Nothing in it is sent anywhere, and a day's file more than 30 days old is deleted when the first line of a new day is written: not while the record is off or OpenCode is not used. What a line holds is in [PRIVACY.md](https://github.com/boxdawn/guard/blob/main/PRIVACY.md).
 
-It is on from the start, and nothing on the screen says so. To turn it off, make an empty file `calls-off` in that folder; delete the file to turn it on again. To see it, in a terminal, with the program of [Bring back files](#bring-back-files-opencode-2x):
+It is on from the start. OpenCode gives a plugin no place to say so on the screen when it starts; what `/boxdawn-undo` puts into the session says whether it is on, and the agent is asked to tell you. To turn it off, make an empty file `calls-off` in that folder; delete the file to turn it on again. To see it, in a terminal, with the program of [Bring back files](#bring-back-files-opencode-2x):
 
 ```
 <path>/bdxguard calls

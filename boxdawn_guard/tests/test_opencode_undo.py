@@ -87,6 +87,20 @@ def _restore_line(note):
     return next(x for x in note.splitlines() if x.startswith("Restore line: "))[len("Restore line: "):]
 
 
+def test_the_note_says_whether_the_tool_calls_are_recorded(project, monkeypatch, capsys):
+    from boxdawn_guard import call_log
+    for words in ((), ("off",), ("on",)):
+        first, second = _note(project, monkeypatch, capsys, *words).splitlines()[:2]
+        assert first.startswith("Boxdawn guard undo (put here by") and second.startswith("Tool call record: on. ")
+        assert os.path.join(_data(), call_log.LOG_DIR) in second and os.path.join(_data(), call_log.CALLS_OFF) in second
+    os.makedirs(_data(), exist_ok=True)
+    with open(os.path.join(_data(), call_log.CALLS_OFF), "w"):
+        pass
+    # What a Claude Code session that started OpenCode has set is not this record's switch.
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_CALL_LOG", "true")
+    assert _note(project, monkeypatch, capsys).splitlines()[1].startswith("Tool call record: off. ")
+
+
 # --- where -------------------------------------------------------------------------------------
 
 def test_the_data_folder_is_beside_the_rule_files(tmp_path):
