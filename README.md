@@ -146,10 +146,10 @@ File edits (`apply_patch`) are judged too, by the files they write, move and del
 Since 0.4.35.
 
 ```
-agy plugin install https://github.com/boxdawn/guard-copilot/tree/v0.4.55/antigravity
+agy plugin install https://github.com/boxdawn/guard-copilot/tree/v0.4.56/antigravity
 ```
 
-agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.55`: it replaces the installed copy. If you installed 0.4.35 to 0.4.45 on Windows, run the line again: see the [0.4.46 release notes](https://github.com/boxdawn/guard/releases/tag/v0.4.46).
+agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.56`: it replaces the installed copy. If you installed 0.4.35 to 0.4.45 on Windows, run the line again: see the [0.4.46 release notes](https://github.com/boxdawn/guard/releases/tag/v0.4.46).
 
 The same rules judge, before agy runs it:
 
@@ -537,7 +537,7 @@ What is not in the table is not held against your rules: fetched pages in Antigr
 
 `policy on --host` adds one line to that agent's own settings (`~/.gemini/config/hooks.json` for Antigravity CLI, `~/.gemini/settings.json` for Gemini CLI) and changes nothing if the guard is not installed there. `policy off --host antigravity` or `--host gemini` takes it out, and `policy` alone also says whether it is on in those two. Take the line out **before** you remove the guard from that agent: a line left behind names a program that is gone, and the calls then go on unasked. When the guard program is missing or fails, the call is refused; in Antigravity CLI, one that gives no answer within 30 seconds lets the call run. A rule's `note` is not shown in these agents, and no record is kept of what a rule refused.
 
-Tested on Linux (WSL) with stand-in models: agy 1.6.4, Gemini CLI 0.73.0, and OpenCode 2.6.7, 2.4.5 and 1.19.6. Not yet run in these agents on Windows or macOS, and we have not seen agy's approval prompt for an MCP call on a screen: with nobody there, the call was refused.
+Tested on Linux (WSL) with stand-in models: agy 1.6.4, Gemini CLI 0.73.0, and OpenCode 2.6.7, 2.4.5 and 1.19.6. On Windows, a rule that denies an MCP tool was seen to hold in agy 1.6.1 and Gemini CLI 0.73.0; a rule that asks was not tried there. The release build runs the rules in OpenCode on Windows, macOS and Linux. Not yet run in agy or Gemini CLI on macOS, and we have not seen agy's approval prompt for an MCP call on a screen: with nobody there, the call was refused.
 
 ## CI after a push
 
