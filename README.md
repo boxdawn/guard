@@ -54,12 +54,12 @@ When a command does delete files in your project, you can get them back:
 | | Where |
 |---|---|
 | **Risky commands denied or asked about**: deletes outside the project, force pushes, dropped databases, destroyed cloud resources ([what it covers](#what-it-does)) | All eight agents |
-| **[Files brought back](#bring-back-files)** after a command deleted or broke them | Every agent but OpenCode |
+| **[Files brought back](#bring-back-files)** after a command deleted or broke them | All eight agents (OpenCode from 2.x) |
 | **[Secrets kept in](#secret-files)**: a secret file read by name asks and sending one out is denied; a key about to go into git, and environment secrets about to go into an issue or a web request, are denied | All eight agents ([how each one asks](#supported-agents)) |
 | **[Files that run by themselves later](#what-it-does)** (`.bashrc`, git hooks, an MCP server list) asked about when a file tool writes them | Claude Code |
 | **[Your own rules](#your-own-rules-for-mcp-tools-and-fetched-pages)** for MCP tools and web hosts, off until you turn them on | Claude Code, Antigravity CLI, Gemini CLI, OpenCode |
-| **A notice when a session starts**: [a server or hook changed](#when-a-folders-servers-or-hooks-change), or [an instruction file holds characters you cannot see](#characters-a-reader-does-not-see-in-an-instruction-file) | Claude Code |
-| **A record on your machine**: [what was denied or asked](#deny-and-ask-record), and [every tool call](#tool-call-record), with no command, path or result text in it | Claude Code |
+| **A notice when a session starts**: [a server or hook changed](#when-a-folders-servers-or-hooks-change), or [an instruction file holds characters you cannot see](#characters-a-reader-does-not-see-in-an-instruction-file) | Claude Code; the first in Gemini CLI too |
+| **A record on your machine**: [what was denied or asked](#deny-and-ask-record), and [every tool call](#tool-call-record), with no command, path or result text in it | Claude Code; tool calls in OpenCode 2.x too |
 | **For a company**: turned on by an administrator, with one rule file for everyone (under [Install](#install)) | Claude Code |
 | **In a GitHub Actions job** (under [Install](#install)) | Claude Code, on GitHub's Linux runners |
 
