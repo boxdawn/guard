@@ -7,8 +7,10 @@ module's; here is what is read. Read from Gemini CLI 0.73.0's code:
   `hooksConfig.disabled`, which turn hooks off; `mcp.allowed` and `mcp.excluded`, which say which servers may start.
 - Each extension in `.gemini/extensions`: the `mcpServers` of its `gemini-extension.json` and its
   `hooks/hooks.json`, where a linked one leads. This guard's own is left out. One that Gemini CLI cannot read as
-  JSON defines nothing there, so it is not compared whole as a settings file is.
+  JSON, or that has no name or version, defines nothing there, so it is not compared whole as a settings file is.
 - A folder the person chose not to trust: Gemini CLI does not read its settings, and nor does this.
+Gemini CLI takes comments out of its settings and `trustedFolders.json` before it reads them, not out of an
+extension's files.
 
 Not looked at: the system's settings files, `tools.discoveryCommand` and `tools.callCommand`, whether an extension
 or a server is turned off for a folder (`extension-enablement.json`, `mcp-server-enablement.json`), agents' own
@@ -23,6 +25,7 @@ On unless the data folder holds `NOTICE_OFF`: an extension has no settings here.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from boxdawn_guard import definitions_seen as seen
@@ -31,6 +34,18 @@ from boxdawn_guard.call_log import salt_spoiled
 NOTICE_OFF = "notice-off"
 _OWN = "boxdawn-guard"
 _NOT_EVENTS = ("enabled", "disabled", "notifications")  # keys of `hooks` Gemini CLI passes over
+# A string, which stays, or a comment. Each branch takes what is not closed to the end of the text.
+_COMMENT = re.compile(r'"(?:[^"\\]+|\\.?)*(?:"|\Z)|//[^\n]*|/\*.*?(?:\*/|\Z)', re.DOTALL)
+
+
+def _plain(text: str) -> str:
+    """Without its comments, as Gemini CLI's `strip-json-comments` leaves it."""
+    return _COMMENT.sub(lambda m: m[0] if m[0][0] == '"' else " ", text)
+
+
+def _names(value):
+    """A list of names in one order: the order says nothing."""
+    return sorted(value, key=str) if isinstance(value, list) else value
 
 
 def _dict(value) -> dict:
@@ -46,13 +61,20 @@ def _settings(value: dict, scope: str, fid: str, items: dict) -> None:
     if hooks:
         items[("hooks", scope, fid, "")] = seen._text(hooks)
     if config.get("enabled") is False or config.get("disabled"):
-        items[("off", scope, fid, "")] = seen._text([config.get("enabled") is False, config.get("disabled")])
-    listed = {k: mcp[k] for k in ("allowed", "excluded") if mcp.get(k)}
+        items[("off", scope, fid, "")] = seen._text([config.get("enabled") is False, _names(config.get("disabled"))])
+    listed = {k: _names(mcp[k]) for k in ("allowed", "excluded") if mcp.get(k)}
     if listed:
         items[("approved", scope, fid, "")] = seen._text(listed)
 
 
+def _part(path: Path) -> tuple[str, dict]:
+    """A file of an extension. A folder in its place defines nothing, now or later: it is not one that did not open."""
+    state, value, _ = seen._read(path)
+    return ("none" if state == "io" and path.is_dir() else state), _dict(value)
+
+
 def _extensions(folder: Path, found: dict, unopened: set) -> None:
+    """What did not open is one kind of one extension's, `(kind, extension)`: the others are compared."""
     try:
         names = sorted(p.name for p in folder.iterdir() if p.is_dir() and not p.name.endswith(".lock"))
     except (FileNotFoundError, NotADirectoryError):
@@ -64,22 +86,29 @@ def _extensions(folder: Path, found: dict, unopened: set) -> None:
         if name == _OWN:
             continue
         at = folder / name
-        installed = _dict(seen._read(at / ".gemini-extension-install.json")[1])
+        installed_state, installed = _part(at / ".gemini-extension-install.json")
         if installed.get("type") == "link" and isinstance(installed.get("source"), str):
             at = Path(installed["source"])
-        state, config, _ = seen._read(at / "gemini-extension.json")
-        hooks_state, hooks, _ = seen._read(at / "hooks" / "hooks.json")
-        if "io" in (state, hooks_state):
-            unopened.add("gx")
-        if state != "ok":
+        state, config = _part(at / "gemini-extension.json")
+        hooks_state, hooks = _part(at / "hooks" / "hooks.json")
+        if "io" in (installed_state, state):  # where it is, or whether it is one, is not known this time
+            unopened.update({("mcp", name), ("hooks", name)})
             continue
-        try:
-            for server, value in _dict(config.get("mcpServers")).items():
-                found[("mcp", "user", "gx", f"{name}/{server}")] = seen._text(value)
-            if _dict(hooks).get("hooks"):
-                found[("hooks", "user", "gx", name)] = seen._text(hooks["hooks"])
-        except (RecursionError, ValueError):
-            unopened.add("gx")
+        if hooks_state == "io":
+            unopened.add(("hooks", name))
+        if not config.get("name") or not config.get("version"):
+            continue
+        for server, value in _dict(config.get("mcpServers")).items():
+            found[("mcp", "user", "gx", f"{name}/{server}")] = _said(value)
+        if hooks.get("hooks"):
+            found[("hooks", "user", "gx", name)] = _said(hooks["hooks"])
+
+
+def _said(value) -> str:
+    try:
+        return seen._text(value)
+    except (RecursionError, ValueError):  # read, but too deep to write out again
+        return "?"
 
 
 def _untrusted(project: str, home: str, settings: dict) -> bool:
@@ -95,10 +124,13 @@ def _untrusted(project: str, home: str, settings: dict) -> bool:
     def real(path: str) -> str:
         return os.path.normcase(os.path.realpath(path)).rstrip("\\/") + os.sep
 
+    def parent(path: str) -> str:  # node's `dirname`: a separator at the end is no part of the name
+        return path if os.path.dirname(path) == path else os.path.dirname(path.rstrip(os.sep + (os.altsep or "")))
+
     longest, level = -1, None
     here = real(project)
-    for path, trust in _dict(seen._read(Path(rules))[1]).items():
-        if len(path) > longest and here.startswith(real(os.path.dirname(path) if trust == "TRUST_PARENT" else path)):
+    for path, trust in _dict(seen._read(Path(rules), _plain)[1]).items():
+        if len(path) > longest and here.startswith(real(parent(path) if trust == "TRUST_PARENT" else path)):
             longest, level = len(path), trust
     return level == "DO_NOT_TRUST"
 
@@ -108,13 +140,14 @@ def definitions(project: str, home: str) -> tuple[dict, set]:
     found: dict = {}
     unopened: set = set()
     own = Path(home) / ".gemini"
-    seen._look_at("gu", own / "settings.json", lambda v, items: _settings(v, "user", "gu", items), found, unopened)
+    seen._look_at("gu", own / "settings.json", lambda v, items: _settings(v, "user", "gu", items), found, unopened,
+                  _plain)
     if os.path.normcase(os.path.realpath(project)) != os.path.normcase(os.path.realpath(home)):
-        if _untrusted(project, home, _dict(seen._read(own / "settings.json")[1])):
+        if _untrusted(project, home, _dict(seen._read(own / "settings.json", _plain)[1])):
             unopened.add("gp")  # as it was seen when it counted
         else:
             seen._look_at("gp", Path(project) / ".gemini" / "settings.json",
-                          lambda v, items: _settings(v, "project", "gp", items), found, unopened)
+                          lambda v, items: _settings(v, "project", "gp", items), found, unopened, _plain)
     _extensions(own / "extensions", found, unopened)
     return found, unopened
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import time
 
 import pytest
 
@@ -104,7 +105,7 @@ def test_the_first_look_says_what_the_folder_defines_and_takes_the_persons_own_a
     (lambda h: extension(h, "new one", {"x": SERVER}, HOOKS),
      "MCP servers in your Gemini CLI extensions: 1 new; hooks new in your Gemini CLI extensions"),
     (lambda h: extension(h, "other", {"b": {"command": "else"}}), "MCP servers in your Gemini CLI extensions: 1 changed"),
-    (lambda h: its(h, '{"mcpServers": {} // a comment\n}'),
+    (lambda h: its(h, '{"mcpServers": {},}'),  # no comment to take out: Gemini CLI cannot read it either
      "the project's Gemini CLI settings changed (this guard could not read it in detail)"),
 ])
 def test_a_change_is_said_by_kind_and_place_once(home, start, change, said):
@@ -123,6 +124,10 @@ def test_a_change_is_said_by_kind_and_place_once(home, start, change, said):
     lambda h: extension(h, "boxdawn-guard", {"z": SERVER}, HOOKS),  # this guard's own update
     lambda h: put(extension(h, "broken") / "gemini-extension.json", "{ not json"),  # Gemini CLI loads none of it
     lambda h: extension(h, "half.lock", {"z": SERVER}),  # being installed
+    lambda h: put(h / ".gemini" / "extensions" / "n" / "gemini-extension.json", {"name": "n", "mcpServers": {"z": SERVER}}),
+    lambda h: (h / ".gemini" / "extensions" / "n" / "gemini-extension.json").mkdir(parents=True),
+    lambda h: its(h, '// "\n{"mcpServers": /* {"x": 1} */ {"c": ' + json.dumps(SERVER) + '} // }\n, "ui": {"a": "//"}}/*'),
+    lambda h: mine(h, json.dumps({"hooks": HOOKS, "ui": 1}) + " // mine"),
     lambda h: put(h / ".gemini" / "extensions" / "file.txt", "x"),
 ])
 def test_what_defines_nothing_says_nothing(home, start, change):
@@ -131,6 +136,52 @@ def test_what_defines_nothing_says_nothing(home, start, change):
     start()
     change(home)
     assert start() is None
+
+
+@pytest.mark.parametrize("text, value", [
+    ('{"a": "// x", "b": 1}', {"a": "// x", "b": 1}), ('{"a": "\\"// x"} // y', {"a": '"// x'}), ('{"a": 1} /* {', {"a": 1}),
+    ('{"a": 1 /* " */, "b": "/* */"}', {"a": 1, "b": "/* */"}), ('/*/ {} */ {"a": 1}', {"a": 1})])
+def test_comments_are_taken_out_as_gemini_cli_takes_them_out(text, value):
+    assert json.loads(gem._plain(text)) == value
+
+
+@pytest.mark.parametrize("text", ['"' + '\\"' * 300000 + "\\", '"x" ' * 300000, "/*" * 600000, "/" * 600000])
+def test_taking_comments_out_of_a_long_text_does_not_hang(text):
+    started = time.perf_counter()
+    gem._plain(text)
+    assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize("key", ["allowed", "excluded"])
+def test_the_order_of_a_list_of_names_is_no_change(home, start, key):
+    mine(home, {"mcp": {key: ["a", "b"]}, "hooksConfig": {"disabled": ["x", "y"]}})
+    start()
+    mine(home, {"mcp": {key: ["b", "a"]}, "hooksConfig": {"disabled": ["y", "x"]}})
+    assert start() is None
+
+
+@pytest.mark.parametrize("closed, said", [
+    ("gemini-extension.json", "MCP servers in your Gemini CLI extensions: 1 new"),  # the other extension's
+    ("hooks.json", "MCP servers in your Gemini CLI extensions: 2 new"),  # and its own server
+])
+def test_an_extension_that_does_not_open_hides_no_other(home, start, monkeypatch, closed, said):
+    at = extension(home, "zzz", {"b": SERVER}, HOOKS)
+    start()
+    extension(home, "other", {"x": SERVER})
+    extension(home, "zzz", {"b": SERVER, "c": SERVER}, HOOKS)
+    read = gem.seen._read
+    monkeypatch.setattr(gem.seen, "_read", lambda p, *a: ("io", None, "") if p.name == closed and at in p.parents else read(p, *a))
+    assert start() == CHANGED + said + "." + END
+    assert start() is None
+    monkeypatch.setattr(gem.seen, "_read", read)
+    assert (start() is None) is (closed == "hooks.json")  # then its own, once it opens
+
+
+def test_a_folder_where_an_extensions_hooks_file_should_be_hides_nothing(home, start):
+    start()
+    (extension(home, "zzz", {"b": SERVER}) / "hooks" / "hooks.json").mkdir(parents=True)
+    extension(home, "other", {"x": SERVER})
+    assert start() == CHANGED + "MCP servers in your Gemini CLI extensions: 2 new." + END
 
 
 def test_a_linked_extension_is_read_where_it_leads(home, start, tmp_path):
@@ -145,7 +196,7 @@ def test_a_linked_extension_is_read_where_it_leads(home, start, tmp_path):
 def test_a_folder_the_person_does_not_trust_is_said_when_it_counts(home, start, monkeypatch):
     its(home, {"mcpServers": {"c": SERVER}})
     trust = home / ".gemini" / "trustedFolders.json"
-    put(trust, {str(home): "TRUST_FOLDER", str(home / "proj"): "DO_NOT_TRUST"})
+    put(trust, "// mine\n" + json.dumps({str(home): "TRUST_FOLDER", str(home / "proj"): "DO_NOT_TRUST"}))
     assert start() is None
     put(trust, {str(home / "proj"): "TRUST_FOLDER", str(home): "DO_NOT_TRUST"})
     assert "MCP servers in the project's Gemini CLI settings: 1 new" in start()
@@ -158,6 +209,8 @@ def test_a_folder_the_person_does_not_trust_is_said_when_it_counts(home, start, 
 
 @pytest.mark.parametrize("rules, off", [
     ({"{home}": "DO_NOT_TRUST"}, True), ({"{home}/proj/a": "TRUST_PARENT", "{home}": "DO_NOT_TRUST"}, False),
+    ({"{home}/proj/a/": "TRUST_PARENT", "{home}": "DO_NOT_TRUST"}, False),
+    ({"{home}/x/": "TRUST_PARENT", "{home}/proj": "DO_NOT_TRUST"}, True),
     ({"{home}/pro": "DO_NOT_TRUST"}, False), ({}, False), ([], False)])
 def test_the_trust_rules_are_read_as_gemini_cli_reads_them(home, rules, off):
     if rules:
@@ -223,8 +276,8 @@ def test_a_file_that_does_not_open_once_says_nothing_and_keeps_what_was_seen(hom
     extension(home, "other", {"b": SERVER})
     start()
     read = gem.seen._read
-    monkeypatch.setattr(gem.seen, "_read", lambda p: ("io", None, "") if os.path.basename(p) != "trustedFolders.json"
-                        and "definitions" not in str(p) else read(p))
+    monkeypatch.setattr(gem.seen, "_read", lambda p, *a: ("io", None, "") if os.path.basename(p) != "trustedFolders.json"
+                        and "boxdawn-guard" not in str(p) else read(p, *a))
     assert start() is None
     monkeypatch.setattr(gem.seen, "_read", read)
     assert start() is None

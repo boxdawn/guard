@@ -79,9 +79,9 @@ def enabled() -> bool:
     return (os.environ.get("CLAUDE_PLUGIN_OPTION_CHANGE_NOTICE") or "").lower() not in ("false", "0", "no")
 
 
-def _read(path: Path) -> tuple[str, object, str]:
+def _read(path: Path, plain=None) -> tuple[str, object, str]:
     """(`none`: no such file; `io`: it could not be opened; `raw`: it is not a JSON object this guard can
-    read; `ok`), the object, and the hash of the file's bytes."""
+    read; `ok`), the object, and the hash of the file's bytes. `plain`: makes JSON of a text that is not."""
     try:
         raw = path.read_bytes()
     except (FileNotFoundError, NotADirectoryError):
@@ -90,7 +90,13 @@ def _read(path: Path) -> tuple[str, object, str]:
         return "io", None, ""
     digest = hashlib.sha256(raw).hexdigest()
     try:
-        value = json.loads(raw.decode("utf-8-sig"))
+        text = raw.decode("utf-8-sig")
+        try:
+            value = json.loads(text)
+        except ValueError:
+            if plain is None:
+                raise
+            value = json.loads(plain(text))
     except (ValueError, RecursionError):
         return "raw", None, digest
     return ("ok", value, digest) if isinstance(value, dict) else ("raw", None, digest)
@@ -126,9 +132,10 @@ def _settings(value: dict, scope: str, fid: str, items: dict) -> None:
     _approved(value, scope, fid, items)
 
 
-def _look_at(fid: str, path: Path, take, found: dict, unopened: set) -> None:
-    """Put in `found` what the file at `path` defines, as `take` reads it, or in `unopened` that it did not open."""
-    state, value, digest = _read(path)
+def _look_at(fid: str, path: Path, take, found: dict, unopened: set, plain=None) -> None:
+    """Put in `found` what the file at `path` defines, as `take` reads it, or in `unopened` that it did not open.
+    `plain`: see `_read`."""
+    state, value, digest = _read(path, plain)
     if state == "none":
         return
     if state == "io":
@@ -176,8 +183,14 @@ def _hash(salted: bytes, *parts: str) -> str:
 
 
 def _hashed(found: dict, salted: bytes, scopes: tuple[str, ...]) -> dict[str, dict]:
-    return {_hash(salted, kind, scope, fid, name): {"k": kind, "s": scope, "f": fid, "h": _hash(salted, text)}
-            for (kind, scope, fid, name), text in found.items() if scope in scopes}
+    hashed = {}
+    for (kind, scope, fid, name), text in found.items():
+        if scope in scopes:
+            item = hashed[_hash(salted, kind, scope, fid, name)] = {"k": kind, "s": scope, "f": fid,
+                                                                    "h": _hash(salted, text)}
+            if fid == "gx":  # many files under one name: which one it is from
+                item["x"] = _hash(salted, kind, name.split("/")[0])
+    return hashed
 
 
 def _read_state(path: Path, check: str) -> tuple[dict | None, bool]:
@@ -245,6 +258,7 @@ def look(data_dir: str, project: str, config_dir: str = "", config_file: str = "
         return None
     check = _hash(salted, "check")
     found, unopened = read() if read else definitions(project, config_dir, config_file)
+    closed = {_hash(salted, *one) for one in unopened if isinstance(one, tuple)}  # (kind, extension)
     folder = Path(data_dir) / STATE_DIR
     first: dict = {}
     changed: dict = {}
@@ -257,7 +271,7 @@ def look(data_dir: str, project: str, config_dir: str = "", config_file: str = "
         new = _hashed(found, salted, scopes)
         if old is not None:  # a file that could not be opened this time: as it was
             new = {**{k: v for k, v in new.items() if v["f"] not in unopened},
-                   **{k: v for k, v in old.items() if v["f"] in unopened}}
+                   **{k: v for k, v in old.items() if v["f"] in unopened or v.get("x") in closed}}
         if other_salt:
             resalted = True
         elif old is None:
