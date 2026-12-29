@@ -93,7 +93,7 @@ _PLAIN = r"""[^\s"'$`;&|<>(){}=*?\[\]]"""            # outside quotes
 _QUOTED = r"""[^"'$`;&|<>(){}=*?\[\]\r\n]"""          # inside quotes: spaces are part of the path
 _BDX = r"""bdxguard(?:\.exe)?"""
 _PROGRAM = (rf"""(?:"(?:{_QUOTED}*[\\/])?{_BDX}"|'(?:{_QUOTED}*[\\/])?{_BDX}'|(?:{_PLAIN}*[\\/])?{_BDX})""")
-_WORD = r"""(?:"[^"$`\r\n{}]*"|'[^'\r\n{}]*'|[^\s"'$`;&|<>(){}]+)"""
+_WORD = rf"""(?:{copilot_hook.DOUBLE_WORD}|'[^{copilot_hook.PS_QUOTES}\r\n{{}}]*'|{copilot_hook.BARE_WORD})"""
 _UNDO_ONLY = re.compile(rf"(?i)[ \t]*(?:&[ \t]*)?{_PROGRAM}[ \t]+undo[ \t]+(?:list(?:[ \t]+{_WORD})?|"
                         rf"restore[ \t]+[0-9]+(?:[ \t]+{_WORD})?(?:[ \t]+(?:--all|--(?:[ \t]+{_WORD})+))?)[ \t]*")
 

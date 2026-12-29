@@ -253,18 +253,23 @@ def main(deadline: float | None = None) -> int:
 
 
 # PowerShell reads the curly single quotes as `'` too: one ends the word, two in a row are one.
-_PS_QUOTES = "'‘’‚‛"
+PS_QUOTES = "'‘’‚‛"
 # A word as `_quoted` writes it.
-_QUOTED_WORD = (rf"'(?:[^{_PS_QUOTES}\r\n]|[{_PS_QUOTES}]{{2}})*'" if os.name == "nt" else
+_QUOTED_WORD = (rf"'(?:[^{PS_QUOTES}\r\n]|[{PS_QUOTES}]{{2}})*'" if os.name == "nt" else
                 r"'[^'\r\n]*'(?:\\''[^'\r\n]*')*")
+# A word in double quotes, and one in none, which no shell the line may be meant for ends sooner, with another
+# command after it: PowerShell reads the curly quotes as quotes too, and after `--%` single quotes quote
+# nothing; in Bash `\"` does not end the word.
+DOUBLE_WORD = r""""[^"“”„$`\r\n{}]*(?<!\\)\""""
+BARE_WORD = rf"""[^\s"“”„{PS_QUOTES}$`;&|<>(){{}}%]+"""
 # What may stand after the project on a restore line: `--all`, or `--` and names (as in `command_hook._WORD`).
-RESTORE_END = rf"""(?:[ \t]+(?:--all|--(?:[ \t]+(?:{_QUOTED_WORD}|"[^"$`\r\n{{}}]*"|[^\s"'$`;&|<>(){{}}]+))+))?"""
+RESTORE_END = rf"""(?:[ \t]+(?:--all|--(?:[ \t]+(?:{_QUOTED_WORD}|{DOUBLE_WORD}|{BARE_WORD}))+))?"""
 
 
 def _quoted(path: str) -> str:
     """In single quotes, inside which neither PowerShell nor a POSIX shell expands anything."""
     if os.name == "nt":
-        return "'" + "".join(c * 2 if c in _PS_QUOTES else c for c in path) + "'"
+        return "'" + "".join(c * 2 if c in PS_QUOTES else c for c in path) + "'"
     return "'" + path.replace("'", "'\\''") + "'"
 
 

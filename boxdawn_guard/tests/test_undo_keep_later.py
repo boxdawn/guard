@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 
@@ -146,15 +147,44 @@ def test_a_project_of_one_file_that_stays(tmp_path, project, monkeypatch, capsys
     assert code == 1 and "Nothing was put back" in said and _kept(said) == [f"a.txt. {ADD_ALL}"], said
 
 
-def test_many_files_that_stay_are_counted(project, capsys):
-    for i in range(14):
+def test_many_files_that_stay_are_named_up_to_fifty(project, capsys):
+    """The list to look at before `--all`."""
+    for i in range(54):
         _write(project, f"many/{i:02d}.txt", b"then")
     _take(project, "one")
     _take(project, "two")
-    for i in range(14):
+    for i in range(54):
         _write(project, f"many/{i:02d}.txt", b"later")
     _, said = _restore(capsys, 1, project)
-    assert _kept(said) == [", ".join(f"many/{i:02d}.txt" for i in range(10)) + f" and 4 more. {ADD_ALL}"]
+    assert _kept(said) == [", ".join(f"many/{i:02d}.txt" for i in range(50)) + f" and 4 more. {ADD_ALL}"]
+
+
+@pytest.mark.parametrize("row, unsure", [({"unreadable": ["held.txt"]}, ["held.txt"]), ({"too_large": ["held.txt"]}, ["held.txt"]),
+                                         ({"unreadable": ["other.txt"]}, []),
+                                         ({"unreadable": ["other.txt"], "unreadable_more": 1}, ["held.txt", "made.txt"])])
+def test_a_file_the_next_snapshot_could_not_save_is_not_said_to_have_changed_later(project, capsys, row, unsure):
+    """What the command did to it is not known. Of names the row only counts, any file missing there may be one."""
+    for name in ("held", "made", "edited"):
+        _write(project, f"{name}.txt", b"then")
+    _take(project, "one")
+    for name in ("held", "made"):
+        os.remove(os.path.join(project, f"{name}.txt"))
+    _take(project, "two")  # as when another program held `held.txt`: not in it
+    store = _store(project)
+    with open(store.log, encoding="utf-8") as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+    rows[-1].update(row)
+    with open(store.log, "w", encoding="utf-8") as f:
+        f.writelines(json.dumps(r) + "\n" for r in rows)
+    for name in ("held", "made", "edited"):
+        _write(project, f"{name}.txt", b"now")
+    code, said = _restore(capsys, 1, project)
+    assert code == 0 and [_read(project, f"{n}.txt") for n in ("held", "made", "edited")] == [b"now"] * 3
+    later = [f"{n}.txt" for n in ("edited", "held", "made") if f"{n}.txt" not in unsure]
+    assert _kept(said) == [f"{', '.join(later)}. {ADD_ALL}"], said
+    assert (f"  left as it is, could not be saved in the snapshot after that command, so whether it changed later is not "
+            f"known: {', '.join(unsure)}. {ADD_ALL}" in said.splitlines()) == bool(unsure), said
+    assert _restore(capsys, 1, project, "--all")[0] == 0 and _read(project, "held.txt") == b"then"
 
 
 # -- some files only ------------------------------------------------------------------------------
@@ -243,6 +273,25 @@ def test_the_new_lines_are_the_guards_own(project, line):
     assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
     command_hook._snapshot_before(payload, out)
     assert len(_store(project).rows()) == 1  # the restore takes its own, first
+
+
+# What stands after `undo restore 1` in lines a shell reads as two commands (each run in PowerShell 5.1 or Git Bash).
+_TWO = ['"/p" -- "no\u201d; del a; \u201c"', '"/p" -- "no\u201e; del a; \u201e"', "'/p' -- 'no\u2019; del a; \u2018'",
+        '"/p\u201d; del a; \u201c"', "\"/p\" -- --% 'no|del a #'", "--% -- 'no|del a #'", '"/p" -- "a\\" "b; rm a #"',
+        '"/p\\" -- "b; rm a #"']
+
+
+@pytest.mark.parametrize("end", _TWO)
+def test_a_line_with_another_command_in_it_gets_its_snapshot(project, end):
+    line = f'& "{_EXE}" undo restore 1 {end}'
+    assert not command_hook._UNDO_ONLY.fullmatch(line) and not command_hook._UNDO_ONLY.fullmatch(line[2:])
+    if end[1:4] == "/p" + end[0]:  # the other hosts' line has the project as the guard wrote it
+        assert not re.fullmatch(copilot_hook.RESTORE_END, end[4:])
+    _take(project)
+    _write(project, "a", b"work")
+    payload = _payload(project, line, "PowerShell")
+    command_hook._snapshot_before(payload, {"hookSpecificOutput": {"permissionDecision": "ask"}})
+    assert len(_store(project).snapshots()) == 2
 
 
 @pytest.mark.parametrize("word", ["'a'", '"a"', "a", "'a b'"])
