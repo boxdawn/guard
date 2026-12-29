@@ -55,13 +55,14 @@ _STARTS = re.compile(r"(?:^|;)(?:[\s(]|--[^\n]*\n)*(?:drop|truncate|delete|alter
 _DEEPEST = 16
 
 _SAID = {
-    DELETES: ("by its name, `{tool}` of the connected server `{server}` deletes, removes or ends something, and this "
-              "guard makes no copy before it to bring back",
-              "연결된 서버 `{server}` 의 `{tool}` 은 이름으로 보아 무언가를 지우거나 없애거나 끝냅니다. 차단기는 그 전에 "
-              "되살릴 사본을 만들지 않습니다"),
-    STATEMENT: ("`{tool}` of the connected server `{server}` runs a statement that deletes data, and this guard has no "
-                "copy to bring back",
-                "연결된 서버 `{server}` 의 `{tool}` 이 데이터를 지우는 문장을 실행합니다. 차단기가 되살릴 사본이 없습니다"),
+    DELETES: ("`{tool}` of the connected server `{server}` deletes or ends something, going by its name, and the guard "
+              "makes no copy of it first",
+              "연결된 서버 `{server}` 의 도구 `{tool}`: 이름으로 보아 무언가를 지우거나 끝냅니다. 차단기는 그 전에 사본을 "
+              "만들지 않습니다"),
+    STATEMENT: ("`{tool}` of the connected server `{server}` runs a statement that deletes data, and the guard makes "
+                "no copy of it first",
+                "연결된 서버 `{server}` 의 도구 `{tool}`: 데이터를 지우는 문장을 실행합니다. 차단기는 그 전에 사본을 "
+                "만들지 않습니다"),
 }
 
 
@@ -151,7 +152,7 @@ def answer(payload, *, env=None):
     if met is None:
         return None
     from boxdawn_guard import policy_hook
-    from boxdawn_guard.settings_paths import NEVER_ASK_TOLD, UNATTENDED_MODES
+    from boxdawn_guard.settings_paths import UNATTENDED_MODES
     rule, server, tool = met
     korean = policy_hook._korean(env)
     said = [_SAID[rule][korean].format(server=policy_hook._plain(server), tool=policy_hook._plain(tool))]
@@ -161,7 +162,7 @@ def answer(payload, *, env=None):
         said.append(policy_hook._NOBODY_KO if korean else policy_hook.NOBODY)
     elif (env.get("CLAUDE_PLUGIN_OPTION_NEVER_ASK") or "").lower() in ("true", "1", "yes"):
         decision, escalated = "deny", True
-        said.append(policy_hook._TOLD_KO if korean else NEVER_ASK_TOLD)
+        said.append(policy_hook._TOLD_KO if korean else policy_hook.TOLD)
     policy_hook._record(env, "mcp", decision, ((rule, "ask"),), escalated)
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
                                    "permissionDecisionReason": "Boxdawn guard: " + "; ".join(said)}}

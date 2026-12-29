@@ -302,7 +302,7 @@ def show(data_dir: str | None) -> str:
     out += ["", f"Last {min(_LAST, len(lines))}:"]
     for line in lines[-_LAST:]:
         rules = ", ".join(dict.fromkeys(f["rule"] for f in line["findings"])) or "-"
-        unattended = "  (nobody there to approve)" if line["escalated"] else ""
+        unattended = "  (an ask, refused: nobody there, or `never_ask`)" if line["escalated"] else ""
         out.append(f"  {_when(line['t'])}  {line['decision']:<4}  {line['tool']:<10}  {rules}{unattended}")
     out += ["", *_share(lines)]
     return "\n".join(out) + "\n"
