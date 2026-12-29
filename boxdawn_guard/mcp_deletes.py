@@ -1,7 +1,8 @@
 """A connected server's tool (MCP) that deletes something, asked about with no rule file, in Claude Code:
 `bdxguard mcp-hook` as a `PreToolUse` hook of the plugin.
 
-What such a tool deletes is on the server's side: the guard has no copy of it and cannot bring it back.
+The guard makes no copy before such a call and cannot bring back what it deletes: most of these servers keep
+their things elsewhere, and one that works on this machine (Docker, files) is not known from its name.
 
 - By the tool's own name: a word of it says that something is deleted (`delete_project`, `drop-database`,
   `pods_delete`, `API-delete-a-block`). A name that only reads (`list_delete_requests`), a browser's tools
@@ -12,7 +13,8 @@ What such a tool deletes is on the server's side: the guard has no copy of it an
 
 A name is what the server says of its tool: one with a harmless name can delete, and is not seen. Sending,
 posting and sharing are not asked about: that is what many of these servers are for, and a rule file
-(`tool_policy`) can name them. A word such as `remove` (a label, a reaction) is left out for the same reason.
+(`tool_policy`) can name them. `remove` (a label, a reaction) counts only for a thing that holds others
+(`remove_volume`), and not where something is taken from it (`remove_user_from_project`).
 
 The hook's matcher holds every name this module may ask about, and few others: a call whose name it does
 not fit starts no program. The line has no `onFailure`: with the program gone the calls go on.
@@ -28,7 +30,9 @@ import sys
 
 HOOK_ARG = "mcp-hook"
 MATCHER = ("mcp__.*(?:[Dd]elete|DELETE|[Dd]estroy|[Dd]rop|[Pp]urge|[Tt]runcate|[Ww]ipe|[Ee]rase|[Tt]erminate|"
-           "[Uu]ninstall|[Ff]lush|[Rr]eset|[Ss]ql|SQL|[Qq]uery|[Mm]igration).*")
+           "[Uu]ninstall|[Ff]lush|[Rr]eset|[Ss]ql|SQL|[Qq]uery|[Mm]igration|"
+           "(?:[Rr]emove|[Ee]mpty).*(?:[Vv]olume|[Cc]ontainer|[Dd]atabase|[Dd]b|[Bb]ucket|[Tt]able|[Ss]chema|"
+           "[Pp]roject|[Rr]epo|[Cc]luster|[Nn]amespace)).*")
 DELETES, STATEMENT = "mcp.deletes", "mcp.statement"
 
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
@@ -36,19 +40,22 @@ _TAKES = frozenset({"delete", "destroy", "drop", "purge", "truncate", "wipe", "e
                     "flushall", "flushdb"})
 _READS = frozenset({"get", "list", "read", "search", "describe", "show", "find", "check", "preview", "count"})
 _RESET = frozenset({"branch", "database", "db", "schema", "project", "parent"})  # `reset_branch`, `reset_from_parent`
+_HOLDS = re.compile(r"(?:volume|container|database|db|bucket|table|schema|project|repo|cluster|namespace)s?|repositor(?:y|ies)")
 
 # A quoted text, whole; a quoted name, whole; a comment to the end of its line.
 _QUIET = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|--(?=\s|$)[^\n]*")
-# With one of these, where a quoted text ends depends on the database, or a quoted text may be run.
-_NOT_SURE = re.compile(r"[\\#$`\[]|/\*|\b(?:exec|execute|prepare|do)\b", re.IGNORECASE)
+# With one of these outside a quoted text and a comment, where the next quoted text ends depends on the database, or
+# a quoted text may be run. Inside one they are only text; a backslash is not sure there either.
+_NOT_SURE = re.compile(r"[#$`\[]|/\*|--\S|\b(?:exec|execute|prepare|do)\b", re.IGNORECASE)
 _STARTS = re.compile(r"(?:^|;)(?:[\s(]|--[^\n]*\n)*(?:drop|truncate|delete|alter|with|begin|explain|do|exec|execute|"
                      r"flushall|flushdb)\b", re.IGNORECASE)
 _DEEPEST = 16
 
 _SAID = {
-    DELETES: ("`{tool}` of the connected server `{server}` deletes something on the server's side, where this guard "
-              "has no copy to bring back",
-              "연결된 서버 `{server}` 의 `{tool}` 은 서버 쪽의 것을 지웁니다. 거기엔 차단기가 되살릴 사본이 없습니다"),
+    DELETES: ("by its name, `{tool}` of the connected server `{server}` deletes, removes or ends something, and this "
+              "guard makes no copy before it to bring back",
+              "연결된 서버 `{server}` 의 `{tool}` 은 이름으로 보아 무언가를 지우거나 없애거나 끝냅니다. 차단기는 그 전에 "
+              "되살릴 사본을 만들지 않습니다"),
     STATEMENT: ("`{tool}` of the connected server `{server}` runs a statement that deletes data, and this guard has no "
                 "copy to bring back",
                 "연결된 서버 `{server}` 의 `{tool}` 이 데이터를 지우는 문장을 실행합니다. 차단기가 되살릴 사본이 없습니다"),
@@ -69,7 +76,8 @@ def deletes(tool: str) -> bool:
     said = words(tool)
     if not said or said[0] == "browser" or "drag" in said:
         return False
-    at = [i for i, w in enumerate(said) if w in _TAKES or w == "reset" and _RESET & set(said[i + 1:])]
+    at = [i for i, w in enumerate(said) if w in _TAKES or w == "reset" and _RESET & set(said[i + 1:])
+          or w in ("remove", "empty") and said[i + 1:] and _HOLDS.fullmatch(said[-1]) and "from" not in said]
     if not at or said[at[0]] == "purge" and {"cache", "caches"} & set(said):
         return False
     return not (_READS & set(said[:at[0]]) and "and" not in said[:at[0]])
@@ -85,7 +93,7 @@ def _texts(value, depth: int = 0) -> list[str]:
 
 def _statement(text: str) -> str:
     """The text with its quoted texts emptied and its comments out, where it is sure what those are."""
-    if not _NOT_SURE.search(text):
+    if "\\" not in text and not _NOT_SURE.search(_QUIET.sub(" ", text)):
         text = _QUIET.sub(lambda m: "''" if m[0][0] == "'" else " " if m[0][0] == "-" else m[0], text)
     return re.sub(r"(?i)\btruncate\(", "(", text)  # the function on a number, not the statement
 
@@ -99,7 +107,7 @@ def _uncommented(text: str) -> str:
 def deletes_data(tool: str, tool_input) -> bool:
     """Whether a tool whose name says it runs a statement is given one that deletes."""
     said = set(words(tool))
-    sure = bool(said & {"sql", "migration", "migrations"})
+    sure = any(w.endswith("sql") or w in ("migration", "migrations") for w in said)  # `pg_psql`, `mysql_query`
     if not sure and "query" not in said:
         return False
     texts = [_statement(t) for t in _texts(tool_input)]

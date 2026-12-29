@@ -29,11 +29,13 @@ DELETING = ["neon__delete_project", "neon__delete_storage_objects_by_prefix", "n
             "mongodb__drop-database", "mongodb__delete-many", "mongodb__atlas-local-delete-deployment",
             "kubernetes__pods_delete", "kubernetes__helm_uninstall", "github__delete_file", "notion__API-delete-a-block",
             "x__deleteProject", "x__DeleteProject", "x__DELETE_ROW", "x__terminate_instance", "redis__flushall",
+            "docker__remove_volume", "docker__remove_container", "x__removeDatabase", "x__remove_repositories", "s3__empty_bucket",
             "x__get_and_delete", "x__purge_queue", "x__batch_delete_users", "claude_ai_Google_Calendar__delete_event"]
 OTHER = ["x__list_delete_requests", "x__get_delete_policy", "x__list_deleted_files", "x__undelete_file",
          "playwright__browser_cookie_delete", "playwright__browser_drop", "x__drag_and_drop", "x__dropdown_select",
          "cloudflare__purge_cache", "slack__reactions_remove", "github__create_pull_request", "github__add_issue_comment",
-         "gmail__send_message", "gmail__trash_message", "x__reset_password_email", "x__model_info", "x__reset"]
+         "gmail__send_message", "gmail__trash_message", "x__reset_password_email", "x__model_info", "x__reset",
+         "x__remove_user_from_project", "x__remove_project_member", "x__remove_label", "x__remove", "x__empty_state"]
 
 
 @pytest.mark.parametrize("name", DELETING)
@@ -52,7 +54,9 @@ def test_other_names_get_no_answer(name):
     "ALTER TABLE a ADD b int; drop index i", "DO $$ BEGIN EXECUTE 'DROP TABLE users'; END $$",
     # where a quoted text ends is not sure: read as it is written
     r"SELECT 'a\' ; DROP TABLE users; -- '", "SELECT 1 # don't\n; DROP TABLE users; -- '", "SELECT 5--1; DROP TABLE users",
-    "SELECT $$don't$$; DROP TABLE users; SELECT 'x'",
+    "SELECT $$don't$$; DROP TABLE users; SELECT 'x'", "--don't\nDROP TABLE users; SELECT 'x'",
+    # a mark inside a quoted text is only text, and what comes after the text is read
+    "SELECT '/*'; DROP TABLE users; SELECT '*/'", "SELECT 'a # b [ $'; DROP TABLE users", "EXECUTE('DROP TABLE users')",
 ])
 def test_a_statement_that_deletes_is_asked_about(statement):
     for name in ("mcp__supabase__execute_sql", "mcp__neon__run_sql", "mcp__supabase__apply_migration", "mcp__pg__query"):
@@ -63,11 +67,18 @@ def test_a_statement_that_deletes_is_asked_about(statement):
 @pytest.mark.parametrize("statement", [
     "SELECT * FROM users", "DELETE FROM users WHERE id = 1", "UPDATE users SET a = 1 WHERE id = 2", "CREATE TABLE a (id int)",
     "SELECT 'drop table x'", "SELECT 1 -- drop table x later", "INSERT INTO log VALUES ('it''s time to drop table x')",
-    "SELECT TRUNCATE(price, 2) FROM items", "SELECT count(*) FROM deleted_users",
+    "COMMENT ON TABLE t IS 'do not drop table t'", "INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET a = 1",
+    "SELECT 'costs $5 # [x] /* to drop table t'", "SELECT TRUNCATE(price, 2) FROM items", "SELECT count(*) FROM deleted_users",
 ])
 def test_an_ordinary_statement_gets_no_answer(statement):
     for name in ("mcp__supabase__execute_sql", "mcp__pg__query"):
         assert said(call(name, query=statement)) is None, name
+
+
+def test_a_database_clients_name_is_sure_to_run_a_statement():
+    for name in ("mcp__heroku__pg_psql", "mcp__mysql__mysql_query", "mcp__x__postgresql_run"):
+        assert said(call(name, command="# note\nDROP TABLE users")) == "ask", name
+        assert said(call(name, command="SELECT 1")) is None, name
 
 
 def test_a_question_in_words_is_no_statement():
@@ -93,7 +104,7 @@ def test_the_reason_names_the_tool_and_not_what_it_was_given():
         "hookSpecificOutput"]["permissionDecisionReason"]
     assert "`execute_sql`" in reason and "`supabase`" in reason and "secret_plans" not in reason
     korean = mcp_deletes.answer(call("mcp__neon__delete_project"), env={"CLAUDE_PLUGIN_OPTION_LANGUAGE": "한국어"})
-    assert "서버 쪽" in korean["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "사본을 만들지 않습니다" in korean["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def test_the_servers_own_name_cuts_the_name():
@@ -114,7 +125,7 @@ def test_the_plugins_line_starts_the_program_for_these_names_and_does_not_block(
     assert entry["matcher"] == mcp_deletes.MATCHER and "onFailure" not in entry["hooks"][0]
     fits = re.compile(entry["matcher"]).fullmatch
     for name in DELETING + ["supabase__execute_sql", "neon__run_sql_transaction", "supabase__apply_migration", "pg__query",
-                            "heroku__pg_query", "x__runSQL"]:
+                            "heroku__pg_query", "heroku__pg_psql", "x__runSQL"]:
         assert fits("mcp__" + name), name
     for name in ("Bash", "Read", "mcp__claude-in-chrome__computer", "mcp__claude-in-chrome__browser_batch",
                  "mcp__github__create_pull_request", "mcp__claude_ai_Gmail__send_message"):

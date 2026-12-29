@@ -506,12 +506,12 @@ Not looked at: a `CLAUDE.md` in a folder above or below the project's, a file on
 
 ## MCP tools that delete
 
-In Claude Code the guard asks before a call to a connected server's tool that deletes something, because that is on the server's side and the guard has no copy to bring back. It goes by two things:
+In Claude Code the guard asks before a call to a connected server's tool that deletes something, because the guard makes no copy before such a call and cannot bring back what it deletes. It goes by two things:
 
-- **The tool's name**, when a word of it says so: delete, destroy, drop, purge, truncate, wipe, erase, terminate, uninstall (`delete_project`, `drop-database`, `pods_delete`), and a reset of a branch, database, schema or project. A name that only reads (`list_delete_requests`), a browser's tools and the purge of a cache are left out.
+- **The tool's name**, when a word of it says so: delete, destroy, drop, purge, truncate, wipe, erase, terminate, uninstall (`delete_project`, `drop-database`, `pods_delete`), a reset of a branch, database, schema or project, and `remove` or `empty` of a thing that holds others (`remove_volume`, `empty_bucket`). A name that only reads (`list_delete_requests`), a browser's tools and the purge of a cache are left out.
 - **The statement**, when the name says the tool runs one (`execute_sql`, `apply_migration`, `query`): `DROP TABLE` and the like, `TRUNCATE`, `DELETE` without `WHERE`. In a shell command these are denied; here they are asked about.
 
-With nobody there to answer (`bypassPermissions`, `dontAsk`), or with `never_ask` on, the call is refused. It is on unless you turn it off: `mcp_deletes` in `/plugin`. The guard's program starts only for a tool whose name has one of these words or says that it runs a statement. Such a call, a `SELECT` too, took about 0.3 seconds more on the Windows machine we measured on; other MCP calls do not wait for this.
+With nobody there to answer (`bypassPermissions`, `dontAsk`), or with `never_ask` on, the call is refused; a small one too, such as a mail server's `delete_draft`. It is on unless you turn it off: `mcp_deletes` in `/plugin`, for every tool at once; one tool cannot be let through on its own. The guard's program starts only for a tool whose name has one of these words or says that it runs a statement. Such a call, a `SELECT` too, took about 0.3 seconds more on the Windows machine we measured on; other MCP calls do not wait for this.
 
 What it does not see: a tool that deletes under another name, a program in a browser's or a shell-like tool, and what a statement's own functions do. Sending, posting and sharing are not asked about; a rule file of yours can name them ([below](#your-own-rules-for-mcp-tools-and-fetched-pages)). Not in the other agents.
 
