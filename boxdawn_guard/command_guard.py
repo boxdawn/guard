@@ -6160,9 +6160,10 @@ class _Judge:
             self.flag("ask", "disk.erase", f"`{name}` makes a new file system on a disk, erasing what it held")
             return
 
-        handler = _HANDLERS.get(name)
+        tool = name[:-4] if name.lower().endswith(".cmd") else name  # `gcloud.cmd`, `az.cmd`: what they are on Windows
+        handler = _HANDLERS.get(tool)
         if handler is not None:
-            handler(self, name, args, depth)
+            handler(self, tool, args, depth)
         elif name in r.db_clients:
             self._db(name, args)
             if stdin_fed and not any(a in r.db_code_flags or a in r.db_file_flags for a in args):
