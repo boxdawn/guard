@@ -49,7 +49,7 @@ def main(dist: str, out: str) -> int:
             f.write("\n")
     dst = os.path.join(out, name.split("/")[-1])
     os.makedirs(dst)
-    for file in ("index.js", "package.json", "README.md"):
+    for file in ("index.js", "calls.js", "package.json", "README.md"):
         shutil.copy(os.path.join(HERE, file), dst)
     for f in licence:
         shutil.copy(f, dst)

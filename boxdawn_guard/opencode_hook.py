@@ -537,6 +537,17 @@ def start_main() -> int:
     return 0
 
 
+def _calls_line(data: str) -> str:
+    """Whether the plugin keeps its record of tool calls (`plugin-opencode/calls.js`), and what turns it off or on:
+    OpenCode has no place where a plugin can say so to the person, so the undo command's note does."""
+    from boxdawn_guard.call_log import CALLS_OFF, LOG_DIR
+    off = os.path.join(data, CALLS_OFF)
+    if os.path.exists(off):
+        return f"Tool call record: off. Deleting the file {off} turns it on."
+    return (f"Tool call record: on. Which tool ran, when and whether it failed is kept in {os.path.join(data, LOG_DIR)} on this "
+            f"machine, with no command, path, address or result text. An empty file {off} turns it off.")
+
+
 def undo_main(argv: list[str]) -> int:
     """`opencode-undo [off|on]`, run in the project's folder: the snapshot list and the line that puts one back,
     or snapshots turned off or on (`copilot_hook._undo_note`)."""
@@ -547,5 +558,6 @@ def undo_main(argv: list[str]) -> int:
     from boxdawn_guard.copilot_hook import _undo_note
     note = _undo_note({"cwd": os.getcwd()}, word, "OpenCode", "/boxdawn-undo", program=_program(),
                       by="the guard's `/boxdawn-undo` command")
-    sys.stdout.write(note + "\n")
+    head, _, rest = note.partition("\n")
+    sys.stdout.write("\n".join([head, _calls_line(data_dir()), rest]) + "\n")
     return 0

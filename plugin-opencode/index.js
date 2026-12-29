@@ -37,6 +37,7 @@ import { spawn } from "node:child_process"
 import { accessSync, chmodSync, constants, statSync } from "node:fs"
 import { createRequire } from "node:module"
 import path from "node:path"
+import { record } from "./calls.js"
 
 const SCOPE = "@boxdawn"
 const NAME = "oc"
@@ -235,6 +236,7 @@ const UNDO_GUIDE = [
   "1. Each numbered row is the project as it was just before the command shown on it. `NO SNAPSHOT` rows are commands that ran without one. Show the person the rows that matter, in their language, and say which one you would pick and why.",
   "2. Ask the person which number to go back to.",
   "3. Do not run the restore line yourself: the guard refuses it from the agent. Give the person the restore line from the note, with their number in place of `<n>`, to type themselves in a terminal. Going back takes a snapshot of the state just before, so it can be undone too.",
+  "Tell the person in one sentence what the note's `Tool call record` line says. Only the person makes or deletes the file it names.",
   `If the note says snapshots were turned off or on, or that there are none, say so plainly and stop. Only the person turns them off or on, with \`/${UNDO_COMMAND} off\` and \`/${UNDO_COMMAND} on\`. A row that says its command was run outside the project has none of that folder's files: going back does not bring them back; say so. Snapshots cover files inside the project folder only, not its .git folder, node_modules and similar folders, files over 50 MB, databases or anything outside the folder.`,
 ].join("\n")
 
@@ -350,6 +352,15 @@ async function setup(ctx) {
     }
     throw new Error("Boxdawn guard: could not read its own answer; refusing")
   })
+
+  // The record of the calls (calls.js): after a call, and never a reason for one to fail.
+  try {
+    await ctx.tool.hook("execute.after", async (ev) => {
+      try {
+        record(ev, { project: base(), server: serverTool(ev) })
+      } catch {}
+    })
+  } catch {}
 
   await ctx.permission.hook("evaluate", async (ev) => {
     const meta = ev.metadata || {}

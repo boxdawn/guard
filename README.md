@@ -464,6 +464,8 @@ The guard's messages are in English, or in Korean when Korean is this machine's 
 
 To take the lines themselves elsewhere, `bdxguard calls export` prints them as JSON lines, and `bdxguard calls export csv` as a table; `--since YYYY-MM-DD` leaves out the days before. It prints to its output only, and nothing is sent anywhere.
 
+Since 0.4.58 the OpenCode edition keeps the same record with OpenCode 2.x, in `.boxdawn-guard/opencode/calls` in your home folder. What differs there, and how to turn it off, is in [its README](plugin-opencode/README.md#tool-call-record-opencode-2x).
+
 The summary `bdxguard calls` prints is in English whatever language you chose. When `call_log` is turned off it says so, and gives the counts of what was recorded before; after you change the setting it follows at the next session's start.
 
 After an update, open a new session: one kept open through the update keeps running the older program until then, and its record may count an asked command twice.

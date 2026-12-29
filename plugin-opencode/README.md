@@ -49,6 +49,24 @@ Snapshots are on unless you turn them off: `/boxdawn-undo off` leaves a file `un
 
 Measured with OpenCode 2.6.7 and 2.4.5 on Linux, with a stand-in model: the command, `off` and `on`, the agent's line refused, and files put back from a terminal. On Windows, with OpenCode 2.6.7 and a stand-in model: a copy taken after an asked command was allowed, none for one that was refused, and files put back from a terminal; the same for a patch that deletes a project file. Not measured: `/boxdawn-undo` on Windows, macOS, and how a real model tells you the list.
 
+## Tool call record (OpenCode 2.x)
+
+Since 0.4.58, after a tool call has run or failed, the plugin appends one line to `calls/YYYYMMDD.jsonl` in `.boxdawn-guard/opencode` in your home folder: when, which kind of tool and its name, an MCP server's name, whether a file tool's path is inside the project, whether the call brought text in from outside the project, whether it failed, how long a shell command took, the size of the result, and whether the result held characters a reader does not see. The command, paths, addresses, arguments and result text are not kept; of a fetched page there is a salted hash of the host. Nothing in it is sent anywhere, and a day's file more than 30 days old is deleted when the first line of a new day is written: not while the record is off or OpenCode is not used. What a line holds is in [PRIVACY.md](https://github.com/boxdawn/guard/blob/main/PRIVACY.md).
+
+It is on from the start. OpenCode gives a plugin no place to say so on the screen when it starts; what `/boxdawn-undo` puts into the session says whether it is on, and the agent is asked to tell you. To turn it off, make an empty file `calls-off` in that folder; delete the file to turn it on again. To see it, in a terminal, with the program of [Bring back files](#bring-back-files-opencode-2x):
+
+```
+<path>/bdxguard calls
+<path>/bdxguard calls export csv
+```
+
+- Recorded: shell commands, `read`, `grep`, `glob`, `write`, `edit`, `patch`, `webfetch`, `websearch`, subagents, skills, and MCP servers' tools, from Code Mode too. A Code Mode script gets no line of its own; each `fetch()` in one that ended does.
+- Not recorded: a call that was refused, by the guard or by a permission, and a tool that is not in this list. A `fetch()` that a permission refused, or that its script did not wait for, counts as failed.
+- A shell command that ends with an exit code other than 0 counts as failed.
+- OpenCode 1.x keeps no record.
+
+Measured with OpenCode 2.6.7 on Windows, with a stand-in model: shell, file, search, web and MCP calls, a skill, a subagent, a failed one of each of shell, file and MCP, and `calls-off`; the same but for the skill and the subagent with 2.4.5. A line took about 2 ms to write there. Not run in OpenCode: `patch` and `websearch`, and this record on Linux and macOS.
+
 ## License
 
 [Apache-2.0](LICENSE), see also [NOTICE](NOTICE). Releases up to 0.4.39 were published under FSL-1.1-ALv2; you may also use them under Apache-2.0.
