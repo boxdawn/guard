@@ -6564,7 +6564,7 @@ class _Judge:
                 self._record("ask", finding.rule, reason, finding.target)
         for at, (finding, reason) in enumerate(list(dict.fromkeys(remote))[:_SCRIPT_REASONS_MOST]):
             if not at:
-                self._record("ask", finding.rule, f"`{path}` runs a command that deletes an app or its data", finding.target)
+                self._record("ask", finding.rule, f"`{path}` runs a command that deletes an app or its data, or takes one down", finding.target)
             self._record("ask", finding.rule, reason, finding.target)
         if nested and self.task_depth < _TASK_DEPTH_MOST:  # `$(MAKE) -C sub`, `"ci": "npm test"`, `sh x.sh`
             self.task_depth += 1
