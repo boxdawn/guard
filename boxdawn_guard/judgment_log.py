@@ -122,7 +122,7 @@ RULES = {
     "gh.delete": "gh repo delete",
     "claude.plugin_off": "claude plugin disable, uninstall or marketplace remove",
     "claude.settings": "a Claude Code settings file changed",
-    "guard.own_state": "this guard's own program run with a command that changes what the guard keeps",
+    "guard.own_state": "this guard's own program or settings used in a way that changes what the guard keeps or goes by",
     "policy.file": "a rule file of this guard changed, or its hook line taken out (bdxguard policy off)",
     "write.runs_later": "a file tool changing a file that runs by itself later (a shell's start file, git's hooks or "
                         "config, a start-up folder)",

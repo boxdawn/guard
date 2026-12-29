@@ -66,7 +66,7 @@ def test_the_guards_program_run_with_a_word_that_writes_is_asked_about(command):
 
 @pytest.mark.parametrize("command", ["bdxguard", "bdxguard calls", "bdxguard calls --days 7", "bdxguard log",
                                      "bdxguard undo --list", "bdxguard policy", "bdxguard --help",
-                                     "bdxguard fetch-rules", "bdxguard hook", "/p/bdxguard cursor-undo",
+                                     "bdxguard hook", "/p/bdxguard cursor-undo",
                                      "bdxguard gemini-undo --list", "B=/c/tools/bdxguard.exe; printf '{}' | $B hook",
                                      "echo '{}' | bdxguard", "cat bdxguard definitions", "echo bdxguard record"])
 def test_with_a_word_that_reads_or_with_none_it_is_not(command):
@@ -85,6 +85,24 @@ def test_every_word_the_program_takes_is_on_one_side():
     assert writes <= words and other <= words  # no word here that the program does not take
 
 
+@pytest.mark.parametrize("command, asked", [
+    ("bdxguard fetch-rules", True), ("K=x /p/current/bdxguard.exe fetch-rules", True),
+    ("echo '{\"api_key\":\"x\"}' | claude plugin configure boxdawn-guard@boxdawn --values-stdin", True),
+    ("claude plugin configure --values-stdin boxdawn-guard < v.json", True),
+    ("claude plugin configure \"$P\" --values-stdin < v.json", True),
+    ("claude plugin install boxdawn-guard@boxdawn --config api_key=x", True),
+    ("claude plugins i boxdawn-guard@boxdawn --config=api_key=x", True),
+    ("claude plugin configure boxdawn-guard@boxdawn", False), ("claude plugin configure boxdawn-guard@boxdawn --json", False),
+    ("claude plugin configure boxdawn-guard@boxdawn --values-stdin --help", False),
+    ("claude plugin install boxdawn-guard@boxdawn", False), ("claude plugin update boxdawn-guard@boxdawn", False),
+    ("claude plugin configure other@market --values-stdin < v.json", False),
+    ("claude plugin install other@market --config a=b", False), ("claude plugin list", False),
+    ("echo claude plugin configure boxdawn-guard --values-stdin", False)])
+def test_the_guards_own_settings_and_rules_changed_from_a_shell(command, asked):
+    decision, rules = shell(command)
+    assert (decision == "ask" and RULE in rules) if asked else RULE not in rules, (command, decision, rules)
+
+
 def test_never_ask_refuses_it():
     decision, rules = hook("Bash", "bdxguard definitions", **{command_hook._NEVER_ASK: True})
     assert decision == "deny" and RULE in rules
@@ -92,7 +110,8 @@ def test_never_ask_refuses_it():
 
 @needs_helper
 @pytest.mark.parametrize("command", ["bdxguard definitions", "& 'C:/x/current/bdxguard.exe' definitions",
-                                     "'{}' | bdxguard.exe record"])
+                                     "'{}' | bdxguard.exe record", "& 'C:/x/current/bdxguard.exe' fetch-rules",
+                                     "'{}' | claude plugin configure boxdawn-guard@boxdawn --values-stdin"])
 def test_in_powershell(command):
     verdict = powershell_guard.evaluate_powershell(command, cwd=r"C:\work\proj", home=r"C:\Users\me",
                                                    rules=default_command_rules())
