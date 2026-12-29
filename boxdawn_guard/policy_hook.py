@@ -259,6 +259,12 @@ def _answer_each(said, *, unattended: bool, asks: bool, env, home, platform, oth
 
 
 def _data_dir(env) -> str | None:
+    """The guard's data folder: the one the program is in, where it was put in place (`<data>/current`), else
+    the one the environment names."""
+    if getattr(sys, "frozen", False):
+        at = os.path.dirname(os.path.abspath(sys.executable))
+        if os.path.basename(at).lower() == "current":
+            return os.path.dirname(at)
     data_dir = env.get("CLAUDE_PLUGIN_DATA")
     if not data_dir and getattr(sys, "frozen", False):  # <data>/current/bdxguard.exe
         data_dir = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))

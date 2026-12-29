@@ -737,3 +737,12 @@ def test_the_answer_for_what_the_files_said_knows_nothing_of_the_agent():
     decision, reason, for_person, findings, escalated = policy_hook.ruling([("person", ask_), ("org", deny)], unattended=False)
     assert (decision, escalated) == ("deny", False) and NOTE in for_person and NOTE not in reason
     assert findings == (("policy.mcp_unlisted", "ask"), ("policy.mcp", "deny"))
+
+
+def test_the_data_folder_is_the_one_the_program_was_put_in(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "data" / "current" / "bdxguard.exe"))
+    assert policy_hook._data_dir({"CLAUDE_PLUGIN_DATA": "/named"}) == str(tmp_path / "data") == policy_hook._data_dir({})
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "dist" / "bdxguard.exe"))
+    assert policy_hook._data_dir({"CLAUDE_PLUGIN_DATA": "/named"}) == "/named"
+    assert policy_hook._data_dir({}) == str(tmp_path)
