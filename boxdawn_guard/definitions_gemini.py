@@ -6,8 +6,9 @@ module's; here is what is read. Read from Gemini CLI 0.73.0's code:
   opened in: `mcpServers`, `mcp.serverCommand` (a server too), `hooks`; `hooksConfig.enabled` false and
   `hooksConfig.disabled`, which turn hooks off; `mcp.allowed` and `mcp.excluded`, which say which servers may start.
 - Each extension in `.gemini/extensions`: the `mcpServers` of its `gemini-extension.json` and its
-  `hooks/hooks.json`, where a linked one leads. This guard's own is left out. One that Gemini CLI cannot read as
-  JSON, or that has no name or version, defines nothing there, so it is not compared whole as a settings file is.
+  `hooks/hooks.json`, where a linked one leads. This guard's own is left out, and one with no name or version, which
+  Gemini CLI does not load. A file this guard cannot read is compared whole, as a settings file is: Gemini CLI may
+  read it (bytes that are not UTF-8, a number of thousands of digits).
 - A folder the person chose not to trust: Gemini CLI does not read its settings, and nor does this.
 Gemini CLI takes comments out of its settings and `trustedFolders.json` before it reads them, not out of an
 extension's files.
@@ -67,14 +68,35 @@ def _settings(value: dict, scope: str, fid: str, items: dict) -> None:
         items[("approved", scope, fid, "")] = seen._text(listed)
 
 
-def _part(path: Path) -> tuple[str, dict]:
+def _part(path: Path) -> tuple[str, dict, str]:
     """A file of an extension. A folder in its place defines nothing, now or later: it is not one that did not open."""
-    state, value, _ = seen._read(path)
-    return ("none" if state == "io" and path.is_dir() else state), _dict(value)
+    state, value, digest = seen._read(path)
+    return ("none" if state == "io" and path.is_dir() else state), _dict(value), digest
 
 
 def _extensions(folder: Path, found: dict, unopened: set) -> None:
     """What did not open is one kind of one extension's, `(kind, extension)`: the others are compared."""
+    def take(name: str, kind: str, part: tuple[str, dict, str]) -> None:
+        """What one file of extension `name` defines."""
+        state, value, digest = part
+        if state == "ok":
+            try:
+                if kind == "hooks":
+                    items = {name: value["hooks"]} if value.get("hooks") else {}
+                else:
+                    items = {f"{name}/{server}": v for server, v in _dict(value.get("mcpServers")).items()}
+                found.update({(kind, "user", "gx", at): seen._text(v) for at, v in items.items()})
+                return
+            except (RecursionError, ValueError):  # a value this guard cannot write out again
+                state = "raw"
+        if state == "none":
+            return
+        unopened.add((kind, name))  # what it defined stays as it was seen
+        if state == "raw":
+            found[("raw", "user", "gx", f"{name}/{kind}")] = digest
+        else:
+            unopened.add(("raw", f"{name}/{kind}"))
+
     try:
         names = sorted(p.name for p in folder.iterdir() if p.is_dir() and not p.name.endswith(".lock"))
     except (FileNotFoundError, NotADirectoryError):
@@ -86,29 +108,15 @@ def _extensions(folder: Path, found: dict, unopened: set) -> None:
         if name == _OWN:
             continue
         at = folder / name
-        installed_state, installed = _part(at / ".gemini-extension-install.json")
-        if installed.get("type") == "link" and isinstance(installed.get("source"), str):
-            at = Path(installed["source"])
-        state, config = _part(at / "gemini-extension.json")
-        hooks_state, hooks = _part(at / "hooks" / "hooks.json")
-        if "io" in (installed_state, state):  # where it is, or whether it is one, is not known this time
-            unopened.update({("mcp", name), ("hooks", name)})
+        config = hooks = installed = _part(at / ".gemini-extension-install.json")
+        if installed[0] in ("ok", "none"):  # else where its files are is not known
+            if installed[1].get("type") == "link" and isinstance(installed[1].get("source"), str):
+                at = Path(installed[1]["source"])
+            config, hooks = _part(at / "gemini-extension.json"), _part(at / "hooks" / "hooks.json")
+        if config[0] == "none" or config[0] == "ok" and not (config[1].get("name") and config[1].get("version")):
             continue
-        if hooks_state == "io":
-            unopened.add(("hooks", name))
-        if not config.get("name") or not config.get("version"):
-            continue
-        for server, value in _dict(config.get("mcpServers")).items():
-            found[("mcp", "user", "gx", f"{name}/{server}")] = _said(value)
-        if hooks.get("hooks"):
-            found[("hooks", "user", "gx", name)] = _said(hooks["hooks"])
-
-
-def _said(value) -> str:
-    try:
-        return seen._text(value)
-    except (RecursionError, ValueError):  # read, but too deep to write out again
-        return "?"
+        take(name, "mcp", config)
+        take(name, "hooks", hooks if config[0] != "io" else config)
 
 
 def _untrusted(project: str, home: str, settings: dict) -> bool:

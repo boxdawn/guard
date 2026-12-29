@@ -189,7 +189,7 @@ def _hashed(found: dict, salted: bytes, scopes: tuple[str, ...]) -> dict[str, di
             item = hashed[_hash(salted, kind, scope, fid, name)] = {"k": kind, "s": scope, "f": fid,
                                                                     "h": _hash(salted, text)}
             if fid == "gx":  # many files under one name: which one it is from
-                item["x"] = _hash(salted, kind, name.split("/")[0])
+                item["x"] = _hash(salted, kind, name if kind == "raw" else name.split("/")[0])
     return hashed
 
 
@@ -241,7 +241,7 @@ def _differences(old: dict, new: dict) -> dict[tuple[str, str, str], dict[str, i
     for key, item in old.items():
         if key not in new:
             count(item, "gone")
-    whole = {key[1:] for key in counts if key[0] == "raw"}
+    whole = {key[1:] for key in counts if key[0] == "raw" and key[2] != "gx"}  # there it is one of many files
     return {key: value for key, value in counts.items() if key[0] == "raw" or key[1:] not in whole}
 
 
@@ -258,7 +258,7 @@ def look(data_dir: str, project: str, config_dir: str = "", config_file: str = "
         return None
     check = _hash(salted, "check")
     found, unopened = read() if read else definitions(project, config_dir, config_file)
-    closed = {_hash(salted, *one) for one in unopened if isinstance(one, tuple)}  # (kind, extension)
+    closed = {_hash(salted, *one) for one in unopened if isinstance(one, tuple)}  # one kind of one extension's
     folder = Path(data_dir) / STATE_DIR
     first: dict = {}
     changed: dict = {}

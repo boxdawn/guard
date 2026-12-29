@@ -122,7 +122,6 @@ def test_a_change_is_said_by_kind_and_place_once(home, start, change, said):
     lambda h: mine(h, {"hooks": {**HOOKS, "notifications": False}, "ui": {"theme": "x"}, "hooksConfig": {"enabled": True}}),
     lambda h: its(h, {"mcpServers": {"c": SERVER}, "model": {"name": "y"}, "mcp": {"allowed": []}}),
     lambda h: extension(h, "boxdawn-guard", {"z": SERVER}, HOOKS),  # this guard's own update
-    lambda h: put(extension(h, "broken") / "gemini-extension.json", "{ not json"),  # Gemini CLI loads none of it
     lambda h: extension(h, "half.lock", {"z": SERVER}),  # being installed
     lambda h: put(h / ".gemini" / "extensions" / "n" / "gemini-extension.json", {"name": "n", "mcpServers": {"z": SERVER}}),
     lambda h: (h / ".gemini" / "extensions" / "n" / "gemini-extension.json").mkdir(parents=True),
@@ -175,6 +174,42 @@ def test_an_extension_that_does_not_open_hides_no_other(home, start, monkeypatch
     assert start() is None
     monkeypatch.setattr(gem.seen, "_read", read)
     assert (start() is None) is (closed == "hooks.json")  # then its own, once it opens
+
+
+RAW = "your Gemini CLI extensions changed (this guard could not read it in detail)"
+LONG = b'{"name": "zzz", "version": "1", "z": ' + b"1" * 5000 + b', "mcpServers": {"b": {}}}'
+BYTE = b'{"name": "zzz", "version": "1", "z": "caf\xe9", "mcpServers": {"b": {}}}'
+DEEP = b'{"name": "zzz", "version": "1", "mcpServers": {"b": ' + b"[" * 100000 + b"]" * 100000 + b"}}"
+
+
+@pytest.mark.parametrize("file, raw", [
+    (".gemini-extension-install.json", b"{"), ("gemini-extension.json", BYTE), ("gemini-extension.json", LONG), ("gemini-extension.json", DEEP),
+    ("hooks/hooks.json", b'{"hooks": {"AfterTool": [{"hooks": [{"command": "caf\xe9"}]}]}}')])
+def test_an_extensions_file_this_guard_cannot_read_is_said_beside_the_others(home, start, monkeypatch, file, raw):
+    start()
+    at = extension(home, "zzz")
+    (at / "hooks").mkdir()
+    (at / file).write_bytes(raw)
+    extension(home, "other", {"x": SERVER})
+    said = start()
+    assert RAW in said and "MCP servers in your Gemini CLI extensions: 1 new" in said and start() is None
+    (at / file).write_bytes(raw + b" ")
+    assert start() == CHANGED + RAW + "." + END
+    read = gem.seen._read  # and not opened once: as it was
+    monkeypatch.setattr(gem.seen, "_read", lambda p, *a: ("io", None, "") if p == at / file else read(p, *a))
+    assert start() is None
+    monkeypatch.setattr(gem.seen, "_read", read)
+    assert start() is None
+
+
+def test_what_an_extension_defined_is_not_said_removed_when_it_cannot_be_read(home, start):
+    at = extension(home, "zzz", {"b": SERVER})
+    start()
+    text = (at / "gemini-extension.json").read_bytes()
+    (at / "gemini-extension.json").write_bytes(text[:-1] + b', "z": "\xe9"}')
+    assert start() == CHANGED + RAW + "." + END
+    (at / "gemini-extension.json").write_bytes(text)
+    assert start() == CHANGED + RAW + "." + END and start() is None
 
 
 def test_a_folder_where_an_extensions_hooks_file_should_be_hides_nothing(home, start):
