@@ -213,6 +213,14 @@ def _server_fits(pattern: str, server: str) -> bool:
                                            _NOT_IN_TOOL_NAME.sub("_", server))
 
 
+def _known_fits(known: str, server: str) -> bool:
+    """`_server_fits` for the servers a file calls known, where letters outside ASCII are only themselves. A
+    server with such letters is known by its own name, which Claude Code gives beside the call."""
+    def written(name: str, spare: str) -> str:
+        return "".join(c if c in spare or c.isalnum() or ord(c) > 0x7f else "_" for c in name)
+    return _fits(known, server) or _fits(written(known, "_-*"), written(server, "_-"))
+
+
 def _host_fits(pattern: str, host: str) -> bool:
     """A host named in a rule is that host and every host under it."""
     return _fits(pattern, host) or _fits("*." + pattern, host)
@@ -289,7 +297,7 @@ def met_mcp(policy: Policy, server: str, tool: Optional[str], *, fold: bool = Fa
     found = [Met(r.level, "policy.mcp", r.note) for r in policy.mcp.rules
              if _server_fits(r.name, server) and tool_fits(r.tool, False)
              or fold and _server_fits(_folded(r.name), _folded(server)) and tool_fits(r.tool, True)]
-    if policy.mcp.unlisted and not any(_fits(k, server) if given else _server_fits(k, server)
+    if policy.mcp.unlisted and not any(_fits(k, server) if given else _known_fits(k, server)
                                        for k in policy.mcp.known):
         found.append(Met(policy.mcp.unlisted, "policy.mcp_unlisted"))
     return strongest(*found)

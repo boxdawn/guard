@@ -292,6 +292,26 @@ def test_a_rule_naming_a_server_by_its_own_name_or_as_its_tools_are_named_is_met
             assert met_mcp_name(known, tool_name, server=given) is None, (written, given)
 
 
+@pytest.mark.parametrize("known, name, tool_name, is_known", [
+    ("결제서버", "결제서버", "mcp________run", True),
+    ("결제서버", "메일서버", "mcp________run", False),
+    ("결제서버", None, "mcp________run", False),
+    ("____", "결제서버", "mcp________run", False),
+    ("a가b", "a_b", "mcp__a_b__run", False), ("a_b", "a가b", "mcp__a_b__run", False),
+    ("사내 문서", "사내_문서", "mcp_________run", True),
+    ("결제*", "결제서버", "mcp________run", True), ("결제*", "메일서버", "mcp________run", False),
+    ("claude_ai_Gmail", "claude.ai Gmail", "mcp__claude_ai_Gmail__run", True)])
+def test_a_known_server_named_in_letters_outside_ascii(known, name, tool_name, is_known):
+    policy = parse(json.dumps({"v": 1, "mcp": {"known": [known], "unlisted": "deny"}}))
+    assert (met_mcp_name(policy, tool_name, server=name) is None) is is_known
+
+
+def test_a_rule_for_a_server_in_such_letters_is_met():
+    policy = parse(json.dumps({"v": 1, "mcp": {"rules": [{"server": "결제서버", "level": "deny"}]}}))
+    for name in ("결제서버", None):
+        assert met_mcp_name(policy, "mcp________run", server=name).level == "deny"
+
+
 def test_another_server_is_still_another():
     rules = parse('{"v": 1, "mcp": {"known": ["bad.server"], "unlisted": "deny", '
                   '"rules": [{"server": "good.one", "level": "deny"}, {"server": "a*.b", "level": "ask"}]}}')
