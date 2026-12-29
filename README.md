@@ -1,7 +1,7 @@
 <div align="center">
   <img src="https://avatars.githubusercontent.com/u/317308737?s=160&v=4" width="80" alt="Boxdawn" />
   <h1>Boxdawn guard</h1>
-  <p><strong>Checks each shell command your AI coding agent is about to run, and denies or asks about the risky ones with the reason. In Claude Code, Copilot CLI, Factory Droid, Gemini CLI and Codex CLI it can also bring back project files a command deleted.</strong></p>
+  <p><strong>Checks what your AI coding agent is about to do, and denies or asks about the risky part with the reason. It also copies your project's files before each command, so you can bring back what a command deleted.</strong></p>
   <p>
     <a href="https://github.com/boxdawn/guard/releases/latest"><img src="https://img.shields.io/github/v/release/boxdawn/guard?label=release" alt="Latest release" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0" /></a>
@@ -10,6 +10,7 @@
   </p>
   <p>
     <a href="#install">Install</a> ·
+    <a href="#what-you-get">What you get</a> ·
     <a href="#supported-agents">Supported agents</a> ·
     <a href="#bring-back-files">Bring back files</a> ·
     <a href="#what-it-does-not-see">What it does not see</a> ·
@@ -44,10 +45,25 @@ What it looks like in Claude Code:
 
 <sub>Claude Code 2.1.337 on Windows 11, Boxdawn guard 0.4.31 installed with the two commands below, default (auto) permission mode, in a test project with a stand-in model asking for these three commands (2026-12-07).</sub>
 
-When a command does delete files in your project, Claude Code can get them back:
+When a command does delete files in your project, you can get them back:
 
 <p align="center"><img src="docs/undo.png" width="760" alt="A real Claude Code session: Claude deletes notes.txt and says it cannot be restored; after /boxdawn-guard:undo it lists the snapshots and puts notes.txt back" /></p>
 
+## What you get
+
+| | Where |
+|---|---|
+| **Risky commands denied or asked about**: deletes outside the project, force pushes, dropped databases, destroyed cloud resources ([what it covers](#what-it-does)) | All eight agents |
+| **[Files brought back](#bring-back-files)** after a command deleted or broke them | Every agent but OpenCode |
+| **[Secrets kept in](#secret-files)**: a secret file read by name asks and sending one out is denied; a key about to go into git, and environment secrets about to go into an issue or a web request, are denied | All eight agents ([how each one asks](#supported-agents)) |
+| **[Files that run by themselves later](#what-it-does)** (`.bashrc`, git hooks, an MCP server list) asked about when a file tool writes them | Claude Code |
+| **[Your own rules](#your-own-rules-for-mcp-tools-and-fetched-pages)** for MCP tools and web hosts, off until you turn them on | Claude Code, Antigravity CLI, Gemini CLI, OpenCode |
+| **A notice when a session starts**: [a server or hook changed](#when-a-folders-servers-or-hooks-change), or [an instruction file holds characters you cannot see](#characters-a-reader-does-not-see-in-an-instruction-file) | Claude Code |
+| **A record on your machine**: [what was denied or asked](#deny-and-ask-record), and [every tool call](#tool-call-record), with no command, path or result text in it | Claude Code |
+| **For a company**: turned on by an administrator, with one rule file for everyone (under [Install](#install)) | Claude Code |
+| **In a GitHub Actions job** (under [Install](#install)) | Claude Code, on GitHub's Linux runners |
+
+Without an API key nothing is sent to Boxdawn. Each agent's limits are in [the table below](#supported-agents) and under its install steps, and what the guard cannot see is [listed too](#what-it-does-not-see).
 
 ## Install
 
