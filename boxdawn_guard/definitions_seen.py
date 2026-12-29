@@ -42,6 +42,8 @@ long), so a file that will not open would hold the session's start. The hook say
 keeps what it saw afterwards: stopped in between (the limit, a session that ends), it says the same
 line at the next start, and never keeps a change it did not say.
 
+Gemini CLI's own files are read by `definitions_gemini`, with the rules and the words of this module.
+
 The same hook says, once for a data folder, that the call record is kept (`call_log.notice`): to the
 person only, at a session's start, and with the line above when there is one.
 """
@@ -65,8 +67,9 @@ EVENTS = ("SessionStart", "ConfigChange")
 # of a project's servers are approved, and a whole file that could not be read in detail.
 KINDS = ("mcp", "hooks", "off", "approved", "raw")
 SCOPES = ("project", "local", "user")
-# The files, and the scopes each one's items are in.
-FILES = {"mj": ("project",), "ps": ("project",), "ls": ("local",), "us": ("user",), "cf": ("user", "local")}
+# The files, and the scopes each one's items are in. The last three are Gemini CLI's (`definitions_gemini`).
+FILES = {"mj": ("project",), "ps": ("project",), "ls": ("local",), "us": ("user",), "cf": ("user", "local"),
+         "gp": ("project",), "gu": ("user",), "gx": ("user",)}
 _APPROVAL = ("enableAllProjectMcpServers", "enabledMcpjsonServers", "disabledMcpjsonServers")
 _UNSET = (None, False, [], {}, "")
 KOREAN = "한국어"
@@ -123,6 +126,25 @@ def _settings(value: dict, scope: str, fid: str, items: dict) -> None:
     _approved(value, scope, fid, items)
 
 
+def _look_at(fid: str, path: Path, take, found: dict, unopened: set) -> None:
+    """Put in `found` what the file at `path` defines, as `take` reads it, or in `unopened` that it did not open."""
+    state, value, digest = _read(path)
+    if state == "none":
+        return
+    if state == "io":
+        unopened.add(fid)
+        return
+    items: dict = {}
+    if state == "ok":
+        try:
+            take(value, items)
+        except (RecursionError, ValueError):  # a value this guard cannot write out again
+            state = "raw"
+    if state == "raw":
+        items = {("raw", scope, fid, ""): digest for scope in FILES[fid]}
+    found.update(items)
+
+
 def definitions(project: str, config_dir: str, config_file: str) -> tuple[dict, set]:
     """What is defined now: (kind, scope, file, name) -> the definition as text; and the files that could
     not be opened this time. `config_dir`: Claude Code's folder (`~/.claude`); `config_file`: its config
@@ -145,21 +167,7 @@ def definitions(project: str, config_dir: str, config_file: str) -> tuple[dict, 
              lambda v, items: _settings(v, "local", "ls", items)),
             ("mj", Path(project) / ".mcp.json", lambda v, items: _servers(v, "project", "mj", items)),
             ("cf", Path(config_file), config)):
-        state, value, digest = _read(path)
-        if state == "none":
-            continue
-        if state == "io":
-            unopened.add(fid)
-            continue
-        items: dict = {}
-        if state == "ok":
-            try:
-                take(value, items)
-            except (RecursionError, ValueError):  # a value this guard cannot write out again
-                state = "raw"
-        if state == "raw":
-            items = {("raw", scope, fid, ""): digest for scope in FILES[fid]}
-        found.update(items)
+        _look_at(fid, path, take, found, unopened)
     return found, unopened
 
 
@@ -224,11 +232,11 @@ def _differences(old: dict, new: dict) -> dict[tuple[str, str, str], dict[str, i
     return {key: value for key, value in counts.items() if key[0] == "raw" or key[1:] not in whole}
 
 
-def look(data_dir: str, project: str, config_dir: str, config_file: str, *,
-         keep: bool = True, later: list | None = None) -> tuple[dict, dict, bool] | None:
+def look(data_dir: str, project: str, config_dir: str = "", config_file: str = "", *,
+         keep: bool = True, later: list | None = None, read=None) -> tuple[dict, dict, bool] | None:
     """Compare what is defined now with what was kept, and with `keep` keep what is defined now: at once,
     or, given a list as `later`, when the caller runs the one function put in it (the hook, after its line
-    is out). Returns (what the
+    is out). `read`: what gives the definitions in place of `definitions`. Returns (what the
     folder defines, seen here for the first time; what changed since the last look; whether what was kept
     was kept with another salt and so cannot be compared), the first two as `_differences` gives them;
     None when nothing can be kept (no salt)."""
@@ -236,7 +244,7 @@ def look(data_dir: str, project: str, config_dir: str, config_file: str, *,
     if not salted:
         return None
     check = _hash(salted, "check")
-    found, unopened = definitions(project, config_dir, config_file)
+    found, unopened = read() if read else definitions(project, config_dir, config_file)
     folder = Path(data_dir) / STATE_DIR
     first: dict = {}
     changed: dict = {}
@@ -286,6 +294,9 @@ _PLACES = {
     ("ps", "project"): ("in the project's settings", "프로젝트 설정"),
     ("ls", "local"): ("in the project's local settings", "프로젝트의 로컬 설정"),
     ("us", "user"): ("in your settings", "내 설정"),
+    ("gp", "project"): ("in the project's Gemini CLI settings", "프로젝트의 Gemini CLI 설정"),
+    ("gu", "user"): ("in your Gemini CLI settings", "내 Gemini CLI 설정"),
+    ("gx", "user"): ("in your Gemini CLI extensions", "내 Gemini CLI 확장"),
 }
 _WORDS = {"new": ("new", "새로 생김"), "changed": ("changed", "바뀜"), "gone": ("removed", "없어짐")}
 
