@@ -41,9 +41,15 @@ POLICY_RULES = {
     "policy.input_unreadable": "a call this guard could not read, with a rule file there",
 }
 
+# A connected server's tool asked about with no rule file (`mcp_deletes`).
+MCP_RULES = {
+    "mcp.deletes": "a connected server's tool whose name says it deletes something",
+    "mcp.statement": "a connected server's tool given a statement that deletes data",
+}
+
 
 def rule_id_ok(rule: str) -> bool:
-    return _guard_rule_ok(rule) or rule in POLICY_RULES
+    return _guard_rule_ok(rule) or rule in POLICY_RULES or rule in MCP_RULES
 
 LOG_VERSION = 1
 WENT_ON = "went_on"  # would have been asked about; went on, as `never_ask` is on
@@ -269,7 +275,7 @@ def _level(line: dict, finding: dict) -> str:
 def _about(rule: str) -> str:
     if CUSTOM_RULE_ID.fullmatch(rule):
         return "one of your own rules"
-    return RULES.get(rule) or POLICY_RULES.get(rule, "")
+    return RULES.get(rule) or POLICY_RULES.get(rule) or MCP_RULES.get(rule, "")
 
 
 def _when(t: int) -> str:

@@ -48,6 +48,12 @@
       "description": "On unless you turn it off. Each deny or ask one of the guard's rules gives is written as one line to the plugin's data folder on this machine: when, which tool (Bash or PowerShell), the decision, the guard's rule names and where each target sits (inside the project, outside it, ...). The command, its paths and the reason text are not kept, and nothing is sent anywhere. `/boxdawn-guard:log` in Claude Code shows the last 30 days by reason; so does `log` given to bdxguard.exe in the plugin's data folder (`current`). Each day's file is deleted once the day is more than 30 days past, with this on or off. Decisions on Read, Grep, Write, Edit and MultiEdit are not recorded, nor the ask in front of the guard's own `undo restore` when no rule asked about the line.",
       "default": true
     },
+    "mcp_deletes": {
+      "type": "boolean",
+      "title": "Ask before an MCP tool deletes something",
+      "description": "On unless you turn it off. The guard asks before a call to a connected server's tool whose name says that it deletes something (delete, destroy, drop, purge, truncate, wipe, erase, terminate, uninstall), and before one that runs a database statement which deletes data (DROP TABLE, TRUNCATE, DELETE without WHERE). It goes by the tool's name and the statement: a tool with another name that deletes is not seen, and sending, posting and sharing are not asked about. With nobody there to answer, the call is refused. What such a tool deletes is on the server's side, and the guard has no copy of it.",
+      "default": true
+    },
     "call_log": {
       "type": "boolean",
       "title": "Keep a record of tool calls on this machine",

@@ -46,6 +46,17 @@
         ]
       },
       {
+        "matcher": "mcp__.*(?:[Dd]elete|DELETE|[Dd]estroy|[Dd]rop|[Pp]urge|[Tt]runcate|[Ww]ipe|[Ee]rase|[Tt]erminate|[Uu]ninstall|[Ff]lush|[Rr]eset|[Ss]ql|SQL|[Qq]uery|[Mm]igration).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe",
+            "args": ["mcp-hook"],
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "run_command|run_workflow|edit_file",
         "hooks": [
           {

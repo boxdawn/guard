@@ -43,6 +43,11 @@ if sys.argv[1:2] == ["policy-hook"]:
     from boxdawn_guard.policy_hook import main
     sys.exit(main())
 
+if sys.argv[1:2] == ["mcp-hook"]:
+    # PreToolUse for a connected server's tool whose name says it deletes or runs a statement (`mcp_deletes`).
+    from boxdawn_guard.mcp_deletes import main
+    sys.exit(main())
+
 if sys.argv[1:2] == ["policy"]:
     from boxdawn_guard.policy_hook import cli
     sys.exit(cli(sys.argv[1:]))

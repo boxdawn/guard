@@ -454,7 +454,7 @@ With a Boxdawn API key on a paid plan, set in the plugin's settings (`/plugin co
 
 ## Deny and ask record
 
-**On this machine, on every plan.** Each deny or ask one of the guard's rules gives on a Bash or PowerShell command, and each one your own rule file gives on an MCP tool or a fetch, is appended as one line to `judged/YYYYMMDD.jsonl` in the plugin's data folder ([`boxdawn_guard/judgment_log.py`](boxdawn_guard/judgment_log.py)): when, which tool, the decision, the guard's rule names and where each target sits (inside the project, outside it, …). The command, its paths and the reason text are not kept, and nothing in this record is sent anywhere. To see the last 30 days by reason, type:
+**On this machine, on every plan.** Each deny or ask one of the guard's rules gives on a Bash or PowerShell command or an MCP tool that deletes, and each one your own rule file gives on an MCP tool or a fetch, is appended as one line to `judged/YYYYMMDD.jsonl` in the plugin's data folder ([`boxdawn_guard/judgment_log.py`](boxdawn_guard/judgment_log.py)): when, which tool, the decision, the guard's rule names and where each target sits (inside the project, outside it, …). The command, its paths and the reason text are not kept, and nothing in this record is sent anywhere. To see the last 30 days by reason, type:
 
 ```
 /boxdawn-guard:log
@@ -503,6 +503,17 @@ At the start of a session the guard looks at the instruction files Claude Code r
 Looked at: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.claude/CLAUDE.md` in the project; the `.md` files under the project's `.claude/rules`, `.claude/agents` and `.claude/commands`, and each `SKILL.md` one folder below `.claude/skills`; and in your own Claude Code folder, `CLAUDE.md` and the same four folders. A file is said once as it is, and again when it changes and still holds such characters.
 
 Not looked at: a `CLAUDE.md` in a folder above or below the project's, a file one of these files pulls in with `@`, a plugin's skills and agents, managed files, what comes after a file's first MiB, and a file in another encoding than UTF-8 (UTF-16, for one); a UTF-8 file with some bytes that are not UTF-8 is looked at. It looks at 300 files at most and for two seconds at most; in a folder where that is not enough, the files it did not reach are not looked at, in that session or the next. It is on with `change_notice` in `/plugin`, and off with it.
+
+## MCP tools that delete
+
+In Claude Code the guard asks before a call to a connected server's tool that deletes something, because that is on the server's side and the guard has no copy to bring back. It goes by two things:
+
+- **The tool's name**, when a word of it says so: delete, destroy, drop, purge, truncate, wipe, erase, terminate, uninstall (`delete_project`, `drop-database`, `pods_delete`), and a reset of a branch, database, schema or project. A name that only reads (`list_delete_requests`), a browser's tools and the purge of a cache are left out.
+- **The statement**, when the name says the tool runs one (`execute_sql`, `apply_migration`, `query`): `DROP TABLE` and the like, `TRUNCATE`, `DELETE` without `WHERE`. In a shell command these are denied; here they are asked about.
+
+With nobody there to answer (`bypassPermissions`, `dontAsk`), or with `never_ask` on, the call is refused. It is on unless you turn it off: `mcp_deletes` in `/plugin`. The guard's program starts only for a tool whose name has one of these words or says that it runs a statement. Such a call, a `SELECT` too, took about 0.3 seconds more on the Windows machine we measured on; other MCP calls do not wait for this.
+
+What it does not see: a tool that deletes under another name, a program in a browser's or a shell-like tool, and what a statement's own functions do. Sending, posting and sharing are not asked about; a rule file of yours can name them ([below](#your-own-rules-for-mcp-tools-and-fetched-pages)). Not in the other agents.
 
 ## Your own rules for MCP tools and fetched pages
 
