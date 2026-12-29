@@ -88,7 +88,7 @@ def test_a_clean_up_that_cannot_rewrite_the_record_drops_nothing(project, capsys
             store.release()
     assert [r["n"] for r in store.snapshots()] == [1, 2, 3]
     capsys.readouterr()
-    assert undo._cli(["undo", "restore", "1", project]) == 0, capsys.readouterr()  # still there to go back to
+    assert undo._cli(["undo", "restore", "1", project, "--all"]) == 0, capsys.readouterr()  # still there to go back to
     assert _read(project, "n.txt") == b"0"
 
 

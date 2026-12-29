@@ -40,7 +40,10 @@ The same without the agent, in a terminal. The guard program is the one npm inst
 ```
 <path>/bdxguard undo list <project folder>
 <path>/bdxguard undo restore <n> <project folder>
+<path>/bdxguard undo restore <n> <project folder> -- <file or folder>
 ```
+
+The last line puts back only what it names. The one above it leaves a file that changed again after that command as it is, and names it; with `--all` at its end it puts that back too.
 
 Snapshots are on unless you turn them off: `/boxdawn-undo off` leaves a file `undo-off` in that folder, and `/boxdawn-undo on` removes it. A change the agent makes in that folder is asked about or refused. `opencode run` runs no command: it sends the words to the model as text. Deleting the folder deletes the copies.
 

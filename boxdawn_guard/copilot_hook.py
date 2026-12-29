@@ -257,6 +257,8 @@ _PS_QUOTES = "'‘’‚‛"
 # A word as `_quoted` writes it.
 _QUOTED_WORD = (rf"'(?:[^{_PS_QUOTES}\r\n]|[{_PS_QUOTES}]{{2}})*'" if os.name == "nt" else
                 r"'[^'\r\n]*'(?:\\''[^'\r\n]*')*")
+# What may stand after the project on a restore line: `--all`, or `--` and names (as in `command_hook._WORD`).
+RESTORE_END = rf"""(?:[ \t]+(?:--all|--(?:[ \t]+(?:{_QUOTED_WORD}|"[^"$`\r\n{{}}]*"|[^\s"'$`;&|<>(){{}}]+))+))?"""
 
 
 def _quoted(path: str) -> str:
@@ -274,7 +276,7 @@ def _restore_head(data_dir: str, program: str | None = None) -> str:
 
 def _restore_line_pattern(data_dir: str, program: str | None = None) -> re.Pattern:
     """The restore line the note gives, with a number and a project in place."""
-    return re.compile(rf"[ \t]*{re.escape(_restore_head(data_dir, program))}[0-9]+ {_QUOTED_WORD}[ \t]*")
+    return re.compile(rf"[ \t]*{re.escape(_restore_head(data_dir, program))}[0-9]+ {_QUOTED_WORD}{RESTORE_END}[ \t]*")
 
 
 def _listed(project: str) -> str:
@@ -311,6 +313,12 @@ def droid_prompt_context(payload: dict) -> str | None:
     if asked is None:
         return None  # `/undone`
     return _undo_note(payload, (asked.group(1) or "").strip().lower(), "Factory Droid", "/undo")
+
+
+# In the note after the restore line, for every host.
+_SOME_FILES = ("For some files only, end the restore line with -- and their paths in the project, each in quotes. A file "
+               "that changed again after that command is left as it is and named; --all at the end of the line puts it "
+               "back too.")
 
 
 def _undo_note(payload: dict, word: str, host: str, command: str, *, program: str | None = None,
@@ -357,6 +365,7 @@ def _undo_note(payload: dict, word: str, host: str, command: str, *, program: st
             f"Project folder: {project}",
             *(restore(project) if restore else
               [f"Restore line: {_restore_head(data_dir, program)}<n> {_quoted(project)}"]),
+            _SOME_FILES,
             "Snapshot list (`undo list`):",
             _listed(project),
         ])

@@ -17,7 +17,7 @@ import pytest
 pytest.importorskip("tree_sitter_bash")
 
 from boxdawn_guard import command_hook, copilot_hook, undo  # noqa: E402
-from boxdawn_guard.tests.test_undo import project  # noqa: E402,F401 - `project` is a fixture
+from boxdawn_guard.tests.test_undo import RESTORE_ENDS, project  # noqa: E402,F401 - `project` is a fixture
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -152,12 +152,13 @@ SHELL = "powershell" if os.name == "nt" else "bash"  # the tool the note's line 
 
 
 @pytest.mark.parametrize("off", [False, True])
-def test_the_restore_line_is_asked_and_takes_no_snapshot_of_its_own(project, monkeypatch, capsys, off):
+@pytest.mark.parametrize("end", RESTORE_ENDS)
+def test_the_restore_line_is_asked_and_takes_no_snapshot_of_its_own(project, monkeypatch, capsys, off, end):
     undo.before_command({"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": project},
                         os.environ["CLAUDE_PLUGIN_DATA"])
     if off:  # the copies taken while it was on can still be put back: still asked
         open(os.path.join(os.environ["CLAUDE_PLUGIN_DATA"], copilot_hook.UNDO_OFF), "w").close()
-    line = _restore_line(project, monkeypatch, capsys)
+    line = _restore_line(project, monkeypatch, capsys) + end
     assert _main(_call(project, line, tool=SHELL), monkeypatch, capsys)["permissionDecision"] == "ask"
     assert len(_snapshots(project)) == 1  # the restore takes its own, first
 
