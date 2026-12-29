@@ -246,6 +246,14 @@ def test_2_a_scripts_call_of_opencodes_own_api_that_can_run_or_remove_something_
     assert out[-1]["asked"][0]["resources"] == [ASKS[0]] and out[-1]["calls"] == 0      # the guard program is not started
 
 
+def test_2_removing_a_worktree_by_force_is_asked_about(plugin):
+    def remove(**more):
+        return {"tool": {**own("opencode", "worktree_remove"), "input": {"directory": "/w/t1", **more}}}
+    out = plugin([remove(force=True), remove(force=False), remove(), {"approves": True}, remove(force=True)])
+    assert [("threw" in s, len(s["asked"])) for s in out] == [(True, 1), (False, 0), (False, 0), (False, 0), (False, 1)]
+    assert out[0]["asked"][0]["resources"] == ["/w/t1"] and out[0]["asked"][0]["metadata"]["required"] is True
+
+
 def test_2_the_other_calls_of_opencodes_own_api_are_left_to_opencode(plugin):
     calls = ("GET /api/project", "GET /api/project/p1", "POST /api/session", "POST /api/session/ses_1/prompt", "POST /api/worktree",
              "GET /api/session/ses_1/message", "GET /api/worktree", "POST /api/experimental/automation", "GET /api/command")

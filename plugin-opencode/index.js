@@ -226,6 +226,17 @@ async function setup(ctx) {
     } else if (ev.tool === "webfetch") {
       await rules(2, { web: typeof input.url === "string" ? input.url : null })
       return
+    } else if (input.force && ev.info?.name === "worktree_remove" && ev.info.options?.namespace === "opencode") {
+      const reason = "Boxdawn guard: this removes a worktree by force, with what is not committed in it"
+      await ctx.permission.assert({
+        sessionID: ev.sessionID,
+        agent: ev.agent,
+        action: reason,
+        resources: [String(input.directory)],
+        metadata: { required: true, boxdawn: true, reason },
+        source: { type: "tool", messageID: ev.messageID, id: ev.id },
+      })
+      return
     } else {
       const mcp = serverTool(ev)
       if (mcp !== undefined) await rules(2, { mcp })
