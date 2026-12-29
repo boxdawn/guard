@@ -62,7 +62,7 @@ It is on from the start, and nothing on the screen says so. To turn it off, make
 - A shell command that ends with an exit code other than 0 counts as failed.
 - OpenCode 1.x keeps no record.
 
-Measured with OpenCode 2.6.7 on Windows, with a stand-in model: shell, file, search, web and MCP calls, a skill, a subagent, a failed one of each of shell, file and MCP, and `calls-off`. A line took about 2 ms to write there. Not run in OpenCode: `patch` and `websearch`, and this record on Linux and macOS.
+Measured with OpenCode 2.6.7 on Windows, with a stand-in model: shell, file, search, web and MCP calls, a skill, a subagent, a failed one of each of shell, file and MCP, and `calls-off`; the same but for the skill and the subagent with 2.4.5. A line took about 2 ms to write there. Not run in OpenCode: `patch` and `websearch`, and this record on Linux and macOS.
 
 ## License
 

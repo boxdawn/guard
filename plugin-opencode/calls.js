@@ -4,7 +4,7 @@
 // command, path, address, argument or result text. Written here and not by the guard program, so that a call
 // starts no process for it. `test_opencode_calls.py` holds the two to the same answers.
 //
-// What OpenCode's hook after a call gives, as measured with 2.6.7 on Windows (12-29) and Linux (12-28):
+// What OpenCode's hook after a call gives, as measured with 2.6.7 on Windows (12-29) and Linux (12-28), and with 2.4.5 on Windows (12-29):
 // - It comes for a call that ran and for one that failed (`status` "error"), and for one a permission refused
 //   (`error.error._tag` "Permission.…"): that one did not run and gets no line. One this plugin refused does not come.
 // - A shell command that ends with another code than 0 is "completed", with the code in `result.output.exitCode`.
