@@ -191,10 +191,10 @@ def _snapshot(payload: dict, out: dict, room: float) -> None:
             store.note_once(f"no snapshots: {_MANY_NAMES}",
                             {"before": command[:200], "session": payload.get("conversation_id")})
         return
-    from boxdawn_guard.copilot_hook import _quoted
+    from boxdawn_guard.copilot_hook import RESTORE_END, _quoted
     if _went_on or command.strip() == _list_line(project) or re.fullmatch(
-            re.escape(_list_line()) + r" restore [0-9]+ " + re.escape(_quoted(project)), command.strip()):
-        return  # this hook's own lines, letter for letter: the list changes nothing, going back takes its own
+            re.escape(_list_line()) + r" restore [0-9]+ " + re.escape(_quoted(project)) + RESTORE_END, command.strip()):
+        return  # this hook's own lines, letter for letter but for the names after `--`: the list changes nothing, going back takes its own
     os.environ["CLAUDE_PROJECT_DIR"] = project  # `undo.project_of` reads it first
     said ={"permissionDecision": "ask"} if out.get("permission") == "ask" else None
     snapshot_in_time({"tool_name": "PowerShell" if os.name == "nt" else "Bash", "tool_input": {"command": command},
@@ -230,7 +230,8 @@ def _start(payload: dict) -> dict:
 
 def undo_main(argv: list[str]) -> int:
     """`cursor-undo [<project>]`: the note with the snapshot list and the restore line, for the plugin's `undo`
-    skill and for the person in a terminal; `cursor-undo restore <n> [<project>]`, the line that note gives;
+    skill and for the person in a terminal; `cursor-undo restore <n> [<project>]`, the line that note gives, with
+    `--all` or `--` and names after it as in `undo._cli`;
     `cursor-undo off` and `on`, for the person alone (`_SWITCH`). The
     project is the folder given, else the current one: never one handed down in `CLAUDE_PROJECT_DIR`."""
     word = argv[0] if len(argv) == 1 and argv[0] in ("off", "on") else ""
@@ -239,11 +240,11 @@ def undo_main(argv: list[str]) -> int:
         sys.stdout.reconfigure(errors="backslashreplace")
     _as_guard()
     os.environ.pop("CLAUDE_PROJECT_DIR", None)
-    if argv[:1] == ["restore"] and len(argv) in (2, 3) and argv[1].isdigit():
+    if argv[:1] == ["restore"] and len(argv) > 1 and argv[1].isdigit():
         # Through here, not `undo restore`: the plugin's folder holds every host's manifest, so the program
         # cannot tell from where it is whose data folder to read (`undo._cli`), and the line sets no variable.
         from boxdawn_guard import undo
-        return undo._cli(["undo", "restore", argv[1], argv[2] if len(argv) == 3 else os.getcwd()])
+        return undo._cli(["undo", *argv])
     from boxdawn_guard.copilot_hook import _quoted, _undo_note
     command = f"{'& ' if os.name == 'nt' else ''}{_quoted(_program())} cursor-undo"
     sys.stdout.write(_undo_note(

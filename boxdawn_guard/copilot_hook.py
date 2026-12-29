@@ -253,16 +253,23 @@ def main(deadline: float | None = None) -> int:
 
 
 # PowerShell reads the curly single quotes as `'` too: one ends the word, two in a row are one.
-_PS_QUOTES = "'‘’‚‛"
+PS_QUOTES = "'‘’‚‛"
 # A word as `_quoted` writes it.
-_QUOTED_WORD = (rf"'(?:[^{_PS_QUOTES}\r\n]|[{_PS_QUOTES}]{{2}})*'" if os.name == "nt" else
+_QUOTED_WORD = (rf"'(?:[^{PS_QUOTES}\r\n]|[{PS_QUOTES}]{{2}})*'" if os.name == "nt" else
                 r"'[^'\r\n]*'(?:\\''[^'\r\n]*')*")
+# A word in double quotes, and one in none, which no shell the line may be meant for ends sooner, with another
+# command after it: PowerShell reads the curly quotes as quotes too, and after `--%` single quotes quote
+# nothing; in Bash `\"` does not end the word.
+DOUBLE_WORD = r""""[^"“”„$`\r\n{}]*(?<!\\)\""""
+BARE_WORD = rf"""[^\s"“”„{PS_QUOTES}$`;&|<>(){{}}%]+"""
+# What may stand after the project on a restore line: `--all`, or `--` and names (as in `command_hook._WORD`).
+RESTORE_END = rf"""(?:[ \t]+(?:--all|--(?:[ \t]+(?:{_QUOTED_WORD}|{DOUBLE_WORD}|{BARE_WORD}))+))?"""
 
 
 def _quoted(path: str) -> str:
     """In single quotes, inside which neither PowerShell nor a POSIX shell expands anything."""
     if os.name == "nt":
-        return "'" + "".join(c * 2 if c in _PS_QUOTES else c for c in path) + "'"
+        return "'" + "".join(c * 2 if c in PS_QUOTES else c for c in path) + "'"
     return "'" + path.replace("'", "'\\''") + "'"
 
 
@@ -274,7 +281,7 @@ def _restore_head(data_dir: str, program: str | None = None) -> str:
 
 def _restore_line_pattern(data_dir: str, program: str | None = None) -> re.Pattern:
     """The restore line the note gives, with a number and a project in place."""
-    return re.compile(rf"[ \t]*{re.escape(_restore_head(data_dir, program))}[0-9]+ {_QUOTED_WORD}[ \t]*")
+    return re.compile(rf"[ \t]*{re.escape(_restore_head(data_dir, program))}[0-9]+ {_QUOTED_WORD}{RESTORE_END}[ \t]*")
 
 
 def _listed(project: str) -> str:
@@ -311,6 +318,12 @@ def droid_prompt_context(payload: dict) -> str | None:
     if asked is None:
         return None  # `/undone`
     return _undo_note(payload, (asked.group(1) or "").strip().lower(), "Factory Droid", "/undo")
+
+
+# In the note after the restore line, for every host.
+_SOME_FILES = ("For some files only, end the restore line with -- and their paths in the project, each in quotes. A file "
+               "that changed again after that command is left as it is and named; --all at the end of the line puts it "
+               "back too.")
 
 
 def _undo_note(payload: dict, word: str, host: str, command: str, *, program: str | None = None,
@@ -357,6 +370,7 @@ def _undo_note(payload: dict, word: str, host: str, command: str, *, program: st
             f"Project folder: {project}",
             *(restore(project) if restore else
               [f"Restore line: {_restore_head(data_dir, program)}<n> {_quoted(project)}"]),
+            _SOME_FILES,
             "Snapshot list (`undo list`):",
             _listed(project),
         ])

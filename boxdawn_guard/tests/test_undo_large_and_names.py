@@ -246,7 +246,9 @@ def test_a_deleted_file_written_in_part_has_the_other_way_back(project, monkeypa
     said = [x for x in err.splitlines() if "in part" in x]
     assert len(said) == 1 and "b.txt" in said[0] and "undo restore 1" in said[0] and "undo restore 2" not in said[0], err
     assert "not put back: b.txt" not in err
-    assert undo._cli(["undo", "restore", "1", project]) == 0
+    # The half of it is there now and in no snapshot: without its name it would be left as changed later.
+    assert "with -- and what is named here" in said[0]
+    assert undo._cli(["undo", "restore", "1", project, "--", "b.txt"]) == 0
     assert _read(project, "b.txt") == b"then, a longer text"
 
 

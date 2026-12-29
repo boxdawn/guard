@@ -15,7 +15,7 @@ import pytest
 pytest.importorskip("tree_sitter_bash")
 
 from boxdawn_guard import codex_hook, command_hook, copilot_hook, cursor_hook, hook_time, undo  # noqa: E402
-from boxdawn_guard.tests.test_undo import project  # noqa: E402,F401 - `project` is a fixture
+from boxdawn_guard.tests.test_undo import RESTORE_ENDS, project  # noqa: E402,F401 - `project` is a fixture
 
 _PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "plugin")
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -515,14 +515,15 @@ def test_only_off_or_on_alone_turns_anything(project, monkeypatch, capsys, words
 
 
 @_needs_git
-def test_the_list_line_goes_on_and_the_restore_line_is_asked_about(project, monkeypatch, capsys):
+@pytest.mark.parametrize("end", RESTORE_ENDS)
+def test_the_list_line_goes_on_and_the_restore_line_is_asked_about(project, monkeypatch, capsys, end):
     _as_the_app(monkeypatch, project)
     _hook(_shell(project, "echo one"), monkeypatch, capsys)
     # The lines as this system's shell writes them (`&` in front on Windows), read by that shell's rules.
     monkeypatch.setattr(cursor_hook, "_SHELLS", ("PowerShell",) if os.name == "nt" else ("Bash",))
     assert _hook(_shell(project, cursor_hook._list_line(project)), monkeypatch, capsys) == {"permission": "allow"}
     before = len(_snapshots(project))
-    restore = f"{cursor_hook._list_line()} restore 1 {copilot_hook._quoted(project)}"
+    restore = f"{cursor_hook._list_line()} restore 1 {copilot_hook._quoted(project)}" + end
     out = _hook(_shell(project, restore), monkeypatch, capsys)
     assert out["permission"] == "ask" and "snapshot" in out["user_message"]
     assert len(_snapshots(project)) == before  # the restore takes its own first

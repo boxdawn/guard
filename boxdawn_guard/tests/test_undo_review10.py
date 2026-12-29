@@ -316,7 +316,7 @@ def test_a_snapshot_with_nothing_saved_names_what_was_left_out(project, monkeypa
 
 
 def test_going_back_does_not_say_a_file_made_anew_stays(project, capsys):
-    """A file deleted and made anew after the snapshot is in the snapshot: it goes back."""
+    """A file deleted and made anew after the snapshot is in the snapshot: with `--all` it goes back."""
     _write(project, "config.json", b'{"old": true}')
     undo.before_command(_payload(project, "echo one"), _data())
     os.remove(os.path.join(project, "config.json"))
@@ -324,7 +324,7 @@ def test_going_back_does_not_say_a_file_made_anew_stays(project, capsys):
     _write(project, "config.json", b'{"new": true}')
     _write(project, "made_since.txt", b"new")
     capsys.readouterr()
-    assert undo._cli(["undo", "restore", "1", project]) == 0
+    assert undo._cli(["undo", "restore", "1", project, "--all"]) == 0
     out = capsys.readouterr().out
     assert "Files that are not in snapshot 1 stay in place" in out and "made since" not in out
     assert _read(project, "config.json") == b'{"old": true}' and _read(project, "made_since.txt") == b"new"

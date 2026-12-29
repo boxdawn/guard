@@ -30,6 +30,11 @@ snapshot it takes first, so going back can itself be undone; anything else is
 skipped and named. A file made by the first restore stays when that restore is
 undone.
 
+`undo restore <n>` also leaves, and names, a file that changed again after the
+command snapshot `n` was taken before: one that is there now and is neither as
+in `n` nor as in the snapshot after it. `--all` puts those back too, and
+`-- <file or folder> ...` puts back what it names and nothing else.
+
 Nothing here may change the guard's decision or stop a command: the hook calls
 `before_command` after the decision is made and ignores whatever it raises.
 
@@ -60,7 +65,10 @@ Known limits:
 - A file rewritten with the same size and the same modified time may not be
   seen as changed.
 - A file changed by an edit tool is in the snapshot taken before the next Bash
-  or PowerShell command, not before.
+  or PowerShell command, not before. So a restore takes such a change for the
+  command's own, and undoes it; and while no snapshot was taken after `n`, every
+  change since `n`. The restore names the files, and what they held is in the
+  snapshot it takes first.
 - Two snapshots at once: the second command waits for the first up to
   `HOOK_BUDGET`, then goes on without one, and the list says so.
 - What comes back is the bytes of each file: not its read-only or hidden
@@ -171,6 +179,8 @@ LOG_WAIT = 2.0           # seconds a row waits for another writer of the record
 SUPPORTED = ("win32", "darwin", "linux")  # where this was measured; elsewhere it stays off and says so
 NAMED = 50               # how many left-out paths one row of the record names
 SHOWN = 10               # how many of the files it wrote a restore names
+LATER = "changed later"  # why a restore left a file that changed again after the command it goes back before
+UNSURE = "not in the next snapshot"  # why it left one of which that cannot be told: it could not be saved then
 # A snapshot leaves this much of the disk free, or a twentieth of a smaller disk; a restore's own does not.
 KEEP_FREE_BYTES = 1024 ** 3
 TELL = "_boxdawn_undo_tell"  # set in the hook's payload when the person is to hear that there was no room
@@ -1195,23 +1205,71 @@ class Store:
                 (new if how == b"A" else older).append(rel)
         return new, older
 
-    def restore(self, n: int) -> tuple[dict, dict, dict[str, str]]:
+    def _differ(self, one: dict, other: dict) -> set[str]:
+        """The files that are not the same in the two snapshots, or are in one of them only."""
+        said = self.git("diff-tree", "-r", "-z", "--no-renames", "--name-only", one["commit"], other["commit"],
+                        timeout=BACKGROUND_BUDGET)
+        return {os.fsdecode(p) for p in said.split(b"\0") if p}
+
+    def named(self, target: dict, asked: list[str]) -> set[str]:
+        """The files of snapshot `target` that `asked` names: files and folders, by their path from the project
+        folder or their whole path. Raises `LookupError` with every name the snapshot does not hold."""
+        import unicodedata  # here: every command loads this file
+
+        def alike(rel: str) -> str:  # as this system's file names compare; macOS may hand over a name decomposed
+            return os.path.normcase(unicodedata.normalize("NFC", rel)).replace(os.sep, "/")
+        held = self._names(target["commit"])
+        found, missing = set(), []
+        for word in asked:
+            paths = [word] if word.strip() else []  # an empty word is a variable that was not set, not the project
+            if os.path.isabs(word):  # the project's own path has its links followed
+                paths.append(os.path.join(os.path.realpath(os.path.dirname(word)), os.path.basename(word)))
+            hit: set[str] = set()
+            for path in paths:
+                try:
+                    rel = os.path.relpath(os.path.join(self.project, path), self.project).replace(os.sep, "/")
+                except ValueError:  # another drive
+                    continue
+                for form in (str, alike):
+                    want = form(rel)
+                    hit = hit or {h for h in held if rel == "." or form(h) == want or form(h).startswith(want + "/")}
+            found |= hit
+            if not hit:
+                missing.append(word)
+        if missing:
+            raise LookupError(f"not in snapshot {target['n']}: {', '.join(_shown(w) if w.strip() else repr(w) for w in missing)}. "
+                              "Nothing was written.")
+        return found
+
+    def restore(self, n: int, everything: bool = True, only: list[str] | None = None) -> tuple[dict, dict, dict[str, str]]:
         """Files as they were in snapshot `n`. The present goes into a snapshot
         first, and a file is written only where that snapshot holds what is on
         disk now. Files that are not in `n` stay; one deleted and made anew since is
-        in `n`, and goes back to what it was. Returns (target, present, skipped)."""
-        target = next((r for r in self.snapshots() if r["n"] == n), None)
+        in `n`, and goes back to what it was. Not `everything`: a file that changed again after the
+        next snapshot is left (`LATER`, `UNSURE`). `only`: just what these name (`named`), changed later or not.
+        Returns (target, present, skipped)."""
+        rows = self.snapshots()
+        target = next((r for r in rows if r["n"] == n), None)
         if target is None:
             raise LookupError(f"no snapshot {n}")
+        after = min((r for r in rows if r["n"] > n), key=lambda r: r["n"], default=None)
+        names = self._names(target["commit"]) if only is None else self.named(target, only)
         # Every git here has a time limit: one that waits on something holds the lock.
         present = self.snapshot({"note": f"before going back to {n}"}, budget=BACKGROUND_BUDGET, empty_ok=True)
         saved_now = self._names(present["commit"])
         differs = self.git("diff", "--name-only", "-z", present["commit"], timeout=BACKGROUND_BUDGET)
         differs = {os.fsdecode(p) for p in differs.split(b"\0") if p}
+        later: set[str] = set()
+        unsure: set[str] = set()
+        if after is not None and not everything and only is None:
+            later = saved_now & self._differ(present, target) & self._differ(present, after)
+            left_out = {rel for key in ("too_large", "unreadable") for rel in after.get(key) or []}
+            more = any(after.get(key + "_more") for key in ("too_large", "unreadable"))  # not all are named
+            unsure = (later - self._names(after["commit"]) if more else later & left_out) if left_out else set()
         links: dict[str, bool] = {}
         pipes: dict[str, bool] = {}
         write, skipped = [], {}
-        for rel in sorted(self._names(target["commit"])):
+        for rel in sorted(names):
             full = os.path.join(self.project, rel)
             parts = rel.split("/")
             above = ["/".join(parts[:i]) for i in range(1, len(parts))]
@@ -1227,6 +1285,8 @@ class Store:
                 skipped[rel] = "a file now stands where its folder was"
             elif os.name != "nt" and self._pipe_above(rel, pipes):
                 skipped[rel] = "a pipe, a socket or a device named .gitattributes stands in its folder or one above"
+            elif rel in later:
+                skipped[rel] = UNSURE if rel in unsure else LATER
             else:
                 write.append(rel)
         # Files that were closed to others then, or are now: written so that nobody else can read them meanwhile.
@@ -1527,9 +1587,9 @@ def start(project: str, data_dir: str, note: str = "session start", late_for: st
         return f"failed: {said}"
 
 
-def _first(names: list[str]) -> str:
-    more = f" and {len(names) - SHOWN} more" if len(names) > SHOWN else ""
-    return ", ".join(map(_shown, names[:SHOWN])) + more
+def _first(names: list[str], most: int = SHOWN) -> str:
+    more = f" and {len(names) - most} more" if len(names) > most else ""
+    return ", ".join(map(_shown, names[:most])) + more
 
 
 def _left_out(row: dict) -> str:
@@ -1544,9 +1604,22 @@ def _left_out(row: dict) -> str:
     return f"\n        not in it - {'; '.join(parts)}" if parts else ""
 
 
+def _restore_words(argv: list[str]) -> tuple[int, str, bool, list[str] | None] | None:
+    """The number, the project, `--all` and the names after `--` of an `undo restore` line; None if it is not one."""
+    if argv[:2] != ["undo", "restore"] or not re.fullmatch(r"[0-9]+", "".join(argv[2:3])):
+        return None
+    rest = argv[3:]
+    project = rest.pop(0) if rest and rest[0] not in ("--all", "--") else os.getcwd()
+    if not rest or rest == ["--all"]:
+        return int(argv[2]), project, bool(rest), None
+    return (int(argv[2]), project, False, rest[1:]) if rest[0] == "--" and len(rest) > 1 else None
+
+
 def _cli(argv: list[str]) -> int:
-    """`undo-start <project>` · `undo list [project]` · `undo restore <n> [project]`
-    The project is the folder Claude Code was started in; without it, the current folder."""
+    """`undo-start <project>` · `undo list [project]` · `undo restore <n> [project] [--all | -- <file or folder> ...]`
+    The project is the folder Claude Code was started in; without it, the current folder.
+    A restore leaves a file that changed again after that command, and names it. `--all` puts those back too;
+    `--` puts back only what is named after it, by its path in the project."""
     for stream in (sys.stdout, sys.stderr):  # a console that cannot show a character must not end the list
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
@@ -1610,8 +1683,10 @@ def _cli(argv: list[str]) -> int:
             elif "unprotected" in r:
                 print(f"   -  {when}  NO SNAPSHOT ({_shown(r['unprotected'])}) {what}")
         return 0
-    if argv[:2] == ["undo", "restore"] and len(argv) in (3, 4) and re.fullmatch(r"[0-9]+", argv[2]):
-        store = Store(os.path.realpath(argv[3] if len(argv) > 3 else os.getcwd()), data_dir)
+    asked = _restore_words(argv)
+    if asked:
+        number, folder, everything, only = asked
+        store = Store(os.path.realpath(folder), data_dir)
         if sys.platform not in SUPPORTED:
             print("boxdawn guard undo: not supported on this system yet", file=sys.stderr)
             return 1
@@ -1624,8 +1699,8 @@ def _cli(argv: list[str]) -> int:
         if not known:
             print(f"boxdawn guard undo: no snapshots of {_shown(store.project)}", file=sys.stderr)
             return 1
-        if not any(r["n"] == int(argv[2]) for r in known):
-            print(f"boxdawn guard undo: no snapshot {int(argv[2])}", file=sys.stderr)
+        if not any(r["n"] == number for r in known):
+            print(f"boxdawn guard undo: no snapshot {number}", file=sys.stderr)
             return 1
         if not os.path.lexists(store.project):
             os.makedirs(store.project)  # the whole folder was removed: its files go back into a new one
@@ -1649,7 +1724,7 @@ def _cli(argv: list[str]) -> int:
                 return " Whether the state before this attempt was saved is not known: see `undo list`."
             return f" The state before this attempt is snapshot {taken[-1]['n']}" if taken else ""
         try:
-            target, present, skipped = store.restore(int(argv[2]))
+            target, present, skipped = store.restore(number, everything, only)
         except LookupError as exc:
             print(f"boxdawn guard undo: {exc}", file=sys.stderr)
             return 1
@@ -1662,8 +1737,11 @@ def _cli(argv: list[str]) -> int:
                 print(f"  written in part or gone: {_first(exc.broken)}. What they held before is in snapshot "
                       f"{exc.present['n']}: `undo restore {exc.present['n']}` puts it back.", file=sys.stderr)
             if exc.half:
+                # Without `--` or `--all` the next try would take it for a file that changed later, and leave it.
+                again = "the same line again" if everything or only else \
+                    f"`undo restore {number}` with -- and what is named here at the end of the line"
                 print(f"  written in part, and not there before: {_first(exc.half)}. When what stopped this is "
-                      f"mended, `undo restore {int(argv[2])}` again writes the whole of it.", file=sys.stderr)
+                      f"mended, {again} writes the whole of it.", file=sys.stderr)
             whole = [rel for rel in exc.rest if rel not in exc.broken and rel not in exc.half]
             for label, names in (("put back", exc.done or []), ("not put back", whole),
                                  ("left as it is", [f"{rel} ({why})" for rel, why in exc.skipped.items()])):
@@ -1688,34 +1766,48 @@ def _cli(argv: list[str]) -> int:
             return 1
         finally:
             store.release()
-        total = len(store._names(target["commit"]))
+        names = store._names(target["commit"]) if only is None else store.named(target, only)
+        total = len(names)
         back = total - len(skipped)
+        kept = [rel for rel, why in skipped.items() if why == LATER]
+        unsure = [rel for rel, why in skipped.items() if why == UNSURE]
         try:
-            new, older = store.differing(present, target, skipped)
+            new, older = ([rel for rel in some if rel in names] for some in store.differing(present, target, skipped))
         except Exception:  # noqa: BLE001 - the files are back; only their names are missing
             new = older = None
         if back:
-            print(f"{back} of the {total} files in snapshot {target['n']} are as they were then. "
-                  f"The state just before this is snapshot {present['n']}. "
-                  f"Files that are not in snapshot {target['n']} stay in place.")
+            before = f"The state just before this is snapshot {present['n']}."
+            if only:
+                print(f"{back} of the {total} files named are as they were in snapshot {target['n']}. {before} "
+                      "Every other file stays as it is.")
+            else:
+                print(f"{back} of the {total} files in snapshot {target['n']} are as they were then. {before} "
+                      f"Files that are not in snapshot {target['n']} stay in place.")
             if target.get("before"):
                 print(f"  Snapshot {target['n']} was taken before: {_shown(target['before'])}")
             if new is None:
                 print("  Which files were different is not known.")
             elif not new and not older:
-                print("  No file was different.")
+                print("  No other file was different." if kept or unsure else "  No file was different.")
             if new:
                 print(f"  came back: {_first(new)}")
             if older:
                 print(f"  changed after snapshot {target['n']}, and now as they were then: {_first(older)}. "
                       f"What they held just before this is in snapshot {present['n']}.")
         else:
-            print(f"Nothing was put back: snapshot {target['n']} holds {total} files"
+            print(f"Nothing was put back: snapshot {target['n']} holds {total} {'of the files named' if only else 'files'}"
                   + (" and each was left as it is." if total else "."), file=sys.stderr)
-        for rel, reason in list(skipped.items())[:NAMED]:
+        command = target.get("before")
+        for left, why in ((kept, f"changed {'after that command' if command else 'later'}"),
+                          (unsure, (f"could not be saved in the snapshot after {'that command' if command else 'it'}, so "
+                                    "whether it changed later is not known"))):
+            if left:  # the list to look at before `--all`: longer than the others
+                print(f"  left as it is, {why}: {_first(left, NAMED)}. To put these back too, add --all to the same line.")
+        others = [(rel, why) for rel, why in skipped.items() if why not in (LATER, UNSURE)]
+        for rel, reason in others[:NAMED]:
             print(f"  left as it is: {_shown(rel)} ({reason})")
-        if len(skipped) > NAMED:  # a snapshot from before a folder was left out holds all its files
-            print(f"  left as it is: and {len(skipped) - NAMED} more")
+        if len(others) > NAMED:  # a snapshot from before a folder was left out holds all its files
+            print(f"  left as it is: and {len(others) - NAMED} more")
         return 0 if back else 1
     print(_cli.__doc__, file=sys.stderr)
     return 1

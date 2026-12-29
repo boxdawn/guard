@@ -17,7 +17,7 @@ import pytest
 pytest.importorskip("tree_sitter_bash")
 
 from boxdawn_guard import codex_hook, copilot_hook, gemini_hook, hook_time, settings_paths, undo  # noqa: E402
-from boxdawn_guard.tests.test_undo import project  # noqa: E402,F401 - `project` is a fixture
+from boxdawn_guard.tests.test_undo import RESTORE_ENDS, project  # noqa: E402,F401 - `project` is a fixture
 
 _PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "plugin-gemini")
 sys.path.insert(0, _PLUGIN)
@@ -185,9 +185,10 @@ def test_off_and_on(project, monkeypatch, capsys):
 
 
 @_needs_git
-def test_the_restore_line_is_refused_for_the_person_to_type_after_the_bang(project, monkeypatch, capsys):
+@pytest.mark.parametrize("end", RESTORE_ENDS)
+def test_the_restore_line_is_refused_for_the_person_to_type_after_the_bang(project, monkeypatch, capsys, end):
     assert _hook(_shell(project, "python wipe.py"), monkeypatch, capsys) is None
-    line = _restore_line(_note(project, monkeypatch, capsys)).replace("<n>", "1")
+    line = _restore_line(_note(project, monkeypatch, capsys)).replace("<n>", "1") + end
     out = _hook(_shell(project, line), monkeypatch, capsys)
     assert out["decision"] == "deny"
     assert "snapshot" in out["reason"] and "after `!`" in out["reason"]

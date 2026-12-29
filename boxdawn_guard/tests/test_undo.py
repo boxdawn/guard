@@ -16,6 +16,8 @@ from boxdawn_guard import command_hook, undo
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
+RESTORE_ENDS = ("", " --all", " -- 'notes.txt' src")  # what may stand after the project on a restore line
+
 
 def _write(root, rel, data: bytes):
     path = os.path.join(root, rel)
