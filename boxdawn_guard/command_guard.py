@@ -6447,8 +6447,8 @@ class _Judge:
     # a shell script this line runs ─────────────────────────────────────────
     def _read_script(self, word: str, name: str, args: list[Value]) -> None:
         """`bash x.sh`, `./x.sh`: what the script holds is read from disk, as
-        typed here. Only what would be refused asks, and a delete on another machine
-        (`_REMOTE_DELETES`); a delete of a path known only at run time (`rm -rf "$TMP"`,
+        typed here. Only what would be refused asks, and a hosting or database service's
+        delete (`_TAKES_DOWN`); a delete of a path known only at run time (`rm -rf "$TMP"`,
         how scripts clean up) does not."""
         try:
             self._read_task(name, args)  # and read as a script too, below: `./make` may be the project's own
@@ -6550,8 +6550,7 @@ class _Judge:
                 ran_out = True
             found = list(zip(inner.findings, inner.reasons))
             refused += [(f, r) for f, r in found if f.level == "deny" and f.rule != "rm.runtime"]
-            remote += [(f, r) for f, r in found if f.level == "ask" and f.rule in _REMOTE_DELETES
-                       and not r.endswith(_SYNC_DELETES)]
+            remote += [(f, r) for f, r in found if f.level == "ask" and _TAKES_DOWN in r]
             nested += inner.tasks_seen or []
             if ran_out:
                 break
@@ -6565,7 +6564,7 @@ class _Judge:
                 self._record("ask", finding.rule, reason, finding.target)
         for at, (finding, reason) in enumerate(list(dict.fromkeys(remote))[:_SCRIPT_REASONS_MOST]):
             if not at:
-                self._record("ask", finding.rule, f"`{path}` runs a command that deletes on another machine", finding.target)
+                self._record("ask", finding.rule, f"`{path}` runs a command that deletes an app or its data, or takes one down", finding.target)
             self._record("ask", finding.rule, reason, finding.target)
         if nested and self.task_depth < _TASK_DEPTH_MOST:  # `$(MAKE) -C sub`, `"ci": "npm test"`, `sh x.sh`
             self.task_depth += 1
@@ -11373,11 +11372,11 @@ def _google_storage_delete(name: str, words: list[str]) -> Optional[str]:
     return f"{said} -d" if "d" in letters and "n" not in letters else None
 
 
-# Deletes on another machine, which no snapshot brings back: asked about in a script the line runs too, where a
-# command that only asks is else passed over (`_Judge._read_script_at`). Not a sync that deletes what its source
-# lacks: that is how a deploy script puts a site up.
-_REMOTE_DELETES = frozenset({"cloud.delete", "gh.delete", "helm.uninstall"})
-_SYNC_DELETES = "deletes files the source does not have"
+# What the reason says for a hosting or database service's own delete (`_SERVICE_DELETES`, `firebase`). Those are asked about
+# in a script the line runs too, where a command that only asks is else passed over (`_Judge._read_script_at`): no
+# snapshot brings back an app or a database. Not `gh api -X DELETE`, `gsutil rm` or `helm uninstall`: scripts take
+# off labels, tidy up old files and set a release up anew with them.
+_TAKES_DOWN = "deletes or takes down"
 
 # Hosting and database services' own commands that delete an app, a volume, a bucket or a database, or take one down,
 # as the services' documents spell them: by program, its options that take the next word, and the commands (`a|b`: either).
