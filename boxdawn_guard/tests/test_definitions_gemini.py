@@ -22,7 +22,10 @@ FIRST = "Boxdawn guard: now keeping note of what runs by itself in this folder: 
 @pytest.fixture(autouse=True)
 def _plain(monkeypatch, tmp_path):
     for name in ("GEMINI_CLI_TRUST_WORKSPACE", "GEMINI_RESTRICTED_MODE", "GEMINI_CLI_TRUSTED_FOLDERS_PATH",
-                 "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_OPTION_UNDO", "BDX_GUARD_HOST"):
+                 "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_OPTION_UNDO", "BDX_GUARD_HOST",
+                 # The hook sets these itself: named here, each is put back after the test.
+                 "CLAUDE_PLUGIN_OPTION_UNDO_INSTEAD_OF_GIT_ASKS", "CLAUDE_PLUGIN_OPTION_JUDGMENT_LOG",
+                 "CLAUDE_PLUGIN_OPTION_KEEP_SECRETS_OUT_OF_GREP"):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
     monkeypatch.setenv("GEMINI_CLI_HOME", str(tmp_path / "home"))
