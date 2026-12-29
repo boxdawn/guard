@@ -78,10 +78,13 @@ EFFECTS = {"shell": "run", "file_read": "read", "search": "read", "file_write": 
 _PATH_KEYS = ("file_path", "path", "notebook_path")
 _GROK_PATH_KEYS = ("file_path", "target_file", "path", "target_directory", "target_notebook")
 _NAME = re.compile(r"[A-Za-z0-9_.:-]{1,120}")  # a tool's or a server's name, an id, a mode: no free text
-# Characters a reader does not see, by kind. Unicode tags, but not those of a flag (after U+1F3F4);
+# Characters a reader does not see, by kind. Unicode tags, but not those that make the flag of England, Scotland or
+# Wales out of a black flag (U+1F3F4, `gbeng`, `gbsct` or `gbwls` in tags, the end tag): the three that are drawn;
 # direction overrides and isolates; zero-width characters only eight or more in a row: one alone is
 # ordinary (a joiner in an emoji or in Persian, a mark at the start of a file).
-_HIDDEN = (("tags", re.compile("(?<![\U0001F3F4\U000E0000-\U000E007F])[\U000E0000-\U000E007F]")),
+_TAG = "[\U000E0000-\U000E007F]"
+_FLAGS = "|".join("".join(chr(0xE0000 + ord(c)) for c in name) + "\U000E007F" for name in ("gbeng", "gbsct", "gbwls"))
+_HIDDEN = (("tags", re.compile(f"(?<![\U0001F3F4\U000E0000-\U000E007F]){_TAG}|\U0001F3F4(?={_TAG})(?!(?:{_FLAGS})(?!{_TAG}))")),
            ("bidi", re.compile("[\u202A-\u202E\u2066-\u2069]")),
            ("zero_width_run", re.compile("[\u200B-\u200D\u2060-\u2064\uFEFF]{8,}")))
 # What a fetcher may read another way than `urlsplit` does (`tool_policy.host_of` reads a URL the same way).
@@ -337,6 +340,8 @@ def entry(payload, *, build: str | None = None, now: float, salted: bytes | None
             kinds = hidden(text)
             if kinds:
                 line["hidden"] = kinds
+        elif phase == "post_failed" and isinstance(payload.get("error"), str) and hidden(payload["error"]):
+            line["hidden"] = hidden(payload["error"])  # what a failed call said goes to the agent too
     if build:
         line["build"] = build
     return line
@@ -510,7 +515,7 @@ def _cli(argv: list[str]) -> int:
             from boxdawn_guard.result_notice import notice as result_notice
             line = result_notice(payload, data_dir)
             if line:
-                print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": line}}))
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": payload["hook_event_name"], "additionalContext": line}}))
         except Exception:  # noqa: BLE001 - see the module docstring
             pass
         return 0

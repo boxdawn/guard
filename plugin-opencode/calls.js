@@ -39,7 +39,8 @@ const KINDS = {
 const EFFECTS = { shell: "run", file_read: "read", search: "read", file_write: "write", web: "read", agent: "run", mcp: "unknown" }
 const NAME = /^[A-Za-z0-9_.:-]{1,120}$/ // no free text
 const HIDDEN = [
-  ["tags", /(?<![\u{1F3F4}\u{E0000}-\u{E007F}])[\u{E0000}-\u{E007F}]/u],
+  // Not the flags of England, Scotland and Wales: a black flag, `gbeng`, `gbsct` or `gbwls` in tags, the end tag.
+  ["tags", /(?<![\u{1F3F4}\u{E0000}-\u{E007F}])[\u{E0000}-\u{E007F}]|\u{1F3F4}(?=[\u{E0000}-\u{E007F}])(?!\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F}(?![\u{E0000}-\u{E007F}]))/u],
   ["bidi", /[\u202A-\u202E\u2066-\u2069]/u],
   ["zero_width_run", /[\u200B-\u200D\u2060-\u2064\uFEFF]{8,}/u],
 ]

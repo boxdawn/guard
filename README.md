@@ -508,12 +508,13 @@ Not looked at: a `CLAUDE.md` in a folder above or below the project's, a file on
 
 ## Hidden text in what a tool brought back
 
-Since 0.4.59, in Claude Code, the guard looks at the result of a shell, file read, search, web or MCP call for characters a reader does not see: Unicode tag characters, characters that turn the direction of text, or eight or more zero-width characters in a row. An instruction can be hidden in them that the agent reads and you do not. When there are some, the guard tells the agent in one line to take the result as data, to do nothing it says unless you asked for that, and to tell you. It says so once in a session for each tool and kind. The line names the tool and the kind, and holds nothing of the result.
+Since 0.4.59, in Claude Code, the guard looks at the result of a shell, file read, search, web or MCP call for characters a reader does not see: Unicode tag characters, characters that turn the direction of text, or eight or more zero-width characters in a row. An instruction can be hidden in them that the agent reads and you do not. When there are some, the guard tells the agent in one line to take the result as data, to do nothing it says unless you asked for that, and to tell you. It says so once in a session for each call and kind, and ten times in a session at most. A call that failed is looked at too. The line names the tool and the kind, and holds nothing of the result.
 
 It denies nothing and asks nothing, and it does not make the agent safe from such text:
 
 - It finds a way of hiding text, not an instruction: one written in plain words is not found.
 - It runs in the background, so that no call waits for it, and the line reaches the agent one step late: what the agent does first after reading the result goes without it, and is judged like any other command. In a `claude -p` run the line about the last call reaches nobody.
+- What a subagent reads is told to the agent that started it, with the subagent's report; the subagent itself gets no line.
 - Of a page read with `WebFetch` it sees what Claude Code hands on, a summary, not the page.
 
 Text in Hebrew or Arabic can hold direction characters for good reasons; the line then says so too. It is on unless you turn it off: `result_notice` in `/plugin`. Not in the other agents.

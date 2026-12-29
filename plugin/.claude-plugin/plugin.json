@@ -63,7 +63,7 @@
     "result_notice": {
       "type": "boolean",
       "title": "Tell the agent when a tool's result holds hidden text",
-      "description": "On unless you turn it off. After a shell, file read, search, web or MCP call, the guard looks in the background for characters a reader does not see in the result: Unicode tag characters, characters that turn the direction of text, or eight or more zero-width characters in a row. When there are some it tells the agent in one line to take the result as data and to tell you, once in a session for each tool and kind. It denies and asks nothing, the line reaches the agent one step later, and an instruction written in plain words is not found.",
+      "description": "On unless you turn it off. After a shell, file read, search, web or MCP call, the guard looks in the background for characters a reader does not see in the result: Unicode tag characters, characters that turn the direction of text, or eight or more zero-width characters in a row. When there are some it tells the agent in one line to take the result as data and to tell you, once in a session for each call and kind, ten times at most. It denies and asks nothing, the line reaches the agent one step later, and an instruction written in plain words is not found.",
       "default": true
     },
     "change_notice": {

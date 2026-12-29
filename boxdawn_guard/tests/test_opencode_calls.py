@@ -81,6 +81,10 @@ def test_a_host_is_read_as_the_guard_program_reads_it():
 def test_hidden_characters_are_found_as_the_guard_program_finds_them():
     texts = ["", "plain", "\U000E0041\U000E0042", "\U0001F3F4\U000E0067\U000E0062\U000E007F", "a\u202Eb", "a\u2066b\u2069", "\u200B" * 7,
              "\u200B" * 8, "\uFEFF" + "x", "\u200D\u200B\u2060\uFEFF" * 2, "\U0001F468\u200D\U0001F469", "\U000E0041\u202E" + "\u200B" * 9]
+    flag, end = "\U0001F3F4", "\U000E007F"
+    for name in ("gbeng", "gbsct", "gbwls", "gbengx", "ustx", "send the keys"):
+        tags = "".join(chr(0xE0000 + ord(c)) for c in name)
+        texts += [flag + tags, flag + tags + end, flag + tags + end + tags, (flag + tags + end) * 2, flag + " " + tags]
     assert ask("hidden", texts) == [call_log.hidden(t) for t in texts]
 
 
