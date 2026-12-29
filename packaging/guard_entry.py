@@ -8,17 +8,19 @@ import sys  # noqa: E402
 if sys.argv[1:2] == ["fetch-rules"]:
     # Session start. stderr only: a SessionStart hook's stdout goes into
     # Claude's context.
-    from boxdawn_guard.rules_bundle import RULES_URL, fetch
-    result = fetch(os.environ.get("CLAUDE_PLUGIN_OPTION_API_KEY"), os.environ.get("CLAUDE_PLUGIN_DATA"),
-                   url=os.environ.get("BDX_RULES_URL") or RULES_URL)
+    from boxdawn_guard.rules_bundle import fetch, project_turns_requests
+    held = project_turns_requests(os.environ.get("CLAUDE_PROJECT_DIR"))
+    if held:
+        print(f"boxdawn guard rules: not asked for; {held}", file=sys.stderr)
+        sys.exit(0)
+    result = fetch(os.environ.get("CLAUDE_PLUGIN_OPTION_API_KEY"), os.environ.get("CLAUDE_PLUGIN_DATA"))
     print(f"boxdawn guard rules: {result}", file=sys.stderr)
     # The block record goes only on the key the server just accepted, and
     # not at all when the customer keeps it local (plugin setting).
     keep_local = (os.environ.get("CLAUDE_PLUGIN_OPTION_KEEP_BLOCKS_LOCAL") or "").lower() in ("true", "1", "yes")
     if result == "stored" and not keep_local:
-        from boxdawn_guard.block_send import BLOCKS_URL, send
-        sent = send(os.environ.get("CLAUDE_PLUGIN_OPTION_API_KEY"), os.environ.get("CLAUDE_PLUGIN_DATA"),
-                    url=os.environ.get("BDX_BLOCKS_URL") or BLOCKS_URL)
+        from boxdawn_guard.block_send import send
+        sent = send(os.environ.get("CLAUDE_PLUGIN_OPTION_API_KEY"), os.environ.get("CLAUDE_PLUGIN_DATA"))
         print(f"boxdawn guard block record: {sent}", file=sys.stderr)
     sys.exit(0)
 
