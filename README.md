@@ -506,7 +506,7 @@ Not looked at: a `CLAUDE.md` in a folder above or below the project's, a file on
 
 ## MCP tools that delete
 
-In Claude Code the guard asks before a call to a connected server's tool that deletes something, because the guard makes no copy before such a call and cannot bring back what it deletes. It goes by two things:
+Since 0.4.59, in Claude Code, the guard asks before a call to a connected server's tool that deletes something, because the guard makes no copy before such a call and cannot bring back what it deletes. It goes by two things:
 
 - **The tool's name**, when a word of it says so: delete, destroy, drop, purge, truncate, wipe, erase, terminate, uninstall (`delete_project`, `drop-database`, `pods_delete`), a reset of a branch, database, schema or project, and `remove` or `empty` of a thing that holds others (`remove_volume`, `empty_bucket`). A name that only reads (`list_delete_requests`), a browser's tools and the purge of a cache are left out.
 - **The statement**, when the name says the tool runs one (`execute_sql`, `apply_migration`, `query`): `DROP TABLE` and the like, `TRUNCATE`, `DELETE` without `WHERE`. In a shell command these are denied; here they are asked about.
