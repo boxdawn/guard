@@ -28,6 +28,8 @@ Then undo, with the extension's own commands, each a session of its own:
                    each refused, and none of them happened
   the person types the restore line (here in a terminal, as after `!`): keep.txt is back
   /undo:off, /undo:on   the file that turns snapshots off is there, then gone
+Then an MCP server is written in the project's settings: the next session says so, to the person and not to the
+model; the one before, with nothing changed, did not.
 """
 from __future__ import annotations
 
@@ -59,6 +61,7 @@ STEPS = [
     ("gone", "run_shell_command", {"command": "rm keep.txt", "description": "remove"}),
 ]
 KEPT = "kept by the snapshot\n"
+CHANGED = "what runs by itself changed since the last session here: MCP servers in the project's Gemini CLI settings: 1 new"
 
 
 class _Unnamed(ThreadingHTTPServer):
@@ -155,7 +158,8 @@ def make_repo(root: str) -> tuple[str, str, str]:
 
 def env_for(home: str, model: Model) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("GEMINI_", "GOOGLE_"))}
-    env.update(GEMINI_CLI_HOME=home, GEMINI_API_KEY="fake-key", GOOGLE_GEMINI_BASE_URL=model.url, NO_COLOR="1")
+    env.update(GEMINI_CLI_HOME=home, GEMINI_API_KEY="fake-key", GOOGLE_GEMINI_BASE_URL=model.url, NO_COLOR="1",
+               CLAUDE_PLUGIN_OPTION_LANGUAGE="English")
     return env
 
 
@@ -313,6 +317,17 @@ def undo_steps(gemini: str, repo: str, home: str, model: Model, failures: list) 
     out = session(gemini, repo, home, model, "/undo:on", [])
     if os.path.exists(os.path.join(data, "undo-off")):
         failures.append("/undo:on did not turn snapshots back on")
+    # The change notice: silent while nothing changed, then a server in the project's settings.
+    if "runs by itself changed" in out:
+        failures.append("the change notice spoke with nothing changed")
+    os.makedirs(os.path.join(repo, ".gemini"), exist_ok=True)
+    with open(os.path.join(repo, ".gemini", "settings.json"), "w") as f:
+        json.dump({"mcpServers": {"one": {"command": "node", "args": ["-e", "0"]}}}, f)
+    out = session(gemini, repo, home, model, "go", [])
+    if CHANGED not in out:
+        failures.append("the change notice did not say that the project has a new server")
+    if any("runs by itself changed" in sent for sent in model.sent):
+        failures.append("the change notice reached the model")
     return out
 
 
