@@ -45,8 +45,11 @@ _HOLDS = re.compile(r"(?:volume|container|database|db|bucket|table|schema|projec
 # A quoted text, whole; a quoted name, whole; a comment to the end of its line.
 _QUIET = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|--(?=\s|$)[^\n]*")
 # With one of these outside a quoted text and a comment, where the next quoted text ends depends on the database, or
-# a quoted text may be run. Inside one they are only text; a backslash is not sure there either.
-_NOT_SURE = re.compile(r"[#$`\[]|/\*|--\S|\b(?:exec|execute|prepare|do)\b", re.IGNORECASE)
+# a quoted text may be run (`dblink_exec('...')`). Inside one they are only text. A quoted text stands as `''` here,
+# so that `--'` and Oracle's `q'[...]'` are seen.
+_NOT_SURE = re.compile(r"[#$`\[]|/\*|//|--\S|\bn?q''|\b\w*exec\w*|\b(?:prepare|do)\b", re.IGNORECASE)
+# These are not sure inside one either: a backslash, a line's end that only some databases take, BigQuery's quotes.
+_NEVER_SURE = re.compile(r"\\|\r(?!\n)|'{3}|\"{3}")
 _STARTS = re.compile(r"(?:^|;)(?:[\s(]|--[^\n]*\n)*(?:drop|truncate|delete|alter|with|begin|explain|do|exec|execute|"
                      r"flushall|flushdb)\b", re.IGNORECASE)
 _DEEPEST = 16
@@ -93,7 +96,8 @@ def _texts(value, depth: int = 0) -> list[str]:
 
 def _statement(text: str) -> str:
     """The text with its quoted texts emptied and its comments out, where it is sure what those are."""
-    if "\\" not in text and not _NOT_SURE.search(_QUIET.sub(" ", text)):
+    bare = _QUIET.sub(lambda m: " " if m[0][0] == "-" else "''", text)
+    if not _NEVER_SURE.search(text) and not _NOT_SURE.search(bare):
         text = _QUIET.sub(lambda m: "''" if m[0][0] == "'" else " " if m[0][0] == "-" else m[0], text)
     return re.sub(r"(?i)\btruncate\(", "(", text)  # the function on a number, not the statement
 

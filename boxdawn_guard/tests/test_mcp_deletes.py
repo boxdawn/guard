@@ -57,6 +57,10 @@ def test_other_names_get_no_answer(name):
     "SELECT $$don't$$; DROP TABLE users; SELECT 'x'", "--don't\nDROP TABLE users; SELECT 'x'",
     # a mark inside a quoted text is only text, and what comes after the text is read
     "SELECT '/*'; DROP TABLE users; SELECT '*/'", "SELECT 'a # b [ $'; DROP TABLE users", "EXECUTE('DROP TABLE users')",
+    # quotes and comments that only some databases have (review 12-29)
+    "SELECT 1 --'#\n;DROP TABLE users; SELECT ''", "SELECT 1 -- don't\r;DROP TABLE users; SELECT ''",
+    "SELECT q'[it's]' FROM dual; DROP TABLE users; SELECT ''", "SELECT 1 // don't\n; DROP TABLE users; SELECT ''",
+    "SELECT '''it's'''; DROP TABLE users; SELECT ''",
 ])
 def test_a_statement_that_deletes_is_asked_about(statement):
     for name in ("mcp__supabase__execute_sql", "mcp__neon__run_sql", "mcp__supabase__apply_migration", "mcp__pg__query"):
@@ -79,6 +83,11 @@ def test_a_database_clients_name_is_sure_to_run_a_statement():
     for name in ("mcp__heroku__pg_psql", "mcp__mysql__mysql_query", "mcp__x__postgresql_run"):
         assert said(call(name, command="# note\nDROP TABLE users")) == "ask", name
         assert said(call(name, command="SELECT 1")) is None, name
+
+
+def test_a_quoted_text_given_to_a_function_that_runs_it_is_read():
+    for text in ("SELECT dblink_exec('DROP TABLE users')", "sp_executesql N'DROP TABLE users'"):
+        assert said(call("mcp__supabase__execute_sql", query=text)) == "ask", text
 
 
 def test_a_question_in_words_is_no_statement():
