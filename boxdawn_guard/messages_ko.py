@@ -126,7 +126,7 @@ _TABLE = (
     ("text known only at run time is fed into `{}` as code", "실행해야만 알 수 있는 내용이 `{0}` 에 코드로 들어갑니다"),
     ("`{}` is downloaded and then run by this same command", "`{0}`: 이 명령이 내려받은 파일을 곧바로 실행합니다"),
     ("`{}` runs a command that would be refused", "`{0}`: 안에 거절될 명령이 있습니다"),
-    ("`{}` runs a command that deletes on another machine", "`{0}`: 안에 다른 컴퓨터의 것을 지우는 명령이 있습니다"),
+    ("`{}` runs a command that deletes an app or its data", "`{0}`: 안에 앱이나 그 데이터를 지우는 명령이 있습니다"),
     # rights and scripts
     ("`{}` runs a command with more rights", "`{0}`: 관리자 권한으로 명령을 실행합니다"),
     ("`{}` may run a program with more rights", "`{0}`: 더 높은 권한으로 프로그램을 실행할 수 있습니다"),

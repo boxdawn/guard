@@ -2,7 +2,7 @@
 judged as typed. Only what would be refused asks, under `script.refused` with
 the script's own reasons; a delete of a path known only at run time
 (`rm -rf "$TMP"`, how scripts clean up) does not, nor does anything that would
-only ask, but for a delete on another machine (`test_script_remote_deletes.py`). Nothing is ever refused for a script: what it holds can change.
+only ask, but for a hosting service's own delete (`test_script_remote_deletes.py`). Nothing is ever refused for a script: what it holds can change.
 """
 from __future__ import annotations
 
