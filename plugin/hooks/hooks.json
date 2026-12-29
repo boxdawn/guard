@@ -36,7 +36,7 @@
         ]
       },
       {
-        "matcher": "Read|Grep|Write|Edit|MultiEdit|ApplyPatch",
+        "matcher": "Read|Grep|Write|Edit|MultiEdit|ApplyPatch|Delete",
         "hooks": [
           {
             "type": "command",
@@ -83,7 +83,7 @@
         ]
       },
       {
-        "matcher": "Bash|PowerShell|Read|Grep|Glob|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch|Agent|Task|Skill|Workflow|mcp__.*",
+        "matcher": "Bash|PowerShell|Read|Grep|Glob|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch|Agent|Task|Skill|Workflow|Delete|mcp__.*",
         "hooks": [
           {
             "type": "command",
@@ -97,7 +97,7 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "Bash|PowerShell|Read|Grep|Glob|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch|Agent|Task|Skill|Workflow|mcp__.*",
+        "matcher": "Bash|PowerShell|Read|Grep|Glob|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch|Agent|Task|Skill|Workflow|Delete|mcp__.*",
         "hooks": [
           {
             "type": "command",

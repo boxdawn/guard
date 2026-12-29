@@ -223,6 +223,32 @@ def load_stored(data_dir: str | None, *, now: float | None = None,
 
 # ── fetching (session start) ────────────────────────────────────────────────
 
+# What decides where this program's requests go and with which key: not for a project's files to set.
+_TURNS_REQUESTS = frozenset({"claude_plugin_option_api_key",
+                             "http_proxy", "https_proxy", "all_proxy", "no_proxy", "ssl_cert_file", "ssl_cert_dir",
+                             "openssl_conf", "openssl_modules", "sslkeylogfile"})
+
+
+def project_turns_requests(project_dir: str | None) -> str | None:
+    """Why no request is made in this project, or None.
+
+    Where the key goes is not the project's to say. A proxy set in the person's shell or own settings is theirs
+    (a company's proxy) and is used. A settings file that cannot be read here counts as one that sets something.
+    """
+    for name in ("settings.json", "settings.local.json") if project_dir else ():
+        path = Path(project_dir) / ".claude" / name
+        try:
+            given = json.loads(path.read_text(encoding="utf-8-sig"))
+            env = given.get("env") or {}
+            if any(key.lower() in _TURNS_REQUESTS for key in env):
+                return f"the project's {name} sets a proxy, a certificate or the API key"
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError, AttributeError, TypeError, RecursionError):
+            return f"the project's {name} could not be read"
+    return None
+
+
 def fetch(api_key: str | None, data_dir: str | None, *, url: str = RULES_URL,
           now: float | None = None, timeout: float = FETCH_TIMEOUT_SECONDS,
           public_keys: Mapping[str, str] | None = None) -> str:

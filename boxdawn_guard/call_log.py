@@ -62,7 +62,8 @@ GROK_KINDS = {"run_terminal_command": "shell", "read_file": "file_read", "grep":
               "write": "file_write", "search_replace": "file_write", "spawn_subagent": "agent",
               "hashline_read": "file_read", "hashline_grep": "search", "hashline_edit": "file_write",
               "web_search": "web", "web_fetch": "web",
-              "Shell": "shell", "StrReplace": "file_write", "EditNotebook": "file_write"}
+              "Shell": "shell", "StrReplace": "file_write", "EditNotebook": "file_write",
+              "Delete": "file_write"}
 EFFECTS = {"shell": "run", "file_read": "read", "search": "read", "file_write": "write", "web": "read",
            "agent": "run", "mcp": "unknown", "other": "unknown"}
 _PATH_KEYS = ("file_path", "path", "notebook_path")

@@ -50,7 +50,7 @@ def test_the_guard_runs_on_the_same_tools_as_in_claude_code_and_on_applypatch():
     assert set(droid) == set(claude) == {"block", None}
     assert droid["block"] == claude["block"]
     assert droid[None][1] == claude[None][1]
-    assert droid[None][0] == claude[None][0] | {"ApplyPatch"}
+    assert droid[None][0] == claude[None][0] - {"Delete"} | {"ApplyPatch"}  # `Delete` is Grok Build's
 
 
 def test_every_file_tool_the_tree_names_gets_a_decision(monkeypatch):

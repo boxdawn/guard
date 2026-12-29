@@ -6,6 +6,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
+import shutil
 
 import pytest
 
@@ -251,3 +253,92 @@ def test_an_input_grok_cut_short_is_not_waved_through(command, mode, expected):
 ])
 def test_other_grok_tool_names(tool, tool_input, expected):
     assert decision(command_hook.decide(grok(tool, **tool_input))) == expected
+
+
+DELETES = [
+    (CWD + "/notes.txt", None), ("notes.txt", None), ("no/such/file.txt", None), (CWD + "/a b[1]*?.txt", None),
+    (CWD + "/.env", None), (CWD + "/sub", None),  # inside the project: as `rm` of it, and a copy is taken first
+    ("file://" + CWD + "/a%20b.txt", None), ("file://localhost" + CWD + "/a.txt", None),
+    ("/home/me/other/notes.txt", "deny"), ("../other/notes.txt", "deny"), ("~/notes.txt", "deny"),
+    ("file:///home/me/other/notes.txt", "deny"), ("file://" + CWD + "/../other/a.txt", "deny"),
+    ("file://" + CWD + "/%2e%2e/other/a.txt", "deny"),
+    ("", None), ("  ", None),
+]
+
+
+@pytest.mark.parametrize("path, expected", DELETES)
+@pytest.mark.parametrize("mode", ["default", "bypassPermissions"])
+def test_a_file_grok_deletes_is_judged_as_one_rm_removes(monkeypatch, path, expected, mode):
+    monkeypatch.setenv("HOME", "/home/me")
+    out = command_hook.decide(grok("Delete", mode, file_path=path))
+    assert decision(out) == expected
+    if expected:
+        assert out["hookSpecificOutput"]["permissionDecisionReason"].startswith("Boxdawn guard: `Delete` ")
+    if path.strip().startswith("/"):
+        as_rm = command_hook.decide({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": CWD, "permission_mode": mode,
+                                     "tool_input": {"command": "rm -f -- '" + re.sub(r"[*?\[]", "_", path) + "'"}})
+        assert decision(as_rm) == expected
+
+
+def test_a_settings_file_grok_deletes_asks_and_is_refused_with_nobody_there():
+    for mode, expected in (("default", "ask"), ("bypassPermissions", "deny")):
+        assert decision(command_hook.decide(grok("Delete", mode, file_path=CWD + "/.claude/settings.json"))) == expected
+
+
+def test_a_delete_is_judged_against_the_project_from_the_sessions_folder():
+    moved = {**grok("Delete", file_path="../notes.txt"), "cwd": CWD + "/sub", "workspaceRoot": CWD}
+    assert command_hook.decide(moved) is None
+    assert decision(command_hook.decide({**moved, "tool_input": {"file_path": "../../notes.txt"}})) == "deny"
+
+
+@pytest.mark.parametrize("path, expected", [
+    ("C:/work/proj/notes.txt", None), ("C:\\work\\proj\\notes.txt", None), ("c:\\WORK\\proj\\a b.txt", None), ("notes.txt", None),
+    ("file:///C:/work/proj/a%20b.txt", None), ("file:///C:/work/other/a.txt", "deny"), ("C:\\work\\other\\a.txt", "deny"),
+    ("..\\other\\a.txt", "deny"), ("D:/a.txt", "deny"), ("//server/share/a.txt", "deny"), ("file://server/share/a.txt", "deny"),
+])
+def test_a_delete_with_windows_paths(monkeypatch, path, expected):
+    monkeypatch.setattr(command_hook, "_GROK_SHELL_READ", False)
+    assert decision(command_hook.decide({**grok("Delete", file_path=path), "cwd": "C:\\work\\proj"})) == expected
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="snapshots need git")
+def test_a_snapshot_is_taken_before_a_delete_and_brings_the_file_back(monkeypatch, tmp_path):
+    from boxdawn_guard import undo
+    project, data = tmp_path / "proj", tmp_path / "data"
+    project.mkdir()
+    data.mkdir()
+    for name in ("notes.txt", ".env"):
+        (project / name).write_text("kept\n")
+    monkeypatch.setattr(command_hook, "_GROK_SHELL_READ", os.name != "nt")
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(data))
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_UNDO", "true")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))
+
+    def hook(path):
+        payload = {**grok("Delete", "bypassPermissions", file_path=str(path)), "cwd": str(project)}
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+        assert command_hook.main() == 0
+
+    store = undo.Store(os.path.realpath(project), str(data))
+    hook(os.path.expanduser("~/no-such-folder/a.txt"))  # outside, denied (under the temp folder it is not): no copy
+    assert not store.snapshots()
+    for name in ("notes.txt", ".env"):
+        hook(project / name)
+        (project / name).unlink()
+    taken = store.snapshots()
+    assert [os.path.basename(r["before"]) for r in taken] == ["notes.txt", ".env"] and taken[0]["before"].startswith("Delete ")
+    store.restore(taken[0]["n"])
+    assert (project / "notes.txt").read_text() == "kept\n" == (project / ".env").read_text()
+
+
+def test_a_broken_guard_gives_no_answer_to_a_delete_as_to_a_write(monkeypatch, capsys):
+    monkeypatch.setattr(command_hook, "decide", lambda payload: 1 / 0)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(grok("Delete", file_path="/home/me/other/a.txt"))))
+    assert command_hook.main() == 0 and capsys.readouterr().out.strip() == ""
+
+
+def test_the_plugins_file_line_names_the_delete_tool():
+    with open(os.path.join(os.path.dirname(command_hook.__file__), os.pardir, "plugin", "hooks", "hooks.json"), encoding="utf-8") as f:
+        lines = json.load(f)["hooks"]["PreToolUse"]
+    line, = [g for g in lines if "Delete" in g["matcher"].split("|")]
+    assert "Write" in line["matcher"].split("|") and all("onFailure" not in h for h in line["hooks"])
