@@ -48,7 +48,7 @@ The last line puts back only what it names. The one above it leaves a file that 
 
 Snapshots are on unless you turn them off: `/boxdawn-undo off` leaves a file `undo-off` in that folder, and `/boxdawn-undo on` removes it. A change the agent makes in that folder is asked about or refused. `opencode run` runs no command: it sends the words to the model as text. Deleting the folder deletes the copies.
 
-Measured with OpenCode 2.6.7 and 2.4.5 on Linux, with a stand-in model: the command, `off` and `on`, the agent's line refused, and files put back from a terminal. On Windows, with OpenCode 2.6.7 and a stand-in model: a copy taken after an asked command was allowed, none for one that was refused, and files put back from a terminal; the same for a patch that deletes a project file. Not measured: `/boxdawn-undo` on Windows, macOS, and how a real model tells you the list.
+Measured with OpenCode 2.6.7 and 2.4.5 on Linux, with a stand-in model: the command, `off` and `on`, the agent's line refused, and files put back from a terminal. On Windows, with OpenCode 2.6.7 and a stand-in model: the command, a copy taken after an asked command was allowed, none for one that was refused, and files put back from a terminal; the same for a patch that deletes a project file. Not measured: macOS, and how a real model tells you the list.
 
 ## Tool call record (OpenCode 2.x)
 
