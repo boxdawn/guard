@@ -517,7 +517,7 @@ It denies nothing and asks nothing, and it does not make the agent safe from suc
 - What a subagent reads is told to the agent that started it, with the subagent's report; the subagent itself gets no line.
 - Of a page read with `WebFetch` it sees what Claude Code hands on, a summary, not the page.
 
-Text in Hebrew or Arabic can hold direction characters for good reasons; the line then says so too. It is on unless you turn it off: `result_notice` in `/plugin`. Not in the other agents.
+Text in Hebrew or Arabic can hold direction characters for good reasons; the line is said then too. It is on unless you turn it off: `result_notice` in `/plugin`. Not in the other agents.
 
 ## MCP tools that delete
 
