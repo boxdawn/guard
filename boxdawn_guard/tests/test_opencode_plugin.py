@@ -224,6 +224,36 @@ def test_a_rule_file_the_org_names_is_asked_about_though_it_is_not_there(plugin,
     assert [refused(s) for s in out] == [True, True] and out[1]["calls"] == 3
 
 
+def own_api(call, body=None, effect="allow"):
+    """A script's call of OpenCode's own API, as OpenCode 2.7.0 asks for it (`core/src/codemode/fetch.ts`)."""
+    method, path = call.split(" ")
+    return {"permission": {"sessionID": "s", "agent": "build", "action": "opencode_api", "resources": [call],
+                           "metadata": {"input": {"method": method, "url": "opencode://" + path, **({"body": body} if body else {})}},
+                           "source": {"type": "tool", "messageID": "m", "id": "c"}, "effect": effect}}
+
+
+ASKS = ("PATCH /api/project/p1", "POST /api/session/ses_1/command", "DELETE /api/worktree")
+
+
+def test_2_a_scripts_call_of_opencodes_own_api_that_can_run_or_remove_something_is_asked_about(plugin):
+    body = '{"commands":{"start":"npm i"}}'
+    out = plugin([own_api(c, body) for c in ASKS] + [{"approves": True}] + [own_api(c, body) for c in ASKS] + [own_api(ASKS[0])])
+    for said, call in zip(out[:3], ASKS):
+        assert said["effect"] == "deny" and said["message"].startswith("Boxdawn guard: ") and "not approved" in said["message"]
+        assert [a["resources"] for a in said["asked"]] == [[f"{call} {body}"]]          # what the person is shown
+        assert said["asked"][0]["metadata"]["required"] is True and said["asked"][0]["metadata"]["boxdawn"] is True
+    assert [(s["effect"], len(s["asked"])) for s in out[4:]] == [("allow", 1)] * 4
+    assert out[-1]["asked"][0]["resources"] == [ASKS[0]] and out[-1]["calls"] == 0      # the guard program is not started
+
+
+def test_2_the_other_calls_of_opencodes_own_api_are_left_to_opencode(plugin):
+    calls = ("GET /api/project", "GET /api/project/p1", "POST /api/session", "POST /api/session/ses_1/prompt", "POST /api/worktree",
+             "GET /api/session/ses_1/message", "GET /api/worktree", "POST /api/experimental/automation", "GET /api/command")
+    out = plugin([own_api(c, "{}") for c in calls] + [own_api(c, effect="deny") for c in ASKS] + [own_api(ASKS[0], effect="ask")])
+    assert [(s["effect"], s["asked"]) for s in out[:-1]] == [("allow", [])] * len(calls) + [("deny", [])] * 3
+    assert out[-1]["effect"] == "deny" and len(out[-1]["asked"]) == 1
+
+
 def test_a_shell_command_is_judged_as_before(plugin):
     out = plugin([{"tool": {"tool": "shell", "info": {"name": "shell"}, "codemode": False, "sessionID": "s", "agent": "build",
                             "messageID": "m", "id": "c", "input": {"command": "git push --force origin main"}}},

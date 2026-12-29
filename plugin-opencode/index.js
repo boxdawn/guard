@@ -22,6 +22,10 @@
 //   its own `required` question and wait for the answer (measured: the change goes on once the person
 //   allows it, and is refused when they do not, with `--auto` too, or when nobody is there). In 1 the
 //   `write`, `edit` and `apply_patch` tools are judged before they run.
+// - From 2.7.0 a Code Mode script can call OpenCode's own HTTP API (`fetch("opencode:///api/...")`), a set list
+//   of its routes. Each is one `opencode_api` permission naming the method and the path. The routes of OWN_API
+//   ask (`core/src/codemode/api.ts` and `fetch.ts`, read in 2.7.0). By route and not by what is sent: of that
+//   only the first 500 characters come here.
 // - A plugin that fails to load is passed over and the commands run: nothing here can change that.
 //   Anything that goes wrong once it has loaded stops the command.
 import { spawn } from "node:child_process"
@@ -56,6 +60,13 @@ function guardProgram() {
 }
 
 const program = guardProgram()
+
+// OpenCode's own API, called by a script: which routes ask, and what the person is told.
+const OWN_API = [
+  [/^(?!GET )\S+ \/api\/project(\/|$)/, "changes the project's settings in OpenCode, which can hold a command OpenCode runs"],
+  [/^POST \/api\/session\/[^/]+\/command$/, "runs one of your `/` commands, which can hold shell lines"],
+  [/^DELETE \/api\/worktree$/, "removes a worktree, with what is not committed in it"],
+]
 
 // The guard program's output, or a throw when it gives none. Not spawnSync: OpenCode would stand still meanwhile.
 function runGuard(input) {
@@ -294,6 +305,26 @@ async function setup(ctx) {
         ev.message = err.message
         return
       }
+    }
+    const call = ev.action === "opencode_api" && ev.effect !== "deny" ? String((ev.resources || [])[0] || "") : ""
+    const own = OWN_API.find(([route]) => route.test(call))
+    if (own) {
+      const reason = `Boxdawn guard: a script calls OpenCode's own API and ${own[1]}`
+      const sent = meta.input && typeof meta.input.body === "string" ? ` ${meta.input.body}` : ""
+      try {
+        await ctx.permission.assert({
+          sessionID: ev.sessionID,
+          agent: ev.agent,
+          action: reason,
+          resources: [call + sent],
+          metadata: { required: true, boxdawn: true, reason },
+          source: ev.source,
+        })
+      } catch (err) {
+        ev.effect = "deny"
+        ev.message = `${reason}; not approved (${(err && err.message) || err})`
+      }
+      return
     }
     // A shell automation's command, asked once when the automation is made.
     if (meta.unattended !== true || typeof meta.command !== "string" || ev.effect === "deny") return
