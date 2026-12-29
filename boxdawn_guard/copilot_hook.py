@@ -262,8 +262,10 @@ _QUOTED_WORD = (rf"'(?:[^{PS_QUOTES}\r\n]|[{PS_QUOTES}]{{2}})*'" if os.name == "
 # nothing; in Bash `\"` does not end the word.
 DOUBLE_WORD = r""""[^"“”„$`\r\n{}]*(?<!\\)\""""
 BARE_WORD = rf"""[^\s"“”„{PS_QUOTES}$`;&|<>(){{}}%]+"""
+# A name in single quotes, which PowerShell on Linux or macOS does not end sooner than Bash either.
+_NAME = _QUOTED_WORD if os.name == "nt" else rf"'[^{PS_QUOTES}\r\n]*'"
 # What may stand after the project on a restore line: `--all`, or `--` and names (as in `command_hook._WORD`).
-RESTORE_END = rf"""(?:[ \t]+(?:--all|--(?:[ \t]+(?:{_QUOTED_WORD}|{DOUBLE_WORD}|{BARE_WORD}))+))?"""
+RESTORE_END = rf"""(?:[ \t]+(?:--all|--(?:[ \t]+(?:{_NAME}|{DOUBLE_WORD}|{BARE_WORD}))+))?"""
 
 
 def _quoted(path: str) -> str:
