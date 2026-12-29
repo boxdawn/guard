@@ -371,10 +371,14 @@ def run(argv, payload, data_dir, extra=None):
 def test_the_hook_writes_a_line_decides_nothing_and_loads_no_judging_code(tmp_path):
     payload = json.dumps(call("mcp__tiny__echo", {"text": "x"}, tool_response=[{"type": "text", "text": "y"}]))
     code, out, modules = run(["record"], payload.encode(), tmp_path)
-    assert (code, out) == (0, b"") and modules <= {"hook_time", "call_log", "append_only"}, modules
+    assert (code, out) == (0, b"") and modules <= {"hook_time", "call_log", "append_only", "result_notice"}, modules
     assert [line["tool"] for line in lines(tmp_path)] == ["mcp__tiny__echo"]
     code, out, _ = run(["record"], b"\xef\xbb\xbf" + payload.encode(), tmp_path)  # a BOM in front
     assert (code, out) == (0, b"") and len(lines(tmp_path)) == 2
+    # A result with hidden text: a line to the agent, still no decision and no judging code.
+    code, out, modules = run(["record"], payload.replace('"y"', '"y\\u202e"').encode(), tmp_path)
+    assert code == 0 and list(json.loads(out)) == ["hookSpecificOutput"] and "command_guard" not in modules
+    assert set(json.loads(out)["hookSpecificOutput"]) == {"hookEventName", "additionalContext"}
 
 
 @pytest.mark.parametrize("raw", [b"", b"{", b"\xff\xfe", b"[]", b"null"])

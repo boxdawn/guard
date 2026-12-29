@@ -6,7 +6,9 @@ kind. It denies nothing and asks nothing: what the agent does next is judged as 
 
 It finds a way of hiding text, not an instruction: one written in plain words is not seen. The line holds the tool's
 name and the kind only, never a word of the result, so that it carries nothing on. What the agent itself wrote is not
-looked at. On unless `result_notice` is turned off; the record of tool calls (`call_log`) does not matter to it.
+looked at. `bdxguard record`, the hook that runs in the background after a call, says it: no call waits for it,
+and it reaches the agent with the next tool's result, one step after the one it is about (Claude Code 2.1.355,
+measured 2026-12-29); in a `claude -p` run the line about the last call reaches nobody. On unless `result_notice` is turned off; the record of tool calls (`call_log`) does not matter to it.
 
 Never raises: anything unexpected is no line.
 """

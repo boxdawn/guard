@@ -60,6 +60,12 @@
       "description": "On unless you turn it off. After a call to one of these tools has run or failed (Bash, PowerShell, Read, Grep, Glob, Write, Edit, MultiEdit, NotebookEdit, WebFetch, WebSearch, Agent, Task, Skill, Workflow, and MCP tools), one line is written in the background to the plugin's data folder on this machine: when; which kind of tool and its name; an MCP server's name and where it is defined; whether a file tool's path is inside the project; whether the call brought text in from outside the project; whether it failed and how long it took; the size of the result and whether it held characters a reader does not see; the permission mode; the session, prompt, call and subagent ids; the guard's build; and a short hash of a fetched address's host, salted with a random value kept on this machine. The command, paths, addresses, arguments, prompts and result text are not kept, and nothing is sent anywhere. It gives no decision and the agent does not wait for it. `calls` given to bdxguard.exe in the plugin's data folder (`current`) prints a summary of the last 30 days. Each day's file is deleted once the day is more than 30 days past.",
       "default": true
     },
+    "result_notice": {
+      "type": "boolean",
+      "title": "Tell the agent when a tool's result holds hidden text",
+      "description": "On unless you turn it off. After a shell, file read, search, web or MCP call, the guard looks in the background for characters a reader does not see in the result: Unicode tag characters, characters that turn the direction of text, or eight or more zero-width characters in a row. When there are some it tells the agent in one line to take the result as data and to tell you, once in a session for each tool and kind. It denies and asks nothing, the line reaches the agent one step later, and an instruction written in plain words is not found.",
+      "default": true
+    },
     "change_notice": {
       "type": "boolean",
       "title": "Say when MCP servers or hooks changed, or a file has unseen characters",

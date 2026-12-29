@@ -502,9 +502,15 @@ def _data_dir() -> str | None:
 
 def _cli(argv: list[str]) -> int:
     if argv == ["record"]:
-        # The hook: no decision, no output, and exit 0 whatever happens.
+        # The hook: no decision, and exit 0 whatever happens. Its one output is a line to the agent about hidden
+        # text in the result (`result_notice`), which has its own setting.
         try:
-            record(_data_dir(), json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}"))
+            payload, data_dir = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}"), _data_dir()
+            record(data_dir, payload)
+            from boxdawn_guard.result_notice import notice as result_notice
+            line = result_notice(payload, data_dir)
+            if line:
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": line}}))
         except Exception:  # noqa: BLE001 - see the module docstring
             pass
         return 0

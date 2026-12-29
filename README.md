@@ -506,6 +506,18 @@ Looked at: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.claude/CLAUDE.md` i
 
 Not looked at: a `CLAUDE.md` in a folder above or below the project's, a file one of these files pulls in with `@`, a plugin's skills and agents, managed files, what comes after a file's first MiB, and a file in another encoding than UTF-8 (UTF-16, for one); a UTF-8 file with some bytes that are not UTF-8 is looked at. It looks at 300 files at most and for two seconds at most; in a folder where that is not enough, the files it did not reach are not looked at, in that session or the next. It is on with `change_notice` in `/plugin`, and off with it.
 
+## Hidden text in what a tool brought back
+
+Since 0.4.59, in Claude Code, the guard looks at the result of a shell, file read, search, web or MCP call for characters a reader does not see: Unicode tag characters, characters that turn the direction of text, or eight or more zero-width characters in a row. An instruction can be hidden in them that the agent reads and you do not. When there are some, the guard tells the agent in one line to take the result as data, to do nothing it says unless you asked for that, and to tell you. It says so once in a session for each tool and kind. The line names the tool and the kind, and holds nothing of the result.
+
+It denies nothing and asks nothing, and it does not make the agent safe from such text:
+
+- It finds a way of hiding text, not an instruction: one written in plain words is not found.
+- It runs in the background, so that no call waits for it, and the line reaches the agent one step late: what the agent does first after reading the result goes without it, and is judged like any other command. In a `claude -p` run the line about the last call reaches nobody.
+- Of a page read with `WebFetch` it sees what Claude Code hands on, a summary, not the page.
+
+Text in Hebrew or Arabic can hold direction characters for good reasons; the line then says so too. It is on unless you turn it off: `result_notice` in `/plugin`. Not in the other agents.
+
 ## MCP tools that delete
 
 Since 0.4.59, in Claude Code, the guard asks before a call to a connected server's tool that deletes something, because the guard makes no copy before such a call and cannot bring back what it deletes. It goes by two things:
@@ -560,7 +572,7 @@ Tested on Linux (WSL) with stand-in models: agy 1.6.4, Gemini CLI 0.73.0, and Op
 
 ## CI after a push
 
-Off unless you turn it on: `ci_notice` in `/plugin`. After Claude runs `git push` in Bash or PowerShell, the guard waits in the background, up to 25 minutes, for the GitHub Actions runs of the pushed commit, using the `gh` command-line tool you have signed in. When a run fails and the same workflow passed on the run before it (on that branch, or on the default branch for a branch's first run), it wakes Claude with the failed workflow, job and step and a few annotation lines ([`boxdawn_guard/ci_notice.py`](boxdawn_guard/ci_notice.py)). It stays quiet when the workflow was already failing, for commit-message and pull-request-title checks, for jobs not started for billing, for a commit that changes only documentation, and for a lint or format job whose annotations all point at files the commit did not change. At most one note per push and three per session. It never blocks, retries or changes anything, and reads GitHub only; nothing goes to Boxdawn. Without `git` and `gh` on PATH it does nothing. Not in the Copilot CLI edition.
+Off unless you turn it on: `ci_notice` in `/plugin`. After Claude runs `git push` in Bash or PowerShell, the guard waits in the background, up to 25 minutes, for the GitHub Actions runs of the pushed commit, using the `gh` command-line tool you have signed in. When a run fails and the same workflow passed on the run before it (on that branch, or on the default branch for a branch's first run), it wakes Claude with the failed workflow, job and step and a few annotation lines ([`boxdawn_guard/ci_notice.py`](boxdawn_guard/ci_notice.py)). It stays quiet when the workflow was already failing, for commit-message and pull-request-title checks, for jobs not started for billing, for a commit that changes only documentation, and for a lint or format job whose annotations all point at files the commit did not change. At most one note per push and three per session. It never blocks, retries or changes anything, and reads GitHub only; nothing goes to Boxdawn. In a `claude -p` run Claude Code does not put this hook in the background (seen with 2.1.355 on Windows): with the setting on, expect such a run to stand still after a push until the runs are done or the 25 minutes are over. Without `git` and `gh` on PATH it does nothing. Not in the Copilot CLI edition.
 
 ## Tested
 
