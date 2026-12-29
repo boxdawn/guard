@@ -37,6 +37,7 @@ import { spawn } from "node:child_process"
 import { accessSync, chmodSync, constants, statSync } from "node:fs"
 import { createRequire } from "node:module"
 import path from "node:path"
+import { record } from "./calls.js"
 
 const SCOPE = "@boxdawn"
 const NAME = "oc"
@@ -350,6 +351,15 @@ async function setup(ctx) {
     }
     throw new Error("Boxdawn guard: could not read its own answer; refusing")
   })
+
+  // The record of the calls (calls.js): after a call, and never a reason for one to fail.
+  try {
+    await ctx.tool.hook("execute.after", async (ev) => {
+      try {
+        record(ev, { project: base(), server: serverTool(ev) })
+      } catch {}
+    })
+  } catch {}
 
   await ctx.permission.hook("evaluate", async (ev) => {
     const meta = ev.metadata || {}

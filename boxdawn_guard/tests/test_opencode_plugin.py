@@ -85,7 +85,8 @@ def plugin(tmp_path):
     arch = subprocess.run([NODE, "-p", "process.platform + '-' + process.arch"], capture_output=True, text=True).stdout.strip()
     modules = tmp_path / "pkg" / "node_modules" / "@boxdawn"
     (modules / "oc").mkdir(parents=True)
-    shutil.copy(os.path.join(_ROOT, "plugin-opencode", "index.js"), modules / "oc" / "index.js")
+    for file in ("index.js", "calls.js"):
+        shutil.copy(os.path.join(_ROOT, "plugin-opencode", file), modules / "oc" / file)
     (modules / "oc" / "package.json").write_text('{"name": "@boxdawn/oc", "type": "module"}')
     (modules / f"oc-{arch}" / "bin").mkdir(parents=True)
     (modules / f"oc-{arch}" / "package.json").write_text('{"name": "@boxdawn/oc-%s"}' % arch)

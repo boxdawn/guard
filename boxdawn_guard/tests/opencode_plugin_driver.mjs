@@ -9,7 +9,7 @@ const plugin = (await import(pathToFileURL(pluginFile).href)).default
 let toolHook, permissionHook
 await plugin.setup({
   location: { directory: process.cwd() },
-  tool: { hook: async (name, fn) => (toolHook = fn) },
+  tool: { hook: async (name, fn) => name === "execute.before" && (toolHook = fn) },
   permission: {
     hook: async (name, fn) => (permissionHook = fn),
     assert: async () => {

@@ -470,7 +470,8 @@ def plugin_tree(tmp_path):
                           check=True).stdout.strip()
     scope = tmp_path / "node_modules" / "@boxdawn"
     (scope / "oc").mkdir(parents=True)
-    shutil.copy(os.path.join(root, "plugin-opencode", "index.js"), scope / "oc" / "index.js")
+    for file in ("index.js", "calls.js"):
+        shutil.copy(os.path.join(root, "plugin-opencode", file), scope / "oc" / file)
     (scope / "oc" / "package.json").write_text('{"name": "@boxdawn/oc", "type": "module"}')
     program = scope / f"oc-{name}" / "bin" / "bdxguard"
     program.parent.mkdir(parents=True)
@@ -541,7 +542,7 @@ const { setup } = (await import(plugin)).default
 let before, permitted, threw = null
 const ctx = {
   location: { directory: process.cwd() },
-  tool: { hook: async (_, fn) => { before = fn } },
+  tool: { hook: async (name, fn) => { if (name === "execute.before") before = fn } },
   permission: { hook: async (_, fn) => { permitted = fn }, assert: async (q) => {
     ran.push(["asked", { action: q.action }])
     await new Promise((done) => setTimeout(done, 20))
@@ -583,7 +584,8 @@ def calls(tmp_path):
     for package in ("oc", f"oc-{name}"):
         (scope / package).mkdir(parents=True)
         (scope / package / "package.json").write_text('{"name": "@boxdawn/%s", "type": "module"}' % package)
-    shutil.copy(os.path.join(root, "plugin-opencode", "index.js"), scope / "oc" / "index.js")
+    for file in ("index.js", "calls.js"):
+        shutil.copy(os.path.join(root, "plugin-opencode", file), scope / "oc" / file)
     (tmp_path / "calls.mjs").write_text(_CALLS)
 
     def run(how, answer=None):
