@@ -74,7 +74,7 @@ def test_the_same_commands_elsewhere_are_left_alone(place, monkeypatch, command)
     assert "copilot.settings" not in rules(command.format(**place), place)[1], command
 
 
-@pytest.mark.parametrize("host", [None, "opencode"])
+@pytest.mark.parametrize("host", [None, "another"])  # OpenCode 2 holds its own now (test_opencode_undo)
 def test_in_claude_code_and_other_hosts_nothing_changes(place, monkeypatch, host):
     if host:
         monkeypatch.setenv("BDX_GUARD_HOST", host)

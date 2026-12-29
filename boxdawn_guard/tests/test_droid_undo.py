@@ -16,7 +16,7 @@ import pytest
 pytest.importorskip("tree_sitter_bash")
 
 from boxdawn_guard import command_hook, copilot_hook, undo  # noqa: E402
-from boxdawn_guard.tests.test_undo import project  # noqa: E402,F401 - `project` is a fixture
+from boxdawn_guard.tests.test_undo import RESTORE_ENDS, project  # noqa: E402,F401 - `project` is a fixture
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -110,12 +110,13 @@ def test_the_command_gets_the_list_and_the_restore_line(project, monkeypatch, ca
     assert "/boxdawn-guard:undo" not in text
 
 
-def test_the_restore_line_is_refused_for_the_person_to_run(project, monkeypatch, capsys):
+@pytest.mark.parametrize("end", RESTORE_ENDS)
+def test_the_restore_line_is_refused_for_the_person_to_run(project, monkeypatch, capsys, end):
     undo.before_command({"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": project},
                         os.environ["CLAUDE_PLUGIN_DATA"])
     text = _context(project, "/undo", monkeypatch, capsys)
     line = next(x for x in text.splitlines() if x.startswith("Restore line: "))[len("Restore line: "):]
-    out = _hook(_execute(project, line.replace("<n>", "1")), monkeypatch, capsys)
+    out = _hook(_execute(project, line.replace("<n>", "1") + end), monkeypatch, capsys)
     assert out["permissionDecision"] == "deny"
     assert "run it yourself" in out["permissionDecisionReason"]
     assert len(_snapshots(project)) == 1  # none taken before a refused line

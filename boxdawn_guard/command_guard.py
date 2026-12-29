@@ -1261,6 +1261,8 @@ _LINE_TIME: contextvars.ContextVar[Optional[_LineTime]] = contextvars.ContextVar
 _OPENED: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("bdx_opened", default=None)
 # Those of `evaluate`'s `runner_files` this line only adds to, by name (`_only_added_to`).
 _RUNNER_FILES: contextvars.ContextVar[frozenset] = contextvars.ContextVar("bdx_runner_files", default=frozenset())
+# And those taken out of them for what the line may put in the file, with the reason to give (`env_secrets.held_back`).
+_HELD_BACK: contextvars.ContextVar[dict] = contextvars.ContextVar("bdx_held_back", default={})
 _TOO_LONG ="this line takes too long to read"
 _TOO_MANY_FUNCTIONS = "the functions this line calls are too many or too deep to read"
 
@@ -1565,6 +1567,7 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
     token = _PARSED.set({}) if _PARSED.get() is None else None  # a line judged inside another shares its trees
     opened = _OPENED.set(project) if project else None  # none given in a line judged inside another: that one's holds
     added = _RUNNER_FILES.set(frozenset(n for n in runner_files if _only_added_to(n, command)))
+    held = _HELD_BACK.set({})
     try:
         return _in_time(lambda: _evaluate(command, cwd=cwd, home=home, rules=rules, unattended=unattended,
                                           known_env=known_env), started, unattended,
@@ -1575,6 +1578,7 @@ def evaluate(command: str, *, cwd: str, home: str, rules: CommandRules,
         if opened is not None:
             _OPENED.reset(opened)
         _RUNNER_FILES.reset(added)
+        _HELD_BACK.reset(held)
 
 
 def _only_added_to(name: str, command: str) -> bool:
@@ -3137,7 +3141,9 @@ def _judged_once(command: str, *, cwd: str, home: str, rules: CommandRules,
     cut = False
     try:
         if names := _RUNNER_FILES.get():
-            _RUNNER_FILES.set(names - env_secrets.held_back(judge, command, names))  # `evaluate` puts it back
+            held = env_secrets.held_back(judge, command, names)
+            _RUNNER_FILES.set(names.difference(held))  # `evaluate` puts both back
+            _HELD_BACK.set({**_HELD_BACK.get(), **{name: why for name, why in held.items() if why}})
         judge.run(command, depth=0)
         judge.environment_secrets(env_secrets.read_bash(judge, command))
     except _TooLong:
@@ -4427,7 +4433,7 @@ class _Judge:
             if name not in self.known_changed:
                 env[name] = [(-1, value, None)]
         if self.own_line:  # there, with no value: the name still has the one it came with (`_runner_file`)
-            env.update({name: [(-1, None, None)] for name in _RUNNER_FILES.get()})
+            env.update({name: [(-1, None, None)] for name in (*_RUNNER_FILES.get(), *_HELD_BACK.get())})
         if wide:  # a name the line may change (`for HOME in …`) gives no other name its value from before
             env = {name: values for name, values in env.items() if name not in poisoned}
         else:
@@ -5272,6 +5278,8 @@ class _Judge:
             self.flag("ask", "agy.settings", reason, target)
         elif host == "cursor":
             self.flag("ask", "cursor.settings", reason, target)
+        elif host == "opencode":
+            self.flag("ask", "opencode.settings", reason, target)
 
     def _program_change(self, named: str, glob: bool, looked: Optional[tuple] = None) -> bool:
         """As `_data_change`, for this guard's program in OpenAI Codex (`settings_paths.changes_guard_program`)."""
@@ -6254,7 +6262,9 @@ class _Judge:
         if dest is not None and re.match(r"/dev/(tcp|udp)/.*/", dest, re.S):
             # bash opens a connection for a name like `/dev/tcp/*/*` in a redirect (`tee` opens a file of that name)
             self.flag("ask", "redirect.network", f"output is sent over the network to `{dest}`", "outside")
-        elif not (op == ">>" and self._stdout_file(node) is not None and self._runner_file(dest_node)):
+        elif op == ">>" and self._stdout_file(node) is not None:
+            self._output(dest, dest_node)
+        else:
             self._output(dest)
         try:
             descriptor = node.child_by_field_name("descriptor")
@@ -6438,8 +6448,9 @@ class _Judge:
     # a shell script this line runs ─────────────────────────────────────────
     def _read_script(self, word: str, name: str, args: list[Value]) -> None:
         """`bash x.sh`, `./x.sh`: what the script holds is read from disk, as
-        typed here. Only what would be refused asks; a delete of a path known
-        only at run time (`rm -rf "$TMP"`, how scripts clean up) does not."""
+        typed here. Only what would be refused asks, and a hosting or database service's
+        delete (`_TAKES_DOWN`); a delete of a path known only at run time (`rm -rf "$TMP"`,
+        how scripts clean up) does not."""
         try:
             self._read_task(name, args)  # and read as a script too, below: `./make` may be the project's own
         except Exception:  # noqa: BLE001 - reading what it runs only ever adds an ask; the script is read still
@@ -6514,7 +6525,7 @@ class _Judge:
             return
         if not self.script_deadline:
             self.script_deadline = time.monotonic() + _SCRIPT_SECONDS
-        refused, ran_out = [], False
+        refused, remote, ran_out = [], [], False
         try:
             texts = source() if source is not None else self._script_texts(path, shebang=direct)
         except _OutOfTime:
@@ -6538,8 +6549,9 @@ class _Judge:
                 # it runs out (of values set in the background, of values split) leaves the first
                 # reading's.
                 ran_out = True
-            refused += [(f, r) for f, r in zip(inner.findings, inner.reasons)
-                        if f.level == "deny" and f.rule != "rm.runtime"]
+            found = list(zip(inner.findings, inner.reasons))
+            refused += [(f, r) for f, r in found if f.level == "deny" and f.rule != "rm.runtime"]
+            remote += [(f, r) for f, r in found if f.level == "ask" and _TAKES_DOWN in r]
             nested += inner.tasks_seen or []
             if ran_out:
                 break
@@ -6551,6 +6563,10 @@ class _Judge:
             self.flag("ask", "script.refused", f"`{path}` runs a command that would be refused")
             for finding, reason in list(dict.fromkeys(refused))[:_SCRIPT_REASONS_MOST]:
                 self._record("ask", finding.rule, reason, finding.target)
+        for at, (finding, reason) in enumerate(list(dict.fromkeys(remote))[:_SCRIPT_REASONS_MOST]):
+            if not at:
+                self._record("ask", finding.rule, f"`{path}` runs a command that deletes an app or its data, or takes one down", finding.target)
+            self._record("ask", finding.rule, reason, finding.target)
         if nested and self.task_depth < _TASK_DEPTH_MOST:  # `$(MAKE) -C sub`, `"ci": "npm test"`, `sh x.sh`
             self.task_depth += 1
             outer = self.workdirs
@@ -6783,15 +6799,22 @@ class _Judge:
             found.append((folders[-1], text))
         return found
 
-    def _runner_file(self, word: Node) -> bool:
-        """The word is one of `evaluate`'s `runner_files`, alone and whole, and nothing on the line can have given
-        the name another value (`_collect_env`)."""
+    def _runner_file(self, word: Node) -> Optional[str]:
+        """The name, where the word is one of `evaluate`'s `runner_files`, alone and whole, and nothing on the line can
+        have given it another value (`_collect_env`)."""
         named = re.fullmatch(r'("?)\$(?:(\w+)|\{(\w+)\})\1', word.text.decode("utf-8", "replace"))
         name = named and (named[2] or named[3])
-        return name in _RUNNER_FILES.get() and self.env.get(name) == [(-1, None, None)]
+        return name if self.env.get(name) == [(-1, None, None)] else None
 
-    def _output(self, dest: Value) -> None:
+    def _output(self, dest: Value, added_to: Optional[Node] = None) -> None:
+        """`added_to`: the word for `dest`, where the line only adds to the file."""
         if dest is None:
+            name = self._runner_file(added_to) if added_to is not None else None
+            if name in _RUNNER_FILES.get():
+                return
+            if name in _HELD_BACK.get():
+                self.flag("ask", "redirect.runtime", _HELD_BACK.get()[name], "unknown")
+                return
             self.flag("ask", "redirect.runtime", "output is written to a path known only at run time", "unknown")
             return
         if dest in self.rules.harmless_devices:
@@ -7458,8 +7481,8 @@ class _Judge:
         if args in (["-a", None], ["--append", None]) and node is not None \
                 and node.child_by_field_name("name").text == b"tee":
             words = _arguments(node)
-            if len(words) == 2 and self._runner_file(words[1]):
-                return
+            if len(words) == 2:
+                return self._output(None, words[1])
         for dest in _operands(args):
             self._output(dest)
 
@@ -8504,7 +8527,8 @@ _BDXGUARD_OTHER = frozenset({
     "calls", "log", "undo", "undo-start", "fetch-rules", "ci-notice", "policy", "policy-hook", "copilot-hook",
     "copilot-prompt",
     "droid-prompt", "cursor-hook", "cursor-undo", "codex-hook", "codex-prompt", "codex-start", "agy-hook",
-    "agy-start", "agy-prompt", "opencode-hook", "gemini-hook", "gemini-start", "gemini-undo"})
+    "agy-start", "agy-prompt", "opencode-hook", "opencode-start", "opencode-undo", "gemini-hook", "gemini-start",
+    "gemini-undo"})
 
 _HANDLERS = {
     "bdxguard": _Judge._bdxguard,
@@ -11360,6 +11384,12 @@ def _google_storage_delete(name: str, words: list[str]) -> Optional[str]:
     letters = {c for w in rest[1:] if re.match("-[A-Za-z]", w) for c in re.split("[axyj]", w[1:])[0]}
     return f"{said} -d" if "d" in letters and "n" not in letters else None
 
+
+# What the reason says for a hosting or database service's own delete (`_SERVICE_DELETES`, `firebase`). Those are asked about
+# in a script the line runs too, where a command that only asks is else passed over (`_Judge._read_script_at`): no
+# snapshot brings back an app or a database. Not `gh api -X DELETE`, `gsutil rm` or `helm uninstall`: scripts take
+# off labels, tidy up old files and set a release up anew with them.
+_TAKES_DOWN = "deletes or takes down"
 
 # Hosting and database services' own commands that delete an app, a volume, a bucket or a database, or take one down,
 # as the services' documents spell them: by program, its options that take the next word, and the commands (`a|b`: either).

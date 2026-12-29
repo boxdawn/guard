@@ -7,31 +7,33 @@ import sys
 
 import pytest
 
-from boxdawn_guard import command_guard, command_hook, cursor_hook, hook_time, policy_managed, undo
+from boxdawn_guard import command_guard, command_hook, cursor_hook, hook_time, opencode_hook, policy_managed, undo
 
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "shipped_hook_budget: keep undo's own HOOK_BUDGET for this test")
 
 
-_HOME_DATA = os.path.join(os.path.expanduser("~"), ".cursor", "boxdawn-guard")  # read before any test changes HOME
+# Read before any test changes HOME: Grok Build desktop's data folder, and OpenCode's.
+_HOME_DATA = (os.path.join(os.path.expanduser("~"), ".cursor", "boxdawn-guard"),
+              os.path.join(os.path.expanduser("~"), ".boxdawn-guard", "opencode"))
 
 
-def _home_data() -> list | None:
-    if not os.path.isdir(_HOME_DATA):
-        return None
-    return sorted((os.path.relpath(os.path.join(at, name), _HOME_DATA), os.path.getsize(os.path.join(at, name)))
-                  for at, _, names in os.walk(_HOME_DATA) for name in names)
+def _home_data() -> list:
+    return [None if not os.path.isdir(folder) else
+            sorted((os.path.relpath(os.path.join(at, name), folder), os.path.getsize(os.path.join(at, name)))
+                   for at, _, names in os.walk(folder) for name in names) for folder in _HOME_DATA]
 
 
 @pytest.fixture(scope="session", autouse=True)
 def _nothing_written_to_this_machines_home():
-    """Grok Build desktop's data folder is a fixed place in the home folder, not one a host hands over: a test
-    that reaches it (a hook run without `data_dir` changed, the real path put in `CLAUDE_PLUGIN_DATA`) leaves
-    records there that the installed guard then reads. The run fails if the folder is not as it was."""
+    """Grok Build desktop's data folder and OpenCode's are fixed places in the home folder, not ones a host hands
+    over: a test that reaches one (a hook run without `data_dir` changed, the real path put in
+    `CLAUDE_PLUGIN_DATA`) leaves records there that the installed guard then reads. The run fails if a folder is
+    not as it was."""
     before = _home_data()
     yield
-    assert _home_data() == before, f"a test wrote to {_HOME_DATA}"
+    assert _home_data() == before, f"a test wrote to one of {_HOME_DATA}"
 
 
 @pytest.fixture(autouse=True)
@@ -44,6 +46,8 @@ def _no_settings_of_this_machine(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(command_hook, "_system_is_korean", lambda: False)  # not this machine's language either
     # Grok Build desktop's data folder is in the home folder: no test writes a snapshot record there.
     monkeypatch.setattr(cursor_hook, "data_dir", lambda: str(place / "cursor-data"))
+    # So is OpenCode's, which its hook names for every shell call of OpenCode 2.
+    monkeypatch.setattr(opencode_hook, "data_dir", lambda: str(place / "opencode-data"))
     # Unset, as Claude Code leaves it for a user who never chose; recorded so that a test that
     # sets it some other way (the Copilot hook writes it) cannot pass it on to the next test.
     # So is the host a hook says it judges for (`settings_paths._HOST`).
@@ -56,6 +60,11 @@ def _no_settings_of_this_machine(tmp_path_factory, monkeypatch):
     for name in ("XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_DATA_DIRS", "SYSTEMD_UNIT_PATH",
                  "GIT_CONFIG_GLOBAL", "BASH_ENV"):
         monkeypatch.delenv(name, raising=False)
+    # The data folder the OpenCode hook names in the environment (`opencode_hook._keeps`) is not passed on to
+    # the next test either. A test that needs one sets it after this.
+    if "CLAUDE_PLUGIN_DATA" not in os.environ:
+        monkeypatch.setenv("CLAUDE_PLUGIN_DATA", "")
+        monkeypatch.delenv("CLAUDE_PLUGIN_DATA")
 
 
 @pytest.fixture(autouse=True)

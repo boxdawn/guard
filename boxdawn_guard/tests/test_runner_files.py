@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from boxdawn_guard import command_hook, env_secrets
+from boxdawn_guard import command_hook, env_secrets, never_ask
 from boxdawn_guard.command_guard import evaluate
 from boxdawn_guard.command_rules_source import default_command_rules
 
@@ -95,11 +95,46 @@ def test_no_secret_or_outside_text_goes_there(command):
     assert judged(command).decision is None
 
 
+PATH_NOT_KNOWN = "output is written to a path known only at run time"
+FIRST_OUTSIDE = next(i for i, c in enumerate(HELD_BACK) if c.startswith("curl"))
+FIRST_EXEC = next(i for i, c in enumerate(HELD_BACK) if c.startswith("exec"))
+
+
+@pytest.mark.parametrize("command, why", [
+    *[(c, env_secrets.SECRET_GOES_IN) for c in HELD_BACK[:FIRST_OUTSIDE]],
+    # after `read` any name may have another value: asked about whatever goes there
+    *[(c, PATH_NOT_KNOWN if "read -r" in c else env_secrets.OUTSIDE_GOES_IN) for c in HELD_BACK[FIRST_OUTSIDE:FIRST_EXEC]],
+    *[(c, PATH_NOT_KNOWN) for c in HELD_BACK[FIRST_EXEC:]],
+    ('{ env; gh pr view 1; } >> "$GITHUB_OUTPUT"', env_secrets.SECRET_GOES_IN),
+    ('T=$(gh pr view 1); echo "t=$T" >> "$GITHUB_OUTPUT"; n=GITHUB_OUT; export ${n}PUT=x', PATH_NOT_KNOWN),
+    ("bash -c 'env >> \"$GITHUB_OUTPUT\"'", PATH_NOT_KNOWN), ('env > "$GITHUB_OUTPUT"', PATH_NOT_KNOWN),
+])
+def test_the_reason_says_what_goes_there(command, why):
+    now, before = judged(command), judged(command, frozenset())
+    assert why in now.reasons
+    assert why == PATH_NOT_KNOWN or PATH_NOT_KNOWN not in now.reasons
+    assert (now.decision, {f.rule for f in now.findings}) == (before.decision, {f.rule for f in before.findings})
+    # `never_ask` goes by the reason's words: the new ones change nothing for it
+    settled = [never_ask.settled(v, command, lambda text, files=files: judged(text, files), home="/home/me", cwd="/home/me/proj")
+               for v, files in ((now, BOTH), (before, frozenset()))]
+    assert settled[0] == settled[1]
+
+
+def test_never_ask_looks_at_the_words_of_a_write_whatever_the_reason(monkeypatch):
+    looked = []
+    monkeypatch.setattr(never_ask, "_late_paths", lambda *a: looked.append(a) or [])
+    for command in ('env >> "$GITHUB_STEP_SUMMARY"', 'gh pr view 1 >> "$GITHUB_OUTPUT"', 'echo a > "$X"'):
+        looked.clear()
+        never_ask.settled(judged(command), command, judged, home="/home/me", cwd="/home/me/proj")
+        assert looked, command
+
+
 def test_a_reading_that_fails_frees_nothing(monkeypatch):
     def fails(*a, **k):
         raise RuntimeError
     monkeypatch.setattr(env_secrets, "_drive", fails)
     assert judged(ADDS).decision == "ask"
+    assert judged(ADDS).reasons == (PATH_NOT_KNOWN,)
 
 
 def test_a_line_denied_is_denied():

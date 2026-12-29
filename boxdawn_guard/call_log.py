@@ -26,6 +26,8 @@ screen says so. `TOLD_FILE` in the data folder keeps that it was said, written a
 Only Claude Code's manifest (`plugin/hooks/hooks.json`) has the line that says it, and the lines that
 record: the manifests the other agents read (Factory Droid's, Antigravity's, the desktop's) have neither.
 Grok Build's terminal runs Claude Code's plugin, so this record is written there too (`from_grok`).
+In OpenCode 2 the plugin writes the same lines itself, with no process a call (`plugin-opencode/calls.js`):
+a change to what a line holds here is one there too.
 
 Only a hook is given the plugin's settings: `bdxguard calls`, run from a shell, is not. So the hooks
 keep an empty `CALLS_OFF` file in the data folder while the record is turned off (`keep_off`: at a
@@ -104,6 +106,11 @@ def is_off(data_dir: str | None) -> bool:
         return not enabled() or (Path(data_dir) / CALLS_OFF).exists()
     except Exception:  # noqa: BLE001
         return not enabled()
+
+
+def _off_by(data_dir: str | None) -> str:
+    """What turned the record off: OpenCode has no settings for a plugin, so there the file does."""
+    return f"the file `{CALLS_OFF}`" if data_dir and Path(data_dir).name == "opencode" else "`call_log`"
 
 
 def _name(value) -> str | None:
@@ -420,10 +427,11 @@ def show(data_dir: str | None) -> str:
            "No command, path, address or result text is kept: only which tool, when, and a few facts about the call.",
            ""]
     off = is_off(data_dir)
+    by = _off_by(data_dir)
     if not calls:
-        return "\n".join(out + ["The record is turned off (`call_log`)." if off else "Nothing recorded yet.", ""])
+        return "\n".join(out + [f"The record is turned off ({by})." if off else "Nothing recorded yet.", ""])
     if off:
-        out += ["The record is turned off (`call_log`): nothing new is written. These were recorded before.", ""]
+        out += [f"The record is turned off ({by}): nothing new is written. These were recorded before.", ""]
     out.append(f"{calls} calls")
     for kind, n in kinds.most_common():
         out.append(f"  {n:>7}  {kind:<10}" + (f"  ({failed[kind]} failed)" if failed[kind] else ""))
@@ -444,6 +452,11 @@ def _data_dir() -> str | None:
     data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
     if not data_dir and getattr(sys, "frozen", False):  # <data>/current/bdxguard.exe
         data_dir = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))
+        if os.path.basename(data_dir).startswith("oc-") and os.path.isfile(os.path.join(data_dir, "package.json")):
+            # OpenCode's plugin has it in this OS's npm package (`@boxdawn/oc-<os>-<cpu>/bin/bdxguard`), and
+            # writes the lines itself (`plugin-opencode/calls.js`).
+            from boxdawn_guard.opencode_hook import data_dir as opencode_data
+            data_dir = opencode_data()
     return data_dir
 
 
@@ -591,7 +604,7 @@ def _export_cli(args: list[str]) -> int:
             pass
         return 0
     if is_off(data_dir):
-        print("The record is turned off (`call_log`): nothing new is written.", file=sys.stderr)
+        print(f"The record is turned off ({_off_by(data_dir)}): nothing new is written.", file=sys.stderr)
     if not rows:
         print("Nothing recorded.", file=sys.stderr)
     return 0

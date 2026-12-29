@@ -201,6 +201,34 @@ def test_copilots_file_tools_ask_for_a_file_that_runs_later_or_another_agents(pl
     assert set(out) == {"permissionDecision", "permissionDecisionReason"}
 
 
+_DELETE = "*** Begin Patch\n*** Update File: src/b.py\n@@\n-a\n+b\n*** Delete File: {}\n*** End Patch\n"
+
+
+@pytest.mark.parametrize("as_sent", [lambda text: text, lambda text: json.dumps({"input": text})])
+@pytest.mark.parametrize("path", ["/home/you/other/a.txt", "../../../home/you/a.txt"])
+def test_a_patch_deleting_a_file_outside_the_project_is_asked_about_as_the_shells_rm(monkeypatch, place, path, as_sent):
+    cwd = {"cwd": "/home/me/proj"}
+    out = copilot("apply_patch", as_sent(_DELETE.format(path)), cwd)
+    assert out["permissionDecision"] == "ask", out
+    assert out["permissionDecisionReason"].startswith("Boxdawn guard: `apply_patch` reaches outside the project"), out
+    assert copilot("bash", {"command": f"rm {path}"}, cwd)["permissionDecision"] == "ask"
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
+    assert copilot("apply_patch", _DELETE.format(path), cwd)["permissionDecisionReason"].startswith(
+        "Boxdawn guard: `apply_patch`: 프로젝트 밖까지 닿습니다")
+
+
+def test_a_patch_deleting_a_file_of_the_project_or_moving_one_gets_no_answer(place):
+    cwd = {"cwd": "/home/me/proj"}
+    assert copilot("apply_patch", _DELETE.format("src/a[1].py"), cwd) is None
+    moved = "*** Begin Patch\n*** Update File: /home/you/a.txt\n*** Move to: src/a.txt\n@@\n-a\n+b\n*** End Patch"
+    assert copilot("apply_patch", moved, cwd) is None
+
+
+def test_a_deleted_settings_file_keeps_its_answer(place):
+    out = copilot("apply_patch", _DELETE.format(".github/copilot/settings.json"), place)
+    assert out["permissionDecision"] == "ask" and "a Copilot CLI settings or plugin file" in out["permissionDecisionReason"]
+
+
 def test_the_korean_line_names_copilots_tool(place, monkeypatch):
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
     reason = copilot("create", {"path": ".git/hooks/pre-commit", "file_text": "x"}, place)["permissionDecisionReason"]
