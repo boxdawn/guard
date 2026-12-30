@@ -1,6 +1,6 @@
 # Privacy
 
-What Boxdawn guard sends, keeps and deletes, as of version 0.4.57. This covers the guard only. Questions: contact@boxdawn.com or [an issue](https://github.com/boxdawn/guard/issues).
+What Boxdawn guard sends, keeps and deletes, as of version 0.4.58. This covers the guard only. Questions: contact@boxdawn.com or [an issue](https://github.com/boxdawn/guard/issues).
 
 ## In short
 
