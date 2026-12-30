@@ -30,6 +30,11 @@ snapshot it takes first, so going back can itself be undone; anything else is
 skipped and named. A file made by the first restore stays when that restore is
 undone.
 
+`undo restore <n>` also leaves, and names, a file that changed again after the
+command snapshot `n` was taken before: one that is there now and is neither as
+in `n` nor as in the snapshot after it. `--all` puts those back too, and
+`-- <file or folder> ...` puts back what it names and nothing else.
+
 Nothing here may change the guard's decision or stop a command: the hook calls
 `before_command` after the decision is made and ignores whatever it raises.
 
@@ -60,17 +65,26 @@ Known limits:
 - A file rewritten with the same size and the same modified time may not be
   seen as changed.
 - A file changed by an edit tool is in the snapshot taken before the next Bash
-  or PowerShell command, not before.
+  or PowerShell command, not before. So a restore takes such a change for the
+  command's own, and undoes it; and while no snapshot was taken after `n`, every
+  change since `n`. The restore names the files, and what they held is in the
+  snapshot it takes first.
 - Two snapshots at once: the second command waits for the first up to
   `HOOK_BUDGET`, then goes on without one, and the list says so.
 - What comes back is the bytes of each file: not its read-only or hidden
   attribute, its modified time, its alternate data streams, or a hard link
-  (it comes back as a file of its own). Off Windows, of its permissions only
-  whether it can be run comes back: a file that was 0600, and one that was
-  only changed, comes back with the permissions a new file gets (0644 with the
-  usual umask), a folder that had to be made again likewise; extended
-  attributes and the owner are not kept. "As they were then" in what a restore
-  prints is about the bytes.
+  (it comes back as a file of its own). Off Windows, a file that its group or
+  everyone else could not read, as they could a new one (0600), comes back with
+  its permissions, where the snapshot's row says that it holds them; of any other only
+  whether it can be run comes back, and it gets the permissions of a new file
+  (0644 with the usual umask), a folder that had to be made again likewise;
+  extended attributes and the owner are not kept. "As they were then" in what
+  a restore prints is about the bytes.
+- With less than `KEEP_FREE_BYTES` free on the store's disk (or less than that
+  left once the new files are in) no snapshot is taken. The list says so for
+  each command, and Claude Code tells the person once in a session; the other
+  hosts are not told. The store may already hold more than fits: only what no
+  snapshot holds, and what is too old, is removed then.
 - A file renamed only in case (`Readme.md` to `README.md`) keeps its old name
   in the snapshots, and comes back under it.
 - On Windows the store's git processes end with the process that runs them (a
@@ -164,6 +178,12 @@ BACKGROUND_BUDGET = 1800.0  # seconds a snapshot in the background, or one git o
 LOG_WAIT = 2.0           # seconds a row waits for another writer of the record
 SUPPORTED = ("win32", "darwin", "linux")  # where this was measured; elsewhere it stays off and says so
 NAMED = 50               # how many left-out paths one row of the record names
+SHOWN = 10               # how many of the files it wrote a restore names
+LATER = "changed later"  # why a restore left a file that changed again after the command it goes back before
+UNSURE = "not in the next snapshot"  # why it left one of which that cannot be told: it could not be saved then
+# A snapshot leaves this much of the disk free, or a twentieth of a smaller disk; a restore's own does not.
+KEEP_FREE_BYTES = 1024 ** 3
+TELL = "_boxdawn_undo_tell"  # set in the hook's payload when the person is to hear that there was no room
 _ATTRIBUTES = "* -text -filter -ident -working-tree-encoding\n"  # files go in and come out byte for byte
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's id for a tree with nothing in it
 _REPARSE = 0x400         # FILE_ATTRIBUTE_REPARSE_POINT: a Windows symlink or junction
@@ -289,7 +309,7 @@ def _ends_with_parent(parent: int):
 
 
 def _run(cmd: list[str], *, cwd: str, env: dict, stdin: bytes | None, timeout: float | None,
-         lock: int | None = None):
+         lock: int | None = None, umask: int = -1):
     """Like `subprocess.run`, but a process over its time is stopped with its children, and a
     git must not go on writing the store next to another holder of the lock after the one that
     started it is gone (a hook that Claude Code stops, say):
@@ -302,6 +322,7 @@ def _run(cmd: list[str], *, cwd: str, env: dict, stdin: bytes | None, timeout: f
     if os.name == "nt":
         _job()  # made before the process is: the time it stands suspended and outside the job stays short
     else:
+        more["umask"] = umask
         if lock is not None:
             more["pass_fds"] = (lock,)
         if sys.platform.startswith("linux"):
@@ -403,6 +424,10 @@ def _append(path: str, data: bytes) -> None:
         kernel.CloseHandle(handle)
 
 
+def _size(n: int) -> str:
+    return f"{n / 1024 ** 3:.1f} GB" if n >= 1024 ** 3 else f"{n // 1024 ** 2} MB" if n >= 1024 ** 2 else f"{n // 1024} KB"
+
+
 def _long(path: str) -> str:
     """Windows calls stop at 260 characters unless the path is written this way; git does not stop."""
     if os.name == "nt" and not path.startswith("\\\\"):
@@ -425,6 +450,17 @@ def _is_link(path: str) -> bool:
     except OSError:
         return True  # cannot be looked at: never walk or write through it
     return st is not None and (stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE))
+
+
+def _umask() -> int:
+    now = os.umask(0o077)
+    os.umask(now)
+    return now
+
+
+def _closed(mode: int, umask: int) -> bool:
+    """A file its group or everyone else may not read, though they may read a new one (a `.env` of 0600). Off Windows."""
+    return bool(0o044 & ~umask & ~mode)
 
 
 def _is_folder(path: str) -> bool:
@@ -532,12 +568,19 @@ def _refused(project: str, data_dir: str) -> str | None:
 
 
 class PartialRestore(RuntimeError):
-    """The write stopped part way. `done` is None when which files were written is not known."""
+    """The write stopped part way. `done` is None when which files were written is not known. `broken`: the ones
+    of `rest` that are not as they were before this restore either (written in part, or taken away). `half`: the
+    ones of `rest` written in part that were not there before it, so `present` does not hold them."""
 
     def __init__(self, message: str, present: dict, done: list[str] | None, rest: list[str],
-                 skipped: dict[str, str]):
+                 skipped: dict[str, str], broken: list[str], half: list[str]):
         super().__init__(message)
         self.present, self.done, self.rest, self.skipped = present, done, rest, skipped
+        self.broken, self.half = broken, half
+
+
+class NoRoom(RuntimeError):
+    """The disk that holds the store has too little room for a snapshot."""
 
 
 def _other_versions(data_dir: str) -> list[str]:
@@ -565,6 +608,8 @@ class Store:
         self.lock = os.path.join(self.root, key + ".lock")
         self._held: int | None = None  # the open lock file while this holds the lock
         self._special: list[str] = []  # pipes, sockets and devices the last walk of the project met
+        self._known: set[str] = set()  # the files in the store's index when the last snapshot began
+        self._closed: dict[str, int] = {}  # the files it met that others may not read (`_closed`)
         self.record_by: float | None = None  # `time.monotonic()` after which no row waits for the record
 
     # -- git ---------------------------------------------------------------
@@ -576,7 +621,8 @@ class Store:
         # and come out byte for byte whatever such a file says (`_ATTRIBUTES`); opening one is only
         # a way to be stopped by a pipe under that name.
         env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_NOSYSTEM="1",
-                   GIT_ATTR_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GIT_ATTR_SOURCE=_EMPTY_TREE)
+                   GIT_ATTR_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GIT_ATTR_SOURCE=_EMPTY_TREE,
+                   LC_ALL="C")  # git translates its messages, and `_add` reads them; paths are bytes to it either way
         return env
 
     def _exe(self) -> str:
@@ -585,7 +631,8 @@ class Store:
             raise RuntimeError("git is not installed")
         return exe
 
-    def git(self, *args: str, timeout: float | None = None, stdin: bytes | None = None, check: bool = True):
+    def git(self, *args: str, timeout: float | None = None, stdin: bytes | None = None, check: bool = True,
+            umask: int = -1):
         env = self._env()
         # Set on every call: the shadow's own config file must not be able to change how files are compared,
         # converted or hooked.
@@ -599,7 +646,7 @@ class Store:
         code, out, err = _run(
             [self._exe(), *[part for item in fixed for part in ("-c", item)],
              f"--git-dir={self.shadow}", f"--work-tree={self.project}", *args],
-            cwd=self.project, env=env, stdin=stdin, timeout=timeout, lock=self._held)
+            cwd=self.project, env=env, stdin=stdin, timeout=timeout, lock=self._held, umask=umask)
         if check and code != 0:
             name = next((a for a in args if not a.startswith("-")), args[0])
             raise RuntimeError(f"git {name}: {err.decode('utf-8', 'replace')[-300:]}")
@@ -816,7 +863,8 @@ class Store:
     def _folders_left_out(self, left) -> dict[str, str]:
         """Folders the snapshot does not go into, found without following a link."""
         out: dict[str, str] = {}
-        self._special = []
+        self._special, self._closed = [], {}
+        umask = _umask() if os.name != "nt" else 0
         stack, build, venvs, kept = [""], [], [], set()
         while stack or build or venvs:
             if not stack:
@@ -873,9 +921,11 @@ class Store:
                         if os.name == "nt" and entry.is_dir():
                             out[child] = "link"
                         continue
-                    if os.name != "nt" and not entry.is_dir(follow_symlinks=False) \
-                            and not entry.is_file(follow_symlinks=False):
-                        self._special.append(child)  # a pipe, a socket, a device: git saves no such thing
+                    if os.name != "nt" and not entry.is_dir(follow_symlinks=False):
+                        if not entry.is_file(follow_symlinks=False):
+                            self._special.append(child)  # a pipe, a socket, a device: git saves no such thing
+                        elif _closed(mode := entry.stat(follow_symlinks=False).st_mode, umask):
+                            self._closed[child] = mode & 0o777  # no set-user bit: other bytes may come under it
                     if not entry.is_dir(follow_symlinks=False) or entry.name == ".git":
                         continue
                 except OSError:
@@ -976,13 +1026,30 @@ class Store:
         return False
 
     # -- taking one --------------------------------------------------------
+    def _room_for(self, size: int, going_back: bool) -> None:
+        """Raises `NoRoom` when `size` more bytes would leave the store's disk with less than is kept free
+        (`KEEP_FREE_BYTES`). `going_back`: a restore needs its snapshot, so only what does not fit is refused.
+        Git writes less than `size` where files compress: this errs on the side of the disk."""
+        try:
+            total, _, free = shutil.disk_usage(self.root)
+        except OSError:
+            return  # not known: as if there were room
+        keep = 0 if going_back else min(KEEP_FREE_BYTES, total // 20)
+        if free - size < keep:
+            needs = f", and this one may take {_size(size)}" if size else ""
+            raise NoRoom(f"too little room on the disk for a snapshot: {_size(free)} free{needs}")
+
     def _changed(self, exclude_file: str, timeout: float | None) -> list[str]:
         listed = self.git("ls-files", "-z", "-m", "-o", "-d", "-X", exclude_file, "--", ".", timeout=timeout)
         return sorted({os.fsdecode(p) for p in listed.split(b"\0") if p})
 
     def _add(self, paths: list[str], exclude_file: str, left) -> list[str]:
         """Stages `paths`; returns the ones git could not take. One path git cannot even
-        look at ends the whole `add`, so on that the list is halved until it is found."""
+        look at ends the whole `add`. Files that went away since they were listed do that (a
+        command that removes a folder while the first snapshot is taken): they are taken out all
+        at once. Only for what is left is the list halved until the path is found."""
+        if not paths:
+            return []
         code, _, err = self.git("--literal-pathspecs", "add", "-A", "-f", "--ignore-errors",
                                 "--pathspec-from-file=-", "--pathspec-file-nul", check=False,
                                 stdin=b"\0".join(map(os.fsencode, paths)), timeout=left())
@@ -990,13 +1057,24 @@ class Store:
             return []
         if b"pathspec-from-file" in err or b"pathspec-file-nul" in err:
             raise RuntimeError("this git is too old: 2.25 or later is needed")
-        if len(paths) == 1:
-            return paths
+        self._room_for(1024 ** 2, True)  # a full disk stops every `add` that would follow
+        gone = set()
+        for i, rel in enumerate(paths):
+            if i % 256 == 255:
+                left()
+            if rel not in self._known and not os.path.lexists(_long(os.path.join(self.project, rel))):
+                gone.add(rel)
         if b"fatal:" in err:
+            if gone:
+                return sorted(gone) + self._add([rel for rel in paths if rel not in gone], exclude_file, left)
+            if len(paths) == 1:
+                return paths
             half = len(paths) // 2
             return self._add(paths[:half], exclude_file, left) + self._add(paths[half:], exclude_file, left)
+        if len(paths) == 1:
+            return paths
         still = set(self._changed(exclude_file, left()))  # these were skipped one by one
-        return [rel for rel in paths if rel in still]
+        return [rel for rel in paths if rel in still or rel in gone]
 
     def snapshot(self, why: dict, budget: float | None = None, empty_ok: bool = False) -> dict:
         """The caller holds the lock. Raises `subprocess.TimeoutExpired` over budget.
@@ -1024,6 +1102,8 @@ class Store:
                 raise subprocess.TimeoutExpired("snapshot", budget)
             return remaining
 
+        os.makedirs(self.root, mode=0o700, exist_ok=True)
+        self._room_for(0, empty_ok)
         self._init(left())
         folders = self._folders_left_out(left)
         exclude_file = os.path.join(self.shadow, "info", "exclude")
@@ -1040,8 +1120,8 @@ class Store:
         # and a pipe under that name in a folder the walk above did not enter made it wait for ever.
         fold = str.casefold if os.name == "nt" else (lambda p: p)
         under = tuple(fold(rel) + "/" for rel in folders)
-        cached = self.git("ls-files", "-z", timeout=left())
-        for i, rel in enumerate(sorted({os.fsdecode(x) for x in cached.split(b"\0") if x})):
+        self._known = {os.fsdecode(x) for x in self.git("ls-files", "-z", timeout=left()).split(b"\0") if x}
+        for i, rel in enumerate(sorted(self._known)):
             if i % 256 == 255:
                 left()
             if (under and fold(rel).startswith(under)) or self._link_above(rel, links):
@@ -1050,6 +1130,7 @@ class Store:
             self.git("update-index", "--force-remove", "-z", "--stdin",
                      stdin=b"\0".join(map(os.fsencode, drop)), timeout=left())
         changed = self._changed(exclude_file, left())
+        size = 0  # what the files to be saved can take: each its own and a block
         for i, rel in enumerate(changed):
             if i % 256 == 255:
                 left()
@@ -1064,7 +1145,8 @@ class Store:
                 unreadable.append(rel)  # there, but not to be looked at
                 continue
             if st is None:
-                add.append(rel)  # deleted: `add -A` records that
+                # Deleted: `add -A` records that. Or never saved, and gone since the list was made.
+                (add if rel in self._known else unreadable).append(rel)
             elif stat.S_ISDIR(st.st_mode) or (os.name == "nt" and getattr(st, "st_file_attributes", 0) & _REPARSE
                                               and os.path.isdir(full)):
                 drop.append(rel)  # a saved file that is a folder now; its files are listed on their own
@@ -1072,7 +1154,9 @@ class Store:
                 too_big.append(rel)
             else:
                 add.append(rel)
+                size += st.st_size + 4096
         if add:
+            self._room_for(size, empty_ok)
             # Files git could not take are named; the rest of the project is still in the snapshot.
             # (Files another program holds open, as in `.vs/`, are refused on every snapshot.)
             unreadable += self._add(add, exclude_file, left)
@@ -1088,16 +1172,22 @@ class Store:
             more = f" and {len(gone) - 3} more" if len(gone) > 3 else ""
             raise RuntimeError(f"no file could be saved: {', '.join(gone[:3])}{more} left out")
         previous = self.snapshots()
-        if previous and previous[-1].get("tree") == tree:
+        # Git keeps of a file's permissions only whether it can be run: those of the closed files are in the
+        # commit's message, and the row says that they are there (`_modes_of`).
+        message = json.dumps({"modes": self._closed}, sort_keys=True).encode() if self._closed else b"snapshot"
+        modes = hashlib.sha256(message).hexdigest()[:16] if self._closed else None
+        if previous and previous[-1].get("tree") == tree and previous[-1].get("modes") == modes:
             commit = previous[-1]["commit"]
         else:
             commit = self.git("-c", "user.name=boxdawn", "-c", "user.email=guard@localhost", "commit-tree", tree,
-                              "-m", "snapshot", timeout=left()).decode().strip()
+                              "-F", "-", stdin=message, timeout=left()).decode().strip()
         n = max((r["n"] for r in previous), default=0) + 1
         if n >= 10 ** 9:
             raise RuntimeError("the record of snapshots is damaged")  # a row past this would not be listed
         self.git("update-ref", f"refs/snap/{n}", commit, timeout=left())
         row = {"n": n, "commit": commit, "tree": tree, "seconds": round(time.perf_counter() - started, 3), **why}
+        if modes:
+            row["modes"] = modes
         for name, paths in (("too_large", too_big), ("unreadable", unreadable), ("special", sorted(self._special)),
                             ("folders", [f"{rel} ({kind})" for rel, kind in sorted(folders.items())])):
             if paths:
@@ -1108,23 +1198,121 @@ class Store:
         return row
 
     # -- coming back -------------------------------------------------------
-    def restore(self, n: int) -> tuple[dict, dict, dict[str, str]]:
+    def _modes_of(self, row: dict) -> dict[str, int]:
+        """The permissions of the snapshot's closed files (`_closed`)."""
+        if os.name == "nt" or not row.get("modes"):
+            return {}
+        said = self.git("cat-file", "commit", row["commit"], timeout=BACKGROUND_BUDGET).split(b"\n\n", 1)[-1]
+        try:
+            modes = json.loads(said)["modes"]
+            return {rel: mode & 0o777 for rel, mode in modes.items() if isinstance(mode, int)}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return {}
+
+    def _is_as_in(self, commit: str, paths: list[str]) -> set[str]:
+        """The ones of `paths` that are on disk now just as `commit` holds them, missing in both included. Read here
+        and not asked of git: what its index says after a checkout that failed is not known."""
+        held = {}
+        for line in self.git("ls-tree", "-r", "-z", commit, timeout=BACKGROUND_BUDGET).split(b"\0"):
+            if line:
+                about, _, rel = line.partition(b"\t")
+                held[os.fsdecode(rel)] = about.split()[2].decode()
+        same = set()
+        for rel in paths:
+            full = _long(os.path.join(self.project, rel))
+            try:
+                if not os.path.lexists(full):
+                    now = None
+                else:
+                    if os.path.islink(full):
+                        data = os.fsencode(os.readlink(full))
+                    else:
+                        with open(full, "rb") as f:
+                            data = f.read()
+                    kind = hashlib.sha256 if len(held.get(rel, "")) == 64 else hashlib.sha1
+                    now = kind(b"blob %d\0" % len(data) + data).hexdigest()
+            except OSError:
+                continue  # not to be read: not known to be as it was
+            if now == held.get(rel):
+                same.add(rel)
+        return same
+
+    def differing(self, present: dict, target: dict, but: dict[str, str]) -> tuple[list[str], list[str]]:
+        """Of what a restore of `target` wrote: the files that were not there in `present`, and the ones that held
+        something else. `but`: the files it left as they are."""
+        said = self.git("diff-tree", "-r", "-z", "--no-renames", "--name-status", present["commit"], target["commit"],
+                        timeout=BACKGROUND_BUDGET).split(b"\0")
+        new, older = [], []
+        for how, rel in zip(said[::2], map(os.fsdecode, said[1::2])):
+            if how != b"D" and rel not in but:  # `D`: not in the target, so it stays
+                (new if how == b"A" else older).append(rel)
+        return new, older
+
+    def _differ(self, one: dict, other: dict) -> set[str]:
+        """The files that are not the same in the two snapshots, or are in one of them only."""
+        said = self.git("diff-tree", "-r", "-z", "--no-renames", "--name-only", one["commit"], other["commit"],
+                        timeout=BACKGROUND_BUDGET)
+        return {os.fsdecode(p) for p in said.split(b"\0") if p}
+
+    def named(self, target: dict, asked: list[str]) -> set[str]:
+        """The files of snapshot `target` that `asked` names: files and folders, by their path from the project
+        folder or their whole path. Raises `LookupError` with every name the snapshot does not hold."""
+        import unicodedata  # here: every command loads this file
+
+        def alike(rel: str) -> str:  # as this system's file names compare; macOS may hand over a name decomposed
+            return os.path.normcase(unicodedata.normalize("NFC", rel)).replace(os.sep, "/")
+        held = self._names(target["commit"])
+        found, missing = set(), []
+        for word in asked:
+            paths = [word] if word.strip() else []  # an empty word is a variable that was not set, not the project
+            if os.path.isabs(word):  # the project's own path has its links followed
+                paths.append(os.path.join(os.path.realpath(os.path.dirname(word)), os.path.basename(word)))
+            hit: set[str] = set()
+            for path in paths:
+                try:
+                    rel = os.path.relpath(os.path.join(self.project, path), self.project).replace(os.sep, "/")
+                except ValueError:  # another drive
+                    continue
+                for form in (str, alike):
+                    want = form(rel)
+                    hit = hit or {h for h in held if rel == "." or form(h) == want or form(h).startswith(want + "/")}
+            found |= hit
+            if not hit:
+                missing.append(word)
+        if missing:
+            raise LookupError(f"not in snapshot {target['n']}: {', '.join(_shown(w) if w.strip() else repr(w) for w in missing)}. "
+                              "Nothing was written.")
+        return found
+
+    def restore(self, n: int, everything: bool = True, only: list[str] | None = None) -> tuple[dict, dict, dict[str, str]]:
         """Files as they were in snapshot `n`. The present goes into a snapshot
         first, and a file is written only where that snapshot holds what is on
         disk now. Files that are not in `n` stay; one deleted and made anew since is
-        in `n`, and goes back to what it was. Returns (target, present, skipped)."""
-        target = next((r for r in self.snapshots() if r["n"] == n), None)
+        in `n`, and goes back to what it was. Not `everything`: a file that changed again after the
+        next snapshot is left (`LATER`, `UNSURE`). `only`: just what these name (`named`), changed later or not.
+        Returns (target, present, skipped)."""
+        rows = self.snapshots()
+        target = next((r for r in rows if r["n"] == n), None)
         if target is None:
             raise LookupError(f"no snapshot {n}")
+        after = min((r for r in rows if r["n"] > n), key=lambda r: r["n"], default=None)
+        names = self._names(target["commit"]) if only is None else self.named(target, only)
         # Every git here has a time limit: one that waits on something holds the lock.
         present = self.snapshot({"note": f"before going back to {n}"}, budget=BACKGROUND_BUDGET, empty_ok=True)
         saved_now = self._names(present["commit"])
         differs = self.git("diff", "--name-only", "-z", present["commit"], timeout=BACKGROUND_BUDGET)
         differs = {os.fsdecode(p) for p in differs.split(b"\0") if p}
+        later: set[str] = set()
+        unsure: set[str] = set()
+        if after is not None and not everything and only is None:
+            later = saved_now & self._differ(present, target) & self._differ(present, after)
+            left_out = {rel for key in ("too_large", "unreadable") for rel in after.get(key) or []}
+            more = any(after.get(key + "_more") for key in ("too_large", "unreadable"))  # not all are named
+            unsure = (later - self._names(after["commit"]) if more else later & left_out) if left_out else set()
         links: dict[str, bool] = {}
         pipes: dict[str, bool] = {}
         write, skipped = [], {}
-        for rel in sorted(self._names(target["commit"])):
+        for rel in sorted(names):
             full = os.path.join(self.project, rel)
             parts = rel.split("/")
             above = ["/".join(parts[:i]) for i in range(1, len(parts))]
@@ -1140,13 +1328,20 @@ class Store:
                 skipped[rel] = "a file now stands where its folder was"
             elif os.name != "nt" and self._pipe_above(rel, pipes):
                 skipped[rel] = "a pipe, a socket or a device named .gitattributes stands in its folder or one above"
+            elif rel in later:
+                skipped[rel] = UNSURE if rel in unsure else LATER
             else:
                 write.append(rel)
+        # Files that were closed to others then, or are now: written so that nobody else can read them meanwhile.
+        modes = {**self._closed, **self._modes_of(target)}  # `_closed`: as the snapshot of the present met them
+        closed = [rel for rel in write if rel in modes]
         if write:
             try:
-                self.git("--literal-pathspecs", "checkout", target["commit"], "--pathspec-from-file=-",
-                         "--pathspec-file-nul", stdin=b"\0".join(map(os.fsencode, write)),
-                         timeout=BACKGROUND_BUDGET)
+                for names, umask in ((closed, 0o077), ([rel for rel in write if rel not in modes], -1)):
+                    if names:
+                        self.git("--literal-pathspecs", "checkout", target["commit"], "--pathspec-from-file=-",
+                                 "--pathspec-file-nul", stdin=b"\0".join(map(os.fsencode, names)),
+                                 timeout=BACKGROUND_BUDGET, umask=umask)
             except (RuntimeError, subprocess.TimeoutExpired) as exc:  # some files may be written: say which
                 if isinstance(exc, subprocess.TimeoutExpired):
                     exc = RuntimeError(f"git did not finish in {BACKGROUND_BUDGET:g} s and was stopped")
@@ -1160,8 +1355,23 @@ class Store:
                     done = [rel for rel in write if rel not in still and not _is_folder(os.path.join(self.project, rel))]
                 except Exception:  # noqa: BLE001 - the first error is the one to report
                     done = None
-                raise PartialRestore(str(exc), present, done, [rel for rel in write if done is None or rel not in done],
-                                     skipped)
+                rest = [rel for rel in write if done is None or rel not in done]
+                try:
+                    as_before = self._is_as_in(present["commit"], rest) | self._is_as_in(target["commit"], rest)
+                    held = self._names(present["commit"])
+                    broken = [rel for rel in rest if rel not in as_before and rel in held]
+                    half = [rel for rel in rest if rel not in as_before and rel not in held]
+                except Exception:  # noqa: BLE001 - as above
+                    broken = half = []
+                raise PartialRestore(str(exc), present, done, rest, skipped, broken, half)
+            finally:
+                for rel in closed:
+                    full = os.path.join(self.project, rel)
+                    try:
+                        if not _is_link(full) and os.path.isfile(full):
+                            os.chmod(full, modes[rel])
+                    except OSError:
+                        pass  # it stays as it was written: closed to others
         return target, present, skipped
 
     # -- keeping it small --------------------------------------------------
@@ -1174,6 +1384,11 @@ class Store:
                 except OSError:
                     pass
         return total
+
+    def drop_unlisted(self) -> None:
+        """Removes what no snapshot holds (a snapshot that was stopped part way leaves files), which needs no room."""
+        if os.path.isdir(self.shadow):
+            self.git("prune", "--expire=now", timeout=BACKGROUND_BUDGET)
 
     def prune(self, now: float | None = None) -> int:
         """Drops snapshots older than `KEEP_SECONDS`, then the oldest until the store
@@ -1251,6 +1466,7 @@ def clean_stale(data_dir: str, now: float | None = None) -> int:
     for key in sorted(keys):
         store = Store.__new__(Store)  # the project's path is not kept: the key is enough here
         store.project, store.root, store._held, store._special, store.record_by = "", root, None, [], None
+        store._closed, store._known = {}, set()
         store.shadow, store.log, store.lock = (os.path.join(root, key + e) for e in (".git", ".jsonl", ".lock"))
 
         def last_used() -> float:  # the record; a store left without one (cut short): its folder
@@ -1347,6 +1563,14 @@ def before_command(payload: dict, data_dir: str | None) -> dict | None:
             store.release()
     except subprocess.TimeoutExpired:
         finish_later = True
+    except NoRoom as exc:
+        try:
+            told = any(r.get("no_room") and r.get("session") == why["session"] for r in store.rows())
+        except OSError:
+            told = False
+        if not told:
+            payload[TELL] = True  # before the row: a disk with no room for the row either must not keep it from them
+        store.note({"unprotected": str(exc), "no_room": True, **why})
     except Exception as exc:  # noqa: BLE001 - whatever it was, the record must say this command had no snapshot
         store.note({"unprotected": f"the snapshot failed ({type(exc).__name__}: {str(exc)[:200]})", **why})
         row = None
@@ -1379,7 +1603,13 @@ def start(project: str, data_dir: str, note: str = "session start", late_for: st
                                            "being taken", "before": late_for})
             return "another snapshot is being taken"
         try:
-            row = store.snapshot({"note": note}, budget=BACKGROUND_BUDGET)
+            try:
+                row = store.snapshot({"note": note}, budget=BACKGROUND_BUDGET)
+            except NoRoom:
+                with contextlib.suppress(Exception):  # the reason below is the one to report
+                    store.drop_unlisted()
+                    store.prune()
+                raise
             try:
                 cleaned = f"{store.prune()} old dropped"
             except Exception as exc:  # noqa: BLE001 - the snapshot is taken; the clean-up is tried next time
@@ -1389,7 +1619,7 @@ def start(project: str, data_dir: str, note: str = "session start", late_for: st
             store.release()
     except Exception as exc:  # noqa: BLE001 - runs unattended; say what happened and leave
         what = "the snapshot left for later" if late_for is not None else "the snapshot at session start"
-        said = f"{type(exc).__name__}: {str(exc)[:200]}"
+        said = str(exc) if isinstance(exc, NoRoom) else f"{type(exc).__name__}: {str(exc)[:200]}"
         if isinstance(exc, subprocess.TimeoutExpired):  # its own text is git's whole command line
             said = f"it took over {BACKGROUND_BUDGET:g} s and was stopped"
         try:
@@ -1398,6 +1628,11 @@ def start(project: str, data_dir: str, note: str = "session start", late_for: st
         except Exception:  # noqa: BLE001 - the record cannot be written either: the answer below still says it
             return f"failed: {said} (and the record could not be written)"
         return f"failed: {said}"
+
+
+def _first(names: list[str], most: int = SHOWN) -> str:
+    more = f" and {len(names) - most} more" if len(names) > most else ""
+    return ", ".join(map(_shown, names[:most])) + more
 
 
 def _left_out(row: dict) -> str:
@@ -1412,9 +1647,22 @@ def _left_out(row: dict) -> str:
     return f"\n        not in it - {'; '.join(parts)}" if parts else ""
 
 
+def _restore_words(argv: list[str]) -> tuple[int, str, bool, list[str] | None] | None:
+    """The number, the project, `--all` and the names after `--` of an `undo restore` line; None if it is not one."""
+    if argv[:2] != ["undo", "restore"] or not re.fullmatch(r"[0-9]+", "".join(argv[2:3])):
+        return None
+    rest = argv[3:]
+    project = rest.pop(0) if rest and rest[0] not in ("--all", "--") else os.getcwd()
+    if not rest or rest == ["--all"]:
+        return int(argv[2]), project, bool(rest), None
+    return (int(argv[2]), project, False, rest[1:]) if rest[0] == "--" and len(rest) > 1 else None
+
+
 def _cli(argv: list[str]) -> int:
-    """`undo-start <project>` · `undo list [project]` · `undo restore <n> [project]`
-    The project is the folder Claude Code was started in; without it, the current folder."""
+    """`undo-start <project>` · `undo list [project]` · `undo restore <n> [project] [--all | -- <file or folder> ...]`
+    The project is the folder Claude Code was started in; without it, the current folder.
+    A restore leaves a file that changed again after that command, and names it. `--all` puts those back too;
+    `--` puts back only what is named after it, by its path in the project."""
     for stream in (sys.stdout, sys.stderr):  # a console that cannot show a character must not end the list
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
@@ -1434,6 +1682,11 @@ def _cli(argv: list[str]) -> int:
         elif os.path.isfile(os.path.join(root, ".antigravity-plugin", "plugin.json")):
             from boxdawn_guard.agy_hook import data_dir as agy_data
             data_dir = agy_data()
+        elif os.path.basename(os.path.dirname(os.path.dirname(program))).startswith("oc-") and \
+                os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(program)), "package.json")):
+            # OpenCode's plugin runs it from this OS's npm package (`@boxdawn/oc-<os>-<cpu>/bin/bdxguard`).
+            from boxdawn_guard.opencode_hook import data_dir as opencode_data
+            data_dir = opencode_data()
         else:  # <data>/current/bdxguard.exe
             data_dir = os.path.dirname(os.path.dirname(program))
     if not data_dir:
@@ -1476,8 +1729,10 @@ def _cli(argv: list[str]) -> int:
             elif "unprotected" in r:
                 print(f"   -  {when}  NO SNAPSHOT ({_shown(r['unprotected'])}) {what}")
         return 0
-    if argv[:2] == ["undo", "restore"] and len(argv) in (3, 4) and re.fullmatch(r"[0-9]+", argv[2]):
-        store = Store(os.path.realpath(argv[3] if len(argv) > 3 else os.getcwd()), data_dir)
+    asked = _restore_words(argv)
+    if asked:
+        number, folder, everything, only = asked
+        store = Store(os.path.realpath(folder), data_dir)
         if sys.platform not in SUPPORTED:
             print("boxdawn guard undo: not supported on this system yet", file=sys.stderr)
             return 1
@@ -1490,8 +1745,8 @@ def _cli(argv: list[str]) -> int:
         if not known:
             print(f"boxdawn guard undo: no snapshots of {_shown(store.project)}", file=sys.stderr)
             return 1
-        if not any(r["n"] == int(argv[2]) for r in known):
-            print(f"boxdawn guard undo: no snapshot {int(argv[2])}", file=sys.stderr)
+        if not any(r["n"] == number for r in known):
+            print(f"boxdawn guard undo: no snapshot {number}", file=sys.stderr)
             return 1
         if not os.path.lexists(store.project):
             os.makedirs(store.project)  # the whole folder was removed: its files go back into a new one
@@ -1515,7 +1770,7 @@ def _cli(argv: list[str]) -> int:
                 return " Whether the state before this attempt was saved is not known: see `undo list`."
             return f" The state before this attempt is snapshot {taken[-1]['n']}" if taken else ""
         try:
-            target, present, skipped = store.restore(int(argv[2]))
+            target, present, skipped = store.restore(number, everything, only)
         except LookupError as exc:
             print(f"boxdawn guard undo: {exc}", file=sys.stderr)
             return 1
@@ -1524,7 +1779,17 @@ def _cli(argv: list[str]) -> int:
                   f"snapshot {exc.present['n']}.", file=sys.stderr)
             if exc.done is None:
                 print("  which files were written is not known; these were to be:", file=sys.stderr)
-            for label, names in (("put back", exc.done or []), ("not put back", exc.rest),
+            if exc.broken:
+                print(f"  written in part or gone: {_first(exc.broken)}. What they held before is in snapshot "
+                      f"{exc.present['n']}: `undo restore {exc.present['n']}` puts it back.", file=sys.stderr)
+            if exc.half:
+                # Without `--` or `--all` the next try would take it for a file that changed later, and leave it.
+                again = "the same line again" if everything or only else \
+                    f"`undo restore {number}` with -- and what is named here at the end of the line"
+                print(f"  written in part, and not there before: {_first(exc.half)}. When what stopped this is "
+                      f"mended, {again} writes the whole of it.", file=sys.stderr)
+            whole = [rel for rel in exc.rest if rel not in exc.broken and rel not in exc.half]
+            for label, names in (("put back", exc.done or []), ("not put back", whole),
                                  ("left as it is", [f"{rel} ({why})" for rel, why in exc.skipped.items()])):
                 for rel in names[:NAMED]:
                     print(f"  {label}: {_shown(rel)}", file=sys.stderr)
@@ -1542,23 +1807,53 @@ def _cli(argv: list[str]) -> int:
                 exc = RuntimeError(f"git did not finish in {BACKGROUND_BUDGET:g} s and was stopped")
             where = where_now()
             where = f"{where}; nothing was written." if where.startswith(" The") else where or " Nothing was written."
-            print(f"boxdawn guard undo: stopped ({type(exc).__name__}: {_shown(exc)}).{where}", file=sys.stderr)
+            what = _shown(exc) if isinstance(exc, NoRoom) else f"{type(exc).__name__}: {_shown(exc)}"
+            print(f"boxdawn guard undo: stopped ({what}).{where}", file=sys.stderr)
             return 1
         finally:
             store.release()
-        total = len(store._names(target["commit"]))
+        names = store._names(target["commit"]) if only is None else store.named(target, only)
+        total = len(names)
         back = total - len(skipped)
+        kept = [rel for rel, why in skipped.items() if why == LATER]
+        unsure = [rel for rel, why in skipped.items() if why == UNSURE]
+        try:
+            new, older = ([rel for rel in some if rel in names] for some in store.differing(present, target, skipped))
+        except Exception:  # noqa: BLE001 - the files are back; only their names are missing
+            new = older = None
         if back:
-            print(f"{back} of the {total} files in snapshot {target['n']} are as they were then. "
-                  f"The state just before this is snapshot {present['n']}. "
-                  f"Files that are not in snapshot {target['n']} stay in place.")
+            before = f"The state just before this is snapshot {present['n']}."
+            if only:
+                print(f"{back} of the {total} files named are as they were in snapshot {target['n']}. {before} "
+                      "Every other file stays as it is.")
+            else:
+                print(f"{back} of the {total} files in snapshot {target['n']} are as they were then. {before} "
+                      f"Files that are not in snapshot {target['n']} stay in place.")
+            if target.get("before"):
+                print(f"  Snapshot {target['n']} was taken before: {_shown(target['before'])}")
+            if new is None:
+                print("  Which files were different is not known.")
+            elif not new and not older:
+                print("  No other file was different." if kept or unsure else "  No file was different.")
+            if new:
+                print(f"  came back: {_first(new)}")
+            if older:
+                print(f"  changed after snapshot {target['n']}, and now as they were then: {_first(older)}. "
+                      f"What they held just before this is in snapshot {present['n']}.")
         else:
-            print(f"Nothing was put back: snapshot {target['n']} holds {total} files"
+            print(f"Nothing was put back: snapshot {target['n']} holds {total} {'of the files named' if only else 'files'}"
                   + (" and each was left as it is." if total else "."), file=sys.stderr)
-        for rel, reason in list(skipped.items())[:NAMED]:
+        command = target.get("before")
+        for left, why in ((kept, f"changed {'after that command' if command else 'later'}"),
+                          (unsure, (f"could not be saved in the snapshot after {'that command' if command else 'it'}, so "
+                                    "whether it changed later is not known"))):
+            if left:  # the list to look at before `--all`: longer than the others
+                print(f"  left as it is, {why}: {_first(left, NAMED)}. To put these back too, add --all to the same line.")
+        others = [(rel, why) for rel, why in skipped.items() if why not in (LATER, UNSURE)]
+        for rel, reason in others[:NAMED]:
             print(f"  left as it is: {_shown(rel)} ({reason})")
-        if len(skipped) > NAMED:  # a snapshot from before a folder was left out holds all its files
-            print(f"  left as it is: and {len(skipped) - NAMED} more")
+        if len(others) > NAMED:  # a snapshot from before a folder was left out holds all its files
+            print(f"  left as it is: and {len(others) - NAMED} more")
         return 0 if back else 1
     print(_cli.__doc__, file=sys.stderr)
     return 1

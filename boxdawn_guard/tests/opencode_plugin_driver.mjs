@@ -11,7 +11,7 @@ let approves = false // a step's `approves`: the person says yes to what is aske
 const asked = []
 await plugin.setup({
   location: { directory: process.cwd() },
-  tool: { hook: async (name, fn) => (toolHook = fn) },
+  tool: { hook: async (name, fn) => name === "execute.before" && (toolHook = fn) },
   permission: {
     hook: async (name, fn) => (permissionHook = fn),
     assert: async (request) => {

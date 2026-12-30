@@ -42,6 +42,8 @@ long), so a file that will not open would hold the session's start. The hook say
 keeps what it saw afterwards: stopped in between (the limit, a session that ends), it says the same
 line at the next start, and never keeps a change it did not say.
 
+Gemini CLI's own files are read by `definitions_gemini`, with the rules and the words of this module.
+
 The same hook says, once for a data folder, that the call record is kept (`call_log.notice`): to the
 person only, at a session's start, and with the line above when there is one.
 """
@@ -65,8 +67,9 @@ EVENTS = ("SessionStart", "ConfigChange")
 # of a project's servers are approved, and a whole file that could not be read in detail.
 KINDS = ("mcp", "hooks", "off", "approved", "raw")
 SCOPES = ("project", "local", "user")
-# The files, and the scopes each one's items are in.
-FILES = {"mj": ("project",), "ps": ("project",), "ls": ("local",), "us": ("user",), "cf": ("user", "local")}
+# The files, and the scopes each one's items are in. The last three are Gemini CLI's (`definitions_gemini`).
+FILES = {"mj": ("project",), "ps": ("project",), "ls": ("local",), "us": ("user",), "cf": ("user", "local"),
+         "gp": ("project",), "gu": ("user",), "gx": ("user",)}
 _APPROVAL = ("enableAllProjectMcpServers", "enabledMcpjsonServers", "disabledMcpjsonServers")
 _UNSET = (None, False, [], {}, "")
 KOREAN = "한국어"
@@ -76,9 +79,9 @@ def enabled() -> bool:
     return (os.environ.get("CLAUDE_PLUGIN_OPTION_CHANGE_NOTICE") or "").lower() not in ("false", "0", "no")
 
 
-def _read(path: Path) -> tuple[str, object, str]:
+def _read(path: Path, plain=None) -> tuple[str, object, str]:
     """(`none`: no such file; `io`: it could not be opened; `raw`: it is not a JSON object this guard can
-    read; `ok`), the object, and the hash of the file's bytes."""
+    read; `ok`), the object, and the hash of the file's bytes. `plain`: makes JSON of a text that is not."""
     try:
         raw = path.read_bytes()
     except (FileNotFoundError, NotADirectoryError):
@@ -87,7 +90,13 @@ def _read(path: Path) -> tuple[str, object, str]:
         return "io", None, ""
     digest = hashlib.sha256(raw).hexdigest()
     try:
-        value = json.loads(raw.decode("utf-8-sig"))
+        text = raw.decode("utf-8-sig")
+        try:
+            value = json.loads(text)
+        except ValueError:
+            if plain is None:
+                raise
+            value = json.loads(plain(text))
     except (ValueError, RecursionError):
         return "raw", None, digest
     return ("ok", value, digest) if isinstance(value, dict) else ("raw", None, digest)
@@ -123,6 +132,26 @@ def _settings(value: dict, scope: str, fid: str, items: dict) -> None:
     _approved(value, scope, fid, items)
 
 
+def _look_at(fid: str, path: Path, take, found: dict, unopened: set, plain=None) -> None:
+    """Put in `found` what the file at `path` defines, as `take` reads it, or in `unopened` that it did not open.
+    `plain`: see `_read`."""
+    state, value, digest = _read(path, plain)
+    if state == "none":
+        return
+    if state == "io":
+        unopened.add(fid)
+        return
+    items: dict = {}
+    if state == "ok":
+        try:
+            take(value, items)
+        except (RecursionError, ValueError):  # a value this guard cannot write out again
+            state = "raw"
+    if state == "raw":
+        items = {("raw", scope, fid, ""): digest for scope in FILES[fid]}
+    found.update(items)
+
+
 def definitions(project: str, config_dir: str, config_file: str) -> tuple[dict, set]:
     """What is defined now: (kind, scope, file, name) -> the definition as text; and the files that could
     not be opened this time. `config_dir`: Claude Code's folder (`~/.claude`); `config_file`: its config
@@ -145,21 +174,7 @@ def definitions(project: str, config_dir: str, config_file: str) -> tuple[dict, 
              lambda v, items: _settings(v, "local", "ls", items)),
             ("mj", Path(project) / ".mcp.json", lambda v, items: _servers(v, "project", "mj", items)),
             ("cf", Path(config_file), config)):
-        state, value, digest = _read(path)
-        if state == "none":
-            continue
-        if state == "io":
-            unopened.add(fid)
-            continue
-        items: dict = {}
-        if state == "ok":
-            try:
-                take(value, items)
-            except (RecursionError, ValueError):  # a value this guard cannot write out again
-                state = "raw"
-        if state == "raw":
-            items = {("raw", scope, fid, ""): digest for scope in FILES[fid]}
-        found.update(items)
+        _look_at(fid, path, take, found, unopened)
     return found, unopened
 
 
@@ -168,8 +183,14 @@ def _hash(salted: bytes, *parts: str) -> str:
 
 
 def _hashed(found: dict, salted: bytes, scopes: tuple[str, ...]) -> dict[str, dict]:
-    return {_hash(salted, kind, scope, fid, name): {"k": kind, "s": scope, "f": fid, "h": _hash(salted, text)}
-            for (kind, scope, fid, name), text in found.items() if scope in scopes}
+    hashed = {}
+    for (kind, scope, fid, name), text in found.items():
+        if scope in scopes:
+            item = hashed[_hash(salted, kind, scope, fid, name)] = {"k": kind, "s": scope, "f": fid,
+                                                                    "h": _hash(salted, text)}
+            if fid == "gx":  # many files under one name: which one it is from
+                item["x"] = _hash(salted, kind, name if kind == "raw" else name.split("/")[0])
+    return hashed
 
 
 def _read_state(path: Path, check: str) -> tuple[dict | None, bool]:
@@ -220,15 +241,15 @@ def _differences(old: dict, new: dict) -> dict[tuple[str, str, str], dict[str, i
     for key, item in old.items():
         if key not in new:
             count(item, "gone")
-    whole = {key[1:] for key in counts if key[0] == "raw"}
+    whole = {key[1:] for key in counts if key[0] == "raw" and key[2] != "gx"}  # there it is one of many files
     return {key: value for key, value in counts.items() if key[0] == "raw" or key[1:] not in whole}
 
 
-def look(data_dir: str, project: str, config_dir: str, config_file: str, *,
-         keep: bool = True, later: list | None = None) -> tuple[dict, dict, bool] | None:
+def look(data_dir: str, project: str, config_dir: str = "", config_file: str = "", *,
+         keep: bool = True, later: list | None = None, read=None) -> tuple[dict, dict, bool] | None:
     """Compare what is defined now with what was kept, and with `keep` keep what is defined now: at once,
     or, given a list as `later`, when the caller runs the one function put in it (the hook, after its line
-    is out). Returns (what the
+    is out). `read`: what gives the definitions in place of `definitions`. Returns (what the
     folder defines, seen here for the first time; what changed since the last look; whether what was kept
     was kept with another salt and so cannot be compared), the first two as `_differences` gives them;
     None when nothing can be kept (no salt)."""
@@ -236,7 +257,8 @@ def look(data_dir: str, project: str, config_dir: str, config_file: str, *,
     if not salted:
         return None
     check = _hash(salted, "check")
-    found, unopened = definitions(project, config_dir, config_file)
+    found, unopened = read() if read else definitions(project, config_dir, config_file)
+    closed = {_hash(salted, *one) for one in unopened if isinstance(one, tuple)}  # one kind of one extension's
     folder = Path(data_dir) / STATE_DIR
     first: dict = {}
     changed: dict = {}
@@ -249,7 +271,7 @@ def look(data_dir: str, project: str, config_dir: str, config_file: str, *,
         new = _hashed(found, salted, scopes)
         if old is not None:  # a file that could not be opened this time: as it was
             new = {**{k: v for k, v in new.items() if v["f"] not in unopened},
-                   **{k: v for k, v in old.items() if v["f"] in unopened}}
+                   **{k: v for k, v in old.items() if v["f"] in unopened or v.get("x") in closed}}
         if other_salt:
             resalted = True
         elif old is None:
@@ -286,6 +308,9 @@ _PLACES = {
     ("ps", "project"): ("in the project's settings", "프로젝트 설정"),
     ("ls", "local"): ("in the project's local settings", "프로젝트의 로컬 설정"),
     ("us", "user"): ("in your settings", "내 설정"),
+    ("gp", "project"): ("in the project's Gemini CLI settings", "프로젝트의 Gemini CLI 설정"),
+    ("gu", "user"): ("in your Gemini CLI settings", "내 Gemini CLI 설정"),
+    ("gx", "user"): ("in your Gemini CLI extensions", "내 Gemini CLI 확장"),
 }
 _WORDS = {"new": ("new", "새로 생김"), "changed": ("changed", "바뀜"), "gone": ("removed", "없어짐")}
 

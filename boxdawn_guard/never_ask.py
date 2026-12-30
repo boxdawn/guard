@@ -32,6 +32,7 @@ from dataclasses import replace
 from typing import Callable, Optional
 
 from boxdawn_guard import hook_time, secret_files
+from boxdawn_guard.env_secrets import OUTSIDE_GOES_IN, SECRET_GOES_IN
 from boxdawn_guard.settings_paths import NEVER_ASK_TOLD, never_ask_on
 from boxdawn_guard.command_guard import (
     _FLOOR, _LEVEL, _RARE_FLOOR, _REMOTE_CWD, _SECOND_LOOK, CUSTOM_RULE_ID, Value, Verdict, _ContainerJudge, _late,
@@ -206,7 +207,7 @@ def settled(verdict: Verdict, command: str, judge: Callable[[str], Optional[Verd
         if rule in _WRITES:
             checks[_written, reason, rule in _UNPACKS] = lambda t, u: any(
                 _guarded(p, home) or _TOP_OF_A_DISK.fullmatch(p) for p in _written(t, u, folders, home))
-            if "known only at run time" in reason:
+            if "known only at run time" in reason or reason in (SECRET_GOES_IN, OUTSIDE_GOES_IN):
                 written = _WRITTEN_TO.findall(_as_one(part)) if rule == "redirect.runtime" else [_as_one(part)]
                 checks[(_late_paths, rule == "redirect.runtime", *written)] = lambda only, *ts: any(
                     _guarded(p, home) for t in ts for p in _late_paths(t, home, command, only))

@@ -41,7 +41,7 @@ Measured with Gemini CLI 0.73.0 on Windows (PowerShell 5.1) and Linux, a stand-i
 Undo (as for Factory Droid): on unless the data folder (`data_dir`) holds `copilot_hook.UNDO_OFF`. Gemini
 CLI waits for this hook to end before it runs the call, so the snapshot is taken here after the decision,
 in the time left (`copilot_hook.snapshot_in_time`). `start_main` is the `SessionStart` hook (the first
-snapshot and the clean-up, in the background). `undo_main` prints the note of the extension's `/undo`
+snapshot and the clean-up, in the background, and the line of `definitions_gemini`). `undo_main` prints the note of the extension's `/undo`
 commands (`plugin-gemini/commands`), whose own fixed shell line runs it: the person's words go into the
 prompt's text, never into a shell line. The restore line the agent sends is refused (`command_hook`);
 typed after `!` it runs without this hook. Nothing shows the judgment record, so none is kept.
@@ -364,7 +364,9 @@ def main(deadline: float | None = None) -> int:
 def start_main() -> int:
     """The `SessionStart` hook: with undo on, the project's first snapshot; with snapshots kept, the
     clean-up of projects not used for a while. Both in the background, as Claude Code's session start
-    (`plugin/scripts/place.sh`): Gemini CLI waits for this process, not for them. Prints nothing."""
+    (`plugin/scripts/place.sh`): Gemini CLI waits for this process, not for them. Prints nothing but the line
+    that says the MCP servers or hooks defined here changed (`definitions_gemini`), when there is one."""
+    payload = None
     try:
         stdin = sys.stdin
         raw = stdin.buffer.read().decode("utf-8-sig") if hasattr(stdin, "buffer") else stdin.read()
@@ -379,7 +381,32 @@ def start_main() -> int:
             undo.in_background("undo-clean")
     except Exception:  # noqa: BLE001 - a session must open whatever happens here
         pass
+    _say_changes(payload)
     return 0
+
+
+def _say_changes(payload) -> None:
+    """Never raises. It ends the process within `definitions_seen.LIMIT_SECONDS`, under the launcher's 15 s."""
+    try:
+        import threading
+
+        from boxdawn_guard import definitions_gemini, definitions_seen
+        limit = threading.Timer(definitions_seen.LIMIT_SECONDS, definitions_seen._give_up)
+        limit.daemon = True
+        limit.start()
+        try:
+            later: list = []
+            out = definitions_gemini.answer(payload, data_dir(), later=later,
+                                            home=os.environ.get("GEMINI_CLI_HOME") or os.path.expanduser("~"))
+            if out:
+                sys.stdout.write(json.dumps(out))
+                sys.stdout.flush()  # out before anything is kept, as in `definitions_seen.main`
+            for keep_it in later:
+                keep_it()
+        finally:
+            limit.cancel()
+    except Exception:  # noqa: BLE001 - a session must open whatever happens here
+        pass
 
 
 def undo_main(argv: list[str]) -> int:

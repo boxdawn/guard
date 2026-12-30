@@ -6,6 +6,7 @@
   "main": "index.js",
   "files": [
     "index.js",
+    "calls.js",
     "README.md",
     "LICENSE",
     "NOTICE"

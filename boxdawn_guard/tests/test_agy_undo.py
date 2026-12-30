@@ -17,7 +17,7 @@ import pytest
 pytest.importorskip("tree_sitter_bash")
 
 from boxdawn_guard import agy_hook, copilot_hook, hook_time, settings_paths, undo  # noqa: E402
-from boxdawn_guard.tests.test_undo import project  # noqa: E402,F401 - `project` is a fixture
+from boxdawn_guard.tests.test_undo import RESTORE_ENDS, project  # noqa: E402,F401 - `project` is a fixture
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _PLUGIN = os.path.join(_ROOT, "plugin")
@@ -279,10 +279,11 @@ def test_off_and_on(project, monkeypatch, capsys):
 
 @_needs_git
 @pytest.mark.parametrize("someone", [True, False])
-def test_the_restore_line_is_refused_in_every_mode(project, monkeypatch, capsys, someone):
+@pytest.mark.parametrize("end", RESTORE_ENDS)
+def test_the_restore_line_is_refused_in_every_mode(project, monkeypatch, capsys, someone, end):
     monkeypatch.setattr(agy_hook, "_nobody_asks", lambda cwd: not someone)
     assert _hook(_command(project, "python wipe.py"), monkeypatch, capsys) is None
-    line = _restore_line(_note(project, monkeypatch, capsys)).replace("<n>", "1")
+    line = _restore_line(_note(project, monkeypatch, capsys)).replace("<n>", "1") + end
     out = _hook(_command(project, line), monkeypatch, capsys)
     assert out["decision"] == "deny" and "snapshot" in out["reason"]
     assert "after `!` in Antigravity CLI" in out["reason"]

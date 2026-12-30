@@ -17,7 +17,12 @@ from typing import NamedTuple, Optional
 from boxdawn_guard import secret_files
 
 # The one table of names. `TOKEN_COUNT`, `MAX_TOKENS`, `AWS_ACCESS_KEY_ID` are none.
-_SECRET_NAME = re.compile(r"(?:\w*_)?(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|SECRET_ACCESS_KEY)", re.A)
+# `_PASS` counts after these words only: `TESTS_PASS` is how many passed. `_PWD` is mostly a folder. An address
+# (`DATABASE_URL`) has its password in it; Sentry says its DSN is safe to keep public.
+_SECRET_NAME = re.compile(r"""(?:\w*_)?(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|SECRET_ACCESS_KEY|PAT|PASSWD|PASSPHRASE
+    |(?:DB|DATABASE|MYSQL|POSTGRES|PG|REDIS|SMTP|MAIL|FTP|SFTP|SSH|SMB|ADMIN|USER)_PASS
+    |(?:DATABASE|DB|REDIS|MONGO|MONGODB|POSTGRES|POSTGRESQL|PG|MYSQL|AMQP|RABBITMQ|BROKER)_(?:URL|URI|DSN)|(?<!SENTRY_)DSN|CONNECTION_STRING)
+    |PGPASSWORD|MYSQL_PWD""", re.A | re.X)
 
 
 def is_secret_name(name: str, any_case: bool = False) -> bool:
@@ -26,7 +31,8 @@ def is_secret_name(name: str, any_case: bool = False) -> bool:
 
 
 # A line with none of these holds nothing to follow.
-_MAY_HOLD = re.compile(r"env|export|declare|typeset|\bset\b|\bps\b|TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|ACCESS_KEY", re.I)
+_MAY_HOLD = re.compile(r"env|export|declare|typeset|\bset\b|\bps\b|TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|ACCESS_KEY"
+                       r"|(?<![A-Z])PAT\b|PASSWD|PASSPHRASE|_PASS\b|_UR[LI]\b|DSN\b|CONNECTION_STRING|MYSQL_PWD", re.I)
 
 
 class Held(NamedTuple):
@@ -118,7 +124,7 @@ def _read(judge, command: str, how) -> list:
     try:
         shown = _drive(how(line, command, NOTHING))
         if shown.rank == ALL.rank and on_runner() and not line.unread:
-            line.say("read", "the whole environment, its secrets included, is shown in this job's log")
+            line.say("read", "the whole environment, its secrets included, can end up in this job's log")
     except _TooLong:
         raise
     except Exception:  # noqa: BLE001 - it only adds; what it found up to here counts
@@ -133,25 +139,33 @@ _EVENT = "GITHUB_EVENT_PATH"  # and so may what is in the file this names: what 
 _CARRY = _SHELLS | {"eval", "cmd", "tee", "read", "mapfile", "readarray", "cp", "mv", "install", "printf"}  # followed by `_does` itself
 
 
-def held_back(judge, command: str, names: frozenset) -> frozenset:
+# Why a write to the runner's file is asked about. No backtick in them: `never_ask` reads a quoted word as a path.
+SECRET_GOES_IN = "a secret of the environment may go into this step's output or summary file"
+OUTSIDE_GOES_IN = "text from outside (a page, an issue, a pull request) may go into this step's output, which later steps can put in their commands"
+
+
+def held_back(judge, command: str, names: frozenset) -> dict:
     """Of `evaluate`'s `runner_files`, those this line may put a secret of the environment in, and
     `$GITHUB_OUTPUT` where it may put in text it fetched, or took from the event's file: later steps can have an output in their commands. All of
-    them where the line cannot be followed."""
+    them where the line cannot be followed. Each with the reason to give, None there."""
     from boxdawn_guard.command_guard import _TooLong
-    out, outer = set(), judge.env
+    out: dict = {}
+    outer = judge.env
     try:
         for fetched in (False, True):
             line = _Line(judge, command, fetched)
             judge.env = line.values
             _drive(line._bash(command, NOTHING))
-            out |= {n for n in names if line.files.get("$" + n, NOTHING).rank > PATH.rank and (not fetched or n == "GITHUB_OUTPUT")}
+            for n in names:
+                if line.files.get("$" + n, NOTHING).rank > PATH.rank and (not fetched or n == "GITHUB_OUTPUT"):
+                    out.setdefault(n, OUTSIDE_GOES_IN if fetched else SECRET_GOES_IN)
     except _TooLong:
         raise
     except Exception:  # noqa: BLE001
-        return names
+        return dict.fromkeys(names)
     finally:
         judge.env = outer
-    return frozenset(out)
+    return out
 
 
 class _Line:
