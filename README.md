@@ -126,7 +126,9 @@ codex plugin marketplace add boxdawn/guard
 codex plugin add boxdawn-guard@boxdawn
 ```
 
-Then start `codex` and trust the guard's hook when Codex asks you to review hooks. Codex runs a plugin's hooks only once they are trusted, and by its source asks again whenever the plugin's files change, so after every update of the guard. Until then the guard does not run, and `codex exec` does not say so.
+Then start `codex` and trust the guard's hook when Codex asks you to review hooks. Codex runs a plugin's hooks only once they are trusted: after the first install the guard does not run until then, and `codex exec` does not say so.
+
+**After every update of the guard, trust its hooks again.** Until you do, Codex refuses every shell command, in sessions that are already open too, and `codex exec` says only `PreToolUse hook failed`. Start `codex` and choose to trust the hooks; going on without trusting them does not lift it. `codex exec` can take an update by itself while it runs, so this can come without your doing anything. Seen with Codex CLI 0.174.0 and 0.180.0 on Windows.
 
 The same rules judge each shell command Codex runs, before it runs, with messages in English, or in Korean on a Korean system. Codex takes no ask, so the answer is a deny with the reason, or no decision. One more: a recursive `grep` that would read secret files goes on with them left out, which Codex takes only as an allow carrying the changed command; by its source, its own approvals still apply.
 
