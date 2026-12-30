@@ -583,6 +583,21 @@ class NoRoom(RuntimeError):
     """The disk that holds the store has too little room for a snapshot."""
 
 
+def _other_versions(data_dir: str) -> list[str]:
+    """Grok names a plugin's data folder after its install folder, which is new with every version Claude Code
+    installs: `<grok home>/plugin-data/<scope>/<name of the folder>/boxdawn-guard`. The ones beside `data_dir`
+    are what earlier versions left; none under another host."""
+    data_dir = os.path.realpath(data_dir)
+    scope, name = os.path.dirname(os.path.dirname(data_dir)), os.path.basename(data_dir)
+    if name != "boxdawn-guard" or os.path.basename(os.path.dirname(scope)) != "plugin-data":
+        return []
+    try:
+        found = [os.path.join(e.path, name) for e in os.scandir(scope) if e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return []
+    return [d for d in found if d != data_dir and os.path.isdir(d) and not _is_link(d)]
+
+
 class Store:
     def __init__(self, project: str, data_dir: str):
         self.project = project
@@ -675,8 +690,36 @@ class Store:
             os.close(fd)
             return False
         self._held = fd
+        if not os.path.lexists(self.log) and not os.path.lexists(self.shadow):
+            self._from_an_earlier_version()
         self._clear_git_locks()
         return True
+
+    def _from_an_earlier_version(self) -> None:
+        """The copies an earlier version kept of this project in a data folder of its own (`_other_versions`)
+        become this store's: the one with the latest row. One in use stays, for the next time."""
+        found = []
+        for data_dir in _other_versions(os.path.dirname(self.root)):
+            old = Store(self.project, data_dir)
+            with contextlib.suppress(OSError):
+                if os.path.isdir(old.shadow) and not _is_link(old.shadow):
+                    found.append((os.path.getmtime(old.log), old))
+        for _, old in sorted(found, key=lambda one: one[0], reverse=True)[:1]:
+            try:
+                if not old.acquire():
+                    return
+            except OSError:
+                return
+            try:
+                os.rename(old.shadow, self.shadow)
+                try:
+                    os.rename(old.log, self.log)
+                except OSError:  # both or neither: a record without its copies would list what is not there
+                    os.rename(self.shadow, old.shadow)
+            except OSError:
+                pass
+            finally:
+                old.release()
 
     def _clear_git_locks(self) -> None:
         """Every git of the store ends with its holder (Windows, `_job`) or holds the lock itself
@@ -1650,7 +1693,8 @@ def _cli(argv: list[str]) -> int:
         print("boxdawn guard undo: CLAUDE_PLUGIN_DATA is not set", file=sys.stderr)
         return 1
     if argv == ["undo-clean"]:  # every session start, undo on or off
-        print(f"boxdawn guard undo: {clean_stale(data_dir)} projects not used for "
+        removed = sum(clean_stale(d) for d in (data_dir, *_other_versions(data_dir)))
+        print(f"boxdawn guard undo: {removed} projects not used for "
               f"{FORGET_SECONDS // 86400} days removed", file=sys.stderr)
         return 0
     if argv[:1] == ["undo-start"] and (len(argv) == 2 or (argv[2:3] == ["late"] and len(argv) in (3, 4))):
@@ -1664,6 +1708,8 @@ def _cli(argv: list[str]) -> int:
     if argv[:2] == ["undo", "list"]:
         store = Store(os.path.realpath(argv[2] if len(argv) > 2 else os.getcwd()), data_dir)
         try:
+            if _other_versions(data_dir) and store.acquire():  # after an update, before any command took a copy
+                store.release()
             rows = store.rows(wait=1.0)
         except OSError as exc:
             print(f"boxdawn guard undo: the record cannot be read right now ({type(exc).__name__}): "
