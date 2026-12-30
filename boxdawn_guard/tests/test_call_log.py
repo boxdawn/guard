@@ -482,4 +482,4 @@ def test_only_a_manifest_that_records_says_that_the_record_is_kept():
                     text = open(os.path.join(folder, name), encoding="utf-8", errors="replace").read()
                     if "definitions" in text and "bdxguard" in text and '"hooks"' in text:
                         found[os.path.relpath(os.path.join(folder, name), top).replace(os.sep, "/")] = '"record"' in text
-    assert found == {"plugin/hooks/hooks.json": True}
+    assert found == {"plugin/hooks/hooks.json": True, "plugin/hooks/grok-hooks.json": True}
