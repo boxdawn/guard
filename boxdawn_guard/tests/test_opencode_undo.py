@@ -371,8 +371,9 @@ def test_a_file_change_in_the_data_folder_is_asked_about(project, monkeypatch, c
     out = _hook({**_shell(project, None, kind="edit"), "paths": [off]}, monkeypatch, capsys)
     assert out["decision"] == "ask" and "data folder" in out["reason"], out
     assert "CLAUDE_PLUGIN_DATA" not in os.environ
-    # 1 keeps nothing there: as before.
-    assert _hook({**_shell(project, None, api=1, kind="edit"), "paths": [off]}, monkeypatch, capsys) is None
+    # 1 keeps nothing there, but the folder is inside the rule files' own: refused, as a change to one of those is.
+    out = _hook({**_shell(project, None, api=1, kind="edit"), "paths": [off]}, monkeypatch, capsys)
+    assert out["decision"] == "deny" and "make the change yourself" in out["reason"], out
 
 
 # --- the plugin's start ----------------------------------------------------------------------------
