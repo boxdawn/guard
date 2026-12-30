@@ -129,7 +129,10 @@ jobs:
           # upload-artifact drops the executable bit
           chmod +x plugin/dist/*/bdxguard plugin/dist/*/bdxguard.exe plugin/scripts/place.sh
           cp LICENSE NOTICE plugin/
+          # what Grok's hooks start outside Windows; the other hosts' plugins below go without it
+          install -m 755 plugin/scripts/grok-hook plugin/dist/windows-x64/bdxguard
           (cd plugin && zip -qr ../boxdawn-guard-plugin.zip .)
+          rm plugin/dist/windows-x64/bdxguard
           sha256sum boxdawn-guard-plugin.zip | tee boxdawn-guard-plugin.zip.sha256
           ls -la boxdawn-guard-plugin.zip
       # The GitHub Copilot CLI plugin: the same builds and place scripts under
@@ -276,6 +279,15 @@ jobs:
           else
             python -m zipfile -e ../boxdawn-guard-plugin.zip .
           fi
+      # Grok starts this file without a shell (plugin/scripts/grok-hook); on Windows it starts bdxguard.exe.
+      - name: what Grok's hooks start is this machine's build
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          call='{"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "rm -rf /boxdawn-update-check-missing"}, "cwd": "/tmp"}'
+          out=$(printf '%s' "$call" | CLAUDE_PLUGIN_OPTION_UNDO=false assembled/dist/windows-x64/bdxguard)
+          echo "$out"
+          case "$out" in *'"deny"'*) ;; *) exit 1 ;; esac
       - run: npm install -g @anthropic-ai/claude-code
       # A failure to start Claude Code at all shows up here with its own
       # output instead of as 14 empty failures.

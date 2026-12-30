@@ -1,0 +1,182 @@
+"""The plugin in Grok's terminal: what its hooks start, and the copies of the project from one version to the next."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+
+import pytest
+
+from boxdawn_guard import undo
+from boxdawn_guard.tests.test_undo import _payload, _state, project  # noqa: F401 - `project` is a fixture
+
+_REPO = os.path.join(os.path.dirname(undo.__file__), os.pardir)
+_PLUGIN = os.path.join(_REPO, "plugin")
+PROGRAM = "${CLAUDE_PLUGIN_ROOT}/dist/windows-x64/bdxguard"
+
+
+def _hooks(name):
+    with open(os.path.join(_PLUGIN, "hooks", name), encoding="utf-8") as f:
+        return json.load(f)["hooks"]
+
+
+# --- what Grok starts -------------------------------------------------------------------------
+
+def test_grok_reads_a_manifest_and_hooks_of_its_own():
+    with open(os.path.join(_PLUGIN, ".grok-plugin", "plugin.json"), encoding="utf-8") as f:
+        manifest = json.load(f)
+    assert manifest["name"] == "boxdawn-guard" and manifest["hooks"] == "./hooks/grok-hooks.json"
+    grok, claude = _hooks("grok-hooks.json"), _hooks("hooks.json")
+    assert grok["SessionStart"] == claude["SessionStart"]
+    calls = [h for event, groups in grok.items() if event != "SessionStart" for g in groups for h in g["hooks"]]
+    assert calls and all(h["command"] == PROGRAM and "args" in h for h in calls)
+    # fields Grok does not have are load errors on its screen
+    assert all(set(h) <= {"type", "command", "args", "timeout", "onFailure"} for h in calls)
+
+
+def test_grok_hands_over_the_same_calls_as_before():
+    def lines(hooks, event):
+        return {(g["matcher"], tuple(h["args"]), h.get("onFailure")) for g in hooks[event] for h in g["hooks"]
+                if h["command"].endswith("/current/bdxguard.exe") or h["command"] == PROGRAM}
+    grok, claude = _hooks("grok-hooks.json"), _hooks("hooks.json")
+    assert lines(grok, "PreToolUse") == lines(claude, "PreToolUse")
+    assert lines(grok, "PostToolUseFailure") == lines(claude, "PostToolUseFailure")
+    # `ci-notice` waits for a CI run, and Grok has no hook that goes on in the background
+    assert lines(claude, "PostToolUse") - lines(grok, "PostToolUse") == {("Bash|PowerShell", ("ci-notice",), None)}
+
+
+def test_the_release_puts_the_launcher_where_the_hooks_look_and_only_there():
+    with open(os.path.join(_REPO, ".github", "workflows", "build.yml"), encoding="utf-8") as f:
+        build = f.read()
+    put = build.index("install -m 755 plugin/scripts/grok-hook plugin/dist/windows-x64/bdxguard")
+    packed = build.index("zip -qr ../boxdawn-guard-plugin.zip .")
+    taken_away = build.index("rm plugin/dist/windows-x64/bdxguard")
+    assert put < packed < taken_away < build.index("cp -R plugin/dist copilot/dist")
+    with open(os.path.join(_REPO, ".gitattributes"), encoding="utf-8") as f:
+        assert "plugin/scripts/grok-hook text eol=lf" in f.read()
+    with open(os.path.join(_PLUGIN, "scripts", "grok-hook"), "rb") as f:
+        text = f.read()
+    assert b"\r" not in text and max(text) < 128
+    assert set(re.findall(rb"\$d/([a-z0-9-]+)/", text)) == \
+        {b"windows-x64", b"macos-arm64", b"macos-x64", b"linux-arm64", b"linux-x64"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows starts bdxguard.exe itself")
+def test_the_launcher_becomes_this_machines_program(tmp_path):
+    arm = os.uname().machine in ("arm64", "aarch64")
+    build = ("macos-" if os.uname().sysname == "Darwin" else "linux-") + ("arm64" if arm else "x64")
+    dist = tmp_path / "with space" / "dist"
+    for folder in {"windows-x64", build}:
+        (dist / folder).mkdir(parents=True)
+    launcher, program = dist / "windows-x64" / "bdxguard", dist / build / "bdxguard"
+    shutil.copy(os.path.join(_PLUGIN, "scripts", "grok-hook"), launcher)
+    program.write_text('#!/bin/sh\nprintf "%s|" "$#" "$@"\ncat\nexit 7\n')
+    launcher.chmod(0o755)
+    program.chmod(0o755)
+    out = subprocess.run([str(launcher), "record", "a b"], input="the call", capture_output=True, text=True, timeout=30)
+    assert (out.stdout, out.returncode) == ("2|record|a b|the call", 7)
+
+
+# --- the copies -------------------------------------------------------------------------------
+
+def _data(tmp_path, version, name="boxdawn-guard"):
+    path = tmp_path / ".grok" / "plugin-data" / "user" / version / name
+    path.mkdir(parents=True, exist_ok=True)
+    return str(path)
+
+
+def _before(project, data):  # noqa: F811
+    return [r.get("before") for r in undo.Store(os.path.realpath(project), data).snapshots()]
+
+
+def test_the_copies_of_the_version_before_go_on(project, tmp_path):  # noqa: F811
+    old, new = _data(tmp_path, "7489b240"), _data(tmp_path, "c78251f6")
+    was = _state(project)
+    undo.before_command(_payload(project, "rm notes.txt"), old)
+    os.remove(os.path.join(project, "notes.txt"))
+    row = undo.before_command(_payload(project, "ls"), new)
+    assert row["n"] == 2 and _before(project, new) == ["rm notes.txt", "ls"] and _before(project, old) == []
+    assert not [n for n in os.listdir(os.path.join(old, "undo")) if n.endswith((".git", ".jsonl"))]
+    store = undo.Store(os.path.realpath(project), new)
+    assert store.acquire()
+    store.restore(1)
+    store.release()
+    assert _state(project) == was
+
+
+def test_the_list_shows_them_before_any_command(project, tmp_path, monkeypatch, capsys):  # noqa: F811
+    old, new = _data(tmp_path, "7489b240"), _data(tmp_path, "c78251f6")
+    undo.before_command(_payload(project, "rm notes.txt"), old)
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", new)
+    assert undo._cli(["undo", "list", project]) == 0
+    assert "before: rm notes.txt" in capsys.readouterr().out
+
+
+def test_of_several_versions_the_last_one_used(project, tmp_path):  # noqa: F811
+    first, second, new = (_data(tmp_path, v) for v in ("aa", "bb", "cc"))
+    undo.before_command(_payload(project, "in bb"), second)
+    store = undo.Store(os.path.realpath(project), second)
+    ago = time.time() - 3600
+    os.utime(store.log, (ago, ago))
+    os.rename(os.path.dirname(first), os.path.dirname(first) + "-away")  # else it would take over bb's
+    undo.before_command(_payload(project, "in aa"), _data(tmp_path, "dd", "other"))
+    os.rename(_data(tmp_path, "dd", "other"), os.path.join(os.path.dirname(_data(tmp_path, "dd", "other")), "boxdawn-guard"))
+    undo.before_command(_payload(project, "now"), new)
+    assert _before(project, new) == ["in aa", "now"] and _before(project, second) == ["in bb"]
+
+
+def test_a_store_in_use_stays_and_comes_the_next_time(project, tmp_path):  # noqa: F811
+    old, new = _data(tmp_path, "7489b240"), _data(tmp_path, "c78251f6")
+    undo.before_command(_payload(project, "before"), old)
+    held = undo.Store(os.path.realpath(project), old)
+    assert held.acquire()
+    store = undo.Store(os.path.realpath(project), new)
+    assert store.acquire()
+    store.release()
+    assert _before(project, new) == []
+    held.release()
+    undo.before_command(_payload(project, "after"), new)
+    assert _before(project, new) == ["before", "after"]
+
+
+def test_a_record_that_cannot_move_leaves_both_where_they_are(project, tmp_path, monkeypatch):  # noqa: F811
+    old, new = _data(tmp_path, "7489b240"), _data(tmp_path, "c78251f6")
+    undo.before_command(_payload(project, "before"), old)
+    real = os.rename
+
+    def rename(a, b):
+        if str(a).endswith(".jsonl"):
+            raise PermissionError(a)
+        real(a, b)
+    monkeypatch.setattr(os, "rename", rename)
+    undo.before_command(_payload(project, "after"), new)
+    monkeypatch.setattr(os, "rename", real)
+    assert _before(project, old) == ["before"] and _before(project, new) == ["after"]
+    assert os.path.isdir(undo.Store(os.path.realpath(project), old).shadow)
+
+
+@pytest.mark.parametrize("there, here", [
+    ("plugins/data/boxdawn-guard-other", "plugins/data/boxdawn-guard-boxdawn"),  # Claude Code
+    ("plugin-data/user/aa/another-plugin", "plugin-data/user/bb/boxdawn-guard"),
+    ("plugin-data/user/aa/boxdawn-guard", "plugin-data/user/bb/another-plugin"),
+    ("elsewhere/user/aa/boxdawn-guard", "elsewhere/user/bb/boxdawn-guard"),
+])
+def test_no_other_folder_is_looked_into(project, tmp_path, there, here):  # noqa: F811
+    old, new = str(tmp_path / there), str(tmp_path / here)
+    undo.before_command(_payload(project, "before"), old)
+    undo.before_command(_payload(project, "after"), new)
+    assert _before(project, old) == ["before"] and _before(project, new) == ["after"]
+
+
+def test_copies_an_earlier_version_kept_are_cleaned_up_too(project, tmp_path, monkeypatch, capsys):  # noqa: F811
+    old, new = _data(tmp_path, "7489b240"), _data(tmp_path, "c78251f6")
+    undo.before_command(_payload(project, "before"), old)
+    store = undo.Store(os.path.realpath(project), old)
+    ago = time.time() - undo.FORGET_SECONDS - 60
+    os.utime(store.log, (ago, ago))
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", new)
+    assert undo._cli(["undo-clean"]) == 0
+    assert "1 projects" in capsys.readouterr().err and not os.path.exists(store.shadow)
