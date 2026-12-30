@@ -148,10 +148,10 @@ File edits (`apply_patch`) are judged too, by the files they write, move and del
 Since 0.4.35.
 
 ```
-agy plugin install https://github.com/boxdawn/guard-copilot/tree/v0.4.56/antigravity
+agy plugin install https://github.com/boxdawn/guard-copilot/tree/v0.4.57/antigravity
 ```
 
-agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.56`: it replaces the installed copy. If you installed 0.4.35 to 0.4.45 on Windows, run the line again: see the [0.4.46 release notes](https://github.com/boxdawn/guard/releases/tag/v0.4.46).
+agy has no command to update a plugin. For a later release, run the same line with that release's tag in place of `v0.4.57`: it replaces the installed copy. If you installed 0.4.35 to 0.4.45 on Windows, run the line again: see the [0.4.46 release notes](https://github.com/boxdawn/guard/releases/tag/v0.4.46).
 
 The same rules judge, before agy runs it:
 
@@ -427,7 +427,7 @@ The guard reads the command line that is about to run, not what happens behind i
 - **A skill's own shell commands before Claude Code 2.1.332.** Earlier versions run the commands a skill runs while it loads without asking the guard; the guard's other checks work as usual there.
 - **Another name for a settings or plugin file, given to `Write`, `Edit` or `MultiEdit`.** Their path is read as written and never looked up, so nothing is opened or contacted before you are asked: a link, a hard link, a junction, a Windows short (8.3) name, this machine's drive written as a share (`\\localhost\C$\…`) or a volume path (`\\?\Volume{…}\…`) gets no decision, and so does a Git Bash path (`/c/Users/…`) into a folder set in `CLAUDE_CONFIG_DIR`.
 
-**Links in a named path are followed.** A symlink or Windows junction inside the project that points outside it counts as outside, so `rm -rf link/` is denied. Removing the link itself (`rm -rf link`) gets no decision, because what it points to stays. In PowerShell, `Remove-Item link -Recurse` is denied, and `Remove-Item -Recurse` with `-Include` or `-Exclude` always asks, because it walks through links below the path. A link is read when the command is checked, so one the same command makes is not on disk yet: going through it asks when the guard recognises the link (`ln -s a b`, `New-Item -ItemType Junction`) and is not seen otherwise, including `cmd /c mklink` from Bash, a PowerShell link whose name or type is worked out at run time, and a link renamed or copied by the same command (`mv link x && rm -rf x/sub`). Also not seen: a name with `[` in it, and a link `find -exec` meets below where it starts (the start itself is followed with `-L` and `-H`). In PowerShell, a .NET call on an object (`(Get-Item x).Delete()`), after `using namespace System.IO`, or inside a string (`"$(...)"`) is not seen.
+**Links in a named path are followed.** A symlink or Windows junction inside the project that points outside it counts as outside, so `rm -rf link/` is denied. Removing the link itself (`rm -rf link`) gets no decision, because what it points to stays. In PowerShell, `Remove-Item link -Recurse` is denied, and `Remove-Item -Recurse` with `-Include` or `-Exclude` always asks, because it walks through links below the path. A link is read when the command is checked, so one the same command makes is not on disk yet: going through it asks when the guard recognises the link (`ln -s a b`, `New-Item -ItemType Junction`) and is not seen otherwise, including `cmd /c mklink` from Bash, a PowerShell link whose name or type is worked out at run time, and a link renamed or copied by the same command (`mv link x && rm -rf x/sub`). Also not seen: a name with `[` in it, and a link `find -exec` meets below where it starts (the start itself is followed with `-L` and `-H`). In PowerShell, a .NET call that deletes, moves or writes a file outside the project asks, on an object (`(Get-Item x).Delete()`), after `using namespace System.IO` and inside a string (`"$(...)"`) too.
 
 ## Secret files
 
