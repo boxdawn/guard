@@ -1519,7 +1519,7 @@ RULE_IDS = frozenset({
     "mirror.delete", "gh.delete", "fetch.then_run", "remote.run", "script.refused", "script.too_slow",
     "claude.plugin_off", "claude.settings", "droid.settings", "opencode.settings", "code.encoded", "disk.erase",
     "backup.delete", "cron.change", "gemini.settings", "ln.hard_outside", "copilot.settings", "codex.settings",
-    "agy.settings", "cursor.settings", "guard.own_state", "policy.file", "write.runs_later",
+    "agy.settings", "cursor.settings", "guard.own_state", "policy.file", "write.runs_later", "opencode.api",
 })
 # Where the target sits, never what it is. "project_root" is the project
 # directory itself; "unknown" is a path known only at run time.
@@ -8143,6 +8143,17 @@ class _Judge:
         self.flag("ask", "claude.plugin_off",
                   f"`claude {what}` turns a Claude Code plugin off in the sessions after this one; this guard is one")
 
+    def _opencode(self, name: str, args: list[Value], depth: int) -> None:
+        """`opencode api <method> <path>`, or an operation's name: a request to the OpenCode that runs here (one is
+        started if none does), whose routes run shell lines, change settings and delete. Reads change nothing."""
+        words = [a for a in args if a is not None]
+        plain = [w.lower() for w in words if not w.startswith("-")]
+        if "api" not in plain[:2 if words[:1] and words[0].startswith("-") else 1] or any(w in ("-h", "--help") for w in words):
+            return
+        asked = plain[plain.index("api") + 1:]
+        if asked and asked[0] not in ("get", "head", "options"):
+            self.flag("ask", "opencode.api", "`opencode api` sends OpenCode a request that can run a command or change something there")
+
     def _gemini(self, name: str, args: list[Value], depth: int) -> None:
         """Gemini CLI's own CLI, where this guard judges for it: an extension turned off stays off in
         the sessions after this one, and this guard is one there. As `_claude`."""
@@ -8514,6 +8525,7 @@ _HANDLERS = {
     "robocopy": _Judge._mirror, "lftp": _Judge._mirror, "gh": _Judge._gh, "firebase": _Judge._firebase,
     "ssh": _Judge._ssh, "sshpass": _Judge._sshpass, "claude": _Judge._claude, "diskutil": _Judge._diskutil,
     "security": _Judge._security, "crontab": _Judge._crontab, "gemini": _Judge._gemini, "copilot": _Judge._copilot,
+    "opencode": _Judge._opencode,
     "tmutil": _Judge._backups, "vssadmin": _Judge._backups, "wbadmin": _Judge._backups, "wmic": _Judge._backups,
     "zfs": _Judge._backups, "zpool": _Judge._backups, "btrfs": _Judge._backups,
     "lvremove": _Judge._backups, "vgremove": _Judge._backups,

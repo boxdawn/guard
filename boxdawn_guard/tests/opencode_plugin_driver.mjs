@@ -7,13 +7,16 @@ const [pluginFile, stepsFile, log] = process.argv.slice(2)
 const plugin = (await import(pathToFileURL(pluginFile).href)).default
 
 let toolHook, permissionHook
+let approves = false // a step's `approves`: the person says yes to what is asked from then on
+const asked = []
 await plugin.setup({
   location: { directory: process.cwd() },
   tool: { hook: async (name, fn) => (toolHook = fn) },
   permission: {
     hook: async (name, fn) => (permissionHook = fn),
-    assert: async () => {
-      throw new Error("asked")
+    assert: async (request) => {
+      asked.push(request)
+      if (!approves) throw new Error("asked")
     },
   },
 })
@@ -26,6 +29,7 @@ for (const step of JSON.parse(readFileSync(stepsFile, "utf8"))) {
   try {
     if (step.put) writeFileSync(step.put, step.text)
     else if (step.mode !== undefined) process.env.BDX_TEST_MODE = step.mode
+    else if (step.approves !== undefined) approves = step.approves
     else if (step.tool) await toolHook(step.tool)
     else if (step.permission) {
       await permissionHook(step.permission)
@@ -36,6 +40,7 @@ for (const step of JSON.parse(readFileSync(stepsFile, "utf8"))) {
     said.threw = String((err && err.message) || err)
   }
   said.calls = calls()
+  said.asked = asked.splice(0)
   out.push(said)
 }
 process.stdout.write(JSON.stringify(out))

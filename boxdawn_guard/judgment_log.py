@@ -122,6 +122,7 @@ RULES = {
                         "config, a start-up folder)",
     "droid.settings": "a Factory Droid settings or plugin file changed",
     "opencode.settings": "an OpenCode config or plugin file changed",
+    "opencode.api": "opencode api sending OpenCode a request other than a read",
     "gemini.settings": "a Gemini CLI settings or extension file changed, or an extension turned off",
     "copilot.settings": "a Copilot CLI settings or plugin file changed, a Copilot CLI plugin turned off, or this "
                         "guard's data folder changed in Copilot CLI",
