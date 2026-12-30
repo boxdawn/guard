@@ -1,0 +1,8 @@
+{
+  "name": "boxdawn-guard",
+  "displayName": "Boxdawn guard",
+  "description": "Judges each shell command, and each read of a secret file by name, before Grok runs it: deny, ask, or no decision.",
+  "author": { "name": "Boxdawn" },
+  "license": "Apache-2.0",
+  "hooks": "./hooks/grok-hooks.json"
+}

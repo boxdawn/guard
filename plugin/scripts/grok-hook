@@ -1,0 +1,12 @@
+#!/bin/sh
+# Grok starts the program its hooks name (hooks/grok-hooks.json) without a shell, on every system by the one
+# path dist/windows-x64/bdxguard. Windows starts bdxguard.exe there. The release puts this file beside it under
+# that name, and on macOS and Linux it runs this machine's build.
+d="${0%/*}/.."
+case "$(uname -sm)" in
+  MINGW*|MSYS*|CYGWIN*) exec "$d/windows-x64/bdxguard.exe" "$@" ;;
+  "Darwin arm64") exec "$d/macos-arm64/bdxguard" "$@" ;;
+  Darwin*) exec "$d/macos-x64/bdxguard" "$@" ;;
+  "Linux aarch64"|"Linux arm64") exec "$d/linux-arm64/bdxguard" "$@" ;;
+  *) exec "$d/linux-x64/bdxguard" "$@" ;;
+esac
