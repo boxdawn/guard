@@ -46,6 +46,8 @@ measured with both on Windows and Linux against a stand-in model (12-07, 12-08):
   folder) is judged as Claude Code's `Write` to it is: asked about in 2, refused in 1. A change to a file
   another agent or an editor runs commands from is asked about in 2 only (`_decide_runs_later`): how often
   such a change comes was not measured in OpenCode, and 1 has nobody to approve a refusal.
+- A change to one of this guard's rule files (`settings_paths.writes_policy_file`): asked about in 2, refused
+  in 1, as a change to OpenCode's config is.
 
 Nothing in OpenCode lists or puts back snapshots, nor shows the judgment record, so neither is
 kept here (as for Copilot, Codex, Grok Build desktop and Antigravity).
@@ -166,13 +168,15 @@ def _decide_edit(payload: dict, api: int, cwd: str) -> dict | None:
 
 
 def _decide_runs_later(files: list[str], api: int, cwd: str, home: str) -> dict | None:
-    """A change to a file that runs by itself later (`settings_paths.writes_runs_later`) or, where OpenCode can
-    ask (2), to one another agent or an editor runs commands from (`writes_for_another`): judged as Claude
-    Code's `Write` to it is. In 1, which cannot ask, only the first is judged, and refused: a refusal nobody
-    can approve is kept to the files that run by themselves. The judging code is loaded only for such a file."""
+    """A change to one of this guard's rule files (`settings_paths.writes_policy_file`), to a file that runs by
+    itself later (`writes_runs_later`) or, where OpenCode can ask (2), to one another agent or an editor runs
+    commands from (`writes_for_another`): judged as Claude Code's `Write` to it is. In 1, which cannot ask, only
+    the first two are judged, and refused: a refusal nobody can approve is kept to those. The judging code is
+    loaded only for such a file."""
     from boxdawn_guard import settings_paths
     os.environ["BDX_GUARD_HOST"] = "opencode"
-    hits = [f for f in files if settings_paths.writes_runs_later(f, cwd=cwd, home=home)]
+    hits = [f for f in files if settings_paths.writes_policy_file(f, cwd=cwd, home=home)]
+    hits += [f for f in files if f not in hits and settings_paths.writes_runs_later(f, cwd=cwd, home=home)]
     if api == 2:
         hits += [f for f in files if f not in hits and settings_paths.writes_for_another(f, cwd=cwd, home=home)]
     if not hits:
