@@ -144,6 +144,33 @@ def test_a_store_in_use_stays_and_comes_the_next_time(project, tmp_path):  # noq
     assert _before(project, new) == ["before", "after"]
 
 
+def test_the_list_says_where_the_copies_are_that_did_not_come(project, tmp_path, monkeypatch, capsys):  # noqa: F811
+    old, new = _data(tmp_path, "7489b240"), _data(tmp_path, "c78251f6")
+    undo.before_command(_payload(project, "before"), old)
+    held = undo.Store(os.path.realpath(project), old)
+    assert held.acquire()
+    undo.before_command(_payload(project, "after"), new)
+    held.release()
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", new)
+    assert undo._cli(["undo", "list", project]) == 0
+    said = capsys.readouterr().out
+    assert "before: after" in said and "before: before" not in said and "has 1 more snapshot of this project" in said
+    assert f'"{os.path.join(os.path.realpath(old), "current", "bdxguard.exe")}" undo list "{os.path.realpath(project)}"' in said
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", old)  # as that program finds it
+    assert undo._cli(["undo", "list", project]) == 0
+    assert "before: before" in capsys.readouterr().out
+
+
+def test_a_move_that_was_stopped_half_way_is_finished(project, tmp_path):  # noqa: F811
+    old, new = (undo.Store(os.path.realpath(project), _data(tmp_path, v)) for v in ("7489b240", "c78251f6"))
+    undo.before_command(_payload(project, "before"), _data(tmp_path, "7489b240"))
+    os.makedirs(new.root)
+    os.rename(old.shadow, new.shadow)
+    row = undo.before_command(_payload(project, "after"), _data(tmp_path, "c78251f6"))
+    assert row["n"] == 2 and _before(project, _data(tmp_path, "c78251f6")) == ["before", "after"]
+    assert not os.path.exists(old.log)
+
+
 def test_a_record_that_cannot_move_leaves_both_where_they_are(project, tmp_path, monkeypatch):  # noqa: F811
     old, new = _data(tmp_path, "7489b240"), _data(tmp_path, "c78251f6")
     undo.before_command(_payload(project, "before"), old)

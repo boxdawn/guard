@@ -690,19 +690,21 @@ class Store:
             os.close(fd)
             return False
         self._held = fd
-        if not os.path.lexists(self.log) and not os.path.lexists(self.shadow):
+        if not os.path.lexists(self.log):
             self._from_an_earlier_version()
         self._clear_git_locks()
         return True
 
     def _from_an_earlier_version(self) -> None:
         """The copies an earlier version kept of this project in a data folder of its own (`_other_versions`)
-        become this store's: the one with the latest row. One in use stays, for the next time."""
+        become this store's: the one with the latest row. One in use stays; once this store has a record of its
+        own it stays for good, and `undo list` says where it is (`_elsewhere`)."""
+        cut = os.path.lexists(self.shadow)  # by a move that stopped between its two renames: the record is still there
         found = []
         for data_dir in _other_versions(os.path.dirname(self.root)):
             old = Store(self.project, data_dir)
             with contextlib.suppress(OSError):
-                if os.path.isdir(old.shadow) and not _is_link(old.shadow):
+                if not os.path.lexists(old.shadow) if cut else os.path.isdir(old.shadow) and not _is_link(old.shadow):
                     found.append((os.path.getmtime(old.log), old))
         for _, old in sorted(found, key=lambda one: one[0], reverse=True)[:1]:
             try:
@@ -711,11 +713,13 @@ class Store:
             except OSError:
                 return
             try:
-                os.rename(old.shadow, self.shadow)
+                if not cut:
+                    os.rename(old.shadow, self.shadow)
                 try:
                     os.rename(old.log, self.log)
                 except OSError:  # both or neither: a record without its copies would list what is not there
-                    os.rename(self.shadow, old.shadow)
+                    if not cut:
+                        os.rename(self.shadow, old.shadow)
             except OSError:
                 pass
             finally:
@@ -1658,6 +1662,16 @@ def _restore_words(argv: list[str]) -> tuple[int, str, bool, list[str] | None] |
     return (int(argv[2]), project, False, rest[1:]) if rest[0] == "--" and len(rest) > 1 else None
 
 
+def _elsewhere(project: str, data_dir: str) -> None:
+    """For the list: the snapshots of this project that another version has in a data folder of its own."""
+    for other in _other_versions(data_dir):
+        with contextlib.suppress(OSError):
+            if some := len(Store(project, other).snapshots()):
+                program = os.path.join(other, "current", "bdxguard.exe")
+                print(f"Another version of this guard has {some} more snapshot{'s' if some > 1 else ''} of this project. To list "
+                      f"them (in PowerShell with & in front):\n  \"{_shown(program)}\" undo list \"{_shown(project)}\"")
+
+
 def _cli(argv: list[str]) -> int:
     """`undo-start <project>` · `undo list [project]` · `undo restore <n> [project] [--all | -- <file or folder> ...]`
     The project is the folder Claude Code was started in; without it, the current folder.
@@ -1719,6 +1733,7 @@ def _cli(argv: list[str]) -> int:
         if not rows:
             print(f"No snapshots of {_shown(store.project)} in {_shown(store.root)}. "
                   "Give the folder Claude Code was started in.")
+            _elsewhere(store.project, data_dir)
             return 0
         for r in rows:
             when = time.strftime("%m-%d %H:%M:%S", time.localtime(r["at"]))
@@ -1728,6 +1743,7 @@ def _cli(argv: list[str]) -> int:
                 print(f"{r['n']:4d}  {when}  {what}{_left_out(r)}")
             elif "unprotected" in r:
                 print(f"   -  {when}  NO SNAPSHOT ({_shown(r['unprotected'])}) {what}")
+        _elsewhere(store.project, data_dir)
         return 0
     asked = _restore_words(argv)
     if asked:
