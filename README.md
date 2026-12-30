@@ -59,7 +59,7 @@ When a command does delete files in your project, you can get them back:
 | **[Files that run by themselves later](#what-it-does)** (`.bashrc`, git hooks, an MCP server list) asked about when a file tool writes them | Claude Code |
 | **[Your own rules](#your-own-rules-for-mcp-tools-and-fetched-pages)** for MCP tools and web hosts, off until you turn them on | Claude Code, Antigravity CLI, Gemini CLI, OpenCode |
 | **A notice when a session starts**: [a server or hook changed](#when-a-folders-servers-or-hooks-change), or [an instruction file holds characters you cannot see](#characters-a-reader-does-not-see-in-an-instruction-file) | Claude Code; the first in Gemini CLI too |
-| **A record on your machine**: [what was denied or asked](#deny-and-ask-record), and [every tool call](#tool-call-record), with no command, path or result text in it | Claude Code; tool calls in OpenCode 2.x too |
+| **A record on your machine**: [what was denied or asked](#deny-and-ask-record), and [every tool call](#tool-call-record), with no command, path or result text in it | Claude Code; tool calls in OpenCode 2.x and Codex CLI too |
 | **For a company**: turned on by an administrator, with one rule file for everyone (under [Install](#install)) | Claude Code |
 | **In a GitHub Actions job** (under [Install](#install)) | Claude Code, on GitHub's Linux runners |
 
