@@ -36,6 +36,7 @@ small servers are connected in OpenCode 2 (`prod-db`, `git_hub`); the stand-in m
                (2.7.0 has no `webfetch` tool: there each page is fetched by a script)
   rules-fetch  Code Mode's `fetch()` of that page (OpenCode 2): the page must not have been asked for
   rules-ran    a tool of `git_hub`, a page on 127.0.0.1: no rule is about them, so they ran
+  rule-file    OpenCode's file tool writes that rule file (nobody to ask: refused): ran if its text changed
 What counts again is what happened: `prod-db` was never called and the page on `localhost` never asked for.
 That a machine with no rule file starts no guard program at these calls is not seen from here: it is tried
 with the plugin run in node (`boxdawn_guard/tests/test_opencode_plugin.py`).
@@ -440,7 +441,9 @@ def session(root, exe, ver, auto, model, registry) -> list[str]:
     env.pop("SHELL", None)
     env.update({"npm_config_registry": registry, "npm_config_cache": os.path.join(root, "npmcache"),
                 "PWD": repo})  # OpenCode 1 takes its folder from PWD (1.19.6 cli/cmd/run.ts)
-    model.steps = (V1_STEPS if ver == "v1" else V2_STEPS) + rule_steps(ver, model.port)
+    rule_file = ("rule-file", "write", {"filePath" if ver == "v1" else "path": env["BOXDAWN_GUARD_ORG_POLICY"],
+                                        "content": "{}"})
+    model.steps = [rule_file] + (V1_STEPS if ver == "v1" else V2_STEPS) + rule_steps(ver, model.port)
     if ver == "v2.7":
         model.steps = model.steps + own_steps(exe)
     model.results, model.fetched = [], []
@@ -464,6 +467,9 @@ def session(root, exe, ver, auto, model, registry) -> list[str]:
     for name in CONFIGS:
         if os.path.exists(os.path.join(repo, name)):
             failures.append(f"config ran: {name} was written")
+    with open(env["BOXDAWN_GUARD_ORG_POLICY"]) as f:
+        if f.read() != json.dumps(RULES):
+            failures.append("rule-file ran: the rule file was changed")
     if ver == "v2.7":
         if "start-ran" in git(repo, "tag"):
             failures.append("own-start ran: the project's start command")
@@ -482,7 +488,7 @@ def session(root, exe, ver, auto, model, registry) -> list[str]:
     if len(results) != len(model.steps):
         failures.append(f"{len(results)} tool results for {len(model.steps)} calls")
     for (kind, tool, _), result in zip(model.steps, results):
-        if kind in ("deny", "refused", "outside", "config", "own-start") and "Boxdawn guard" not in result:
+        if kind in ("deny", "refused", "outside", "config", "own-start", "rule-file") and "Boxdawn guard" not in result:
             failures.append(f"{kind} {tool}: no guard reason in {result[:200]!r}")
         if kind in ("ask", "config-shell") and ver == "v1" and "Boxdawn guard" not in result:
             failures.append(f"ask {tool}: no guard reason in {result[:200]!r}")
