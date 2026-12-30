@@ -326,6 +326,33 @@ def test_what_claude_codes_write_is_not_asked_about_gets_no_answer(someone, path
     assert opencode_hook.decide(_edit([path], api=api)) is None
 
 
+def test_2_asks_before_a_change_to_a_rule_file(someone):
+    out = opencode_hook.decide(_edit(["notes.txt", "~/.boxdawn-guard/policy.json"]))
+    assert out["decision"] == "ask" and "a rule file of this guard" in out["reason"]
+    assert out["reason"].startswith("Boxdawn guard: this changes `~/.boxdawn-guard/policy.json`")
+
+
+def test_1_refuses_a_change_to_a_rule_file(someone):
+    out = opencode_hook.decide(_edit(["~/.boxdawn-guard/policy.json"], api=1))
+    assert out["decision"] == "deny" and "a rule file of this guard" in out["reason"]
+    assert "make the change yourself" in out["reason"]
+    patch = "*** Begin Patch\n*** Update File: ~/.boxdawn-guard/policy.json\n@@\n-a\n+b\n*** End Patch"
+    assert opencode_hook.decide(_edit(patch=patch, api=1))["decision"] == "deny"
+
+
+@pytest.mark.parametrize("api", [1, 2])
+def test_the_korean_line_about_a_rule_file_names_no_tool(someone, monkeypatch, api):
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_LANGUAGE", "한국어")
+    out = opencode_hook.decide(_edit(["~/.boxdawn-guard/policy.json"], api=api))
+    assert "policy.json" in out["reason"] and "Write" not in out["reason"]
+
+
+@pytest.mark.parametrize("path", ["policy.json", "docs/policy.json", "docs/boxdawn-guard/policy.json"])
+@pytest.mark.parametrize("api", [1, 2])
+def test_a_file_that_is_no_rule_file_gets_no_answer(someone, path, api):
+    assert opencode_hook.decide(_edit([path], api=api)) is None
+
+
 def test_an_opencode_config_keeps_its_answer_beside_such_a_file(someone):
     out = opencode_hook.decide(_edit([".git/hooks/pre-commit", "opencode.json"]))
     assert out["decision"] == "ask" and "OpenCode config" in out["reason"]
