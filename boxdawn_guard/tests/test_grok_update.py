@@ -42,7 +42,9 @@ def test_grok_hands_over_the_same_calls_as_before():
         return {(g["matcher"], tuple(h["args"]), h.get("onFailure")) for g in hooks[event] for h in g["hooks"]
                 if h["command"].endswith("/current/bdxguard.exe") or h["command"] == PROGRAM}
     grok, claude = _hooks("grok-hooks.json"), _hooks("hooks.json")
-    assert lines(grok, "PreToolUse") == lines(claude, "PreToolUse")
+    more, = lines(claude, "PreToolUse") - lines(grok, "PreToolUse")
+    # Grok names such a call `<server>__<tool>`, which this line never met there
+    assert lines(grok, "PreToolUse") < lines(claude, "PreToolUse") and more[0].startswith("mcp__.*(") and more[1] == ("mcp-hook",)
     assert lines(grok, "PostToolUseFailure") == lines(claude, "PostToolUseFailure")
     # `ci-notice` waits for a CI run, and Grok has no hook that goes on in the background
     assert lines(claude, "PostToolUse") - lines(grok, "PostToolUse") == {("Bash|PowerShell", ("ci-notice",), None)}
