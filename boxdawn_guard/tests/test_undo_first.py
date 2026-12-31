@@ -365,3 +365,52 @@ def test_a_failure_here_costs_nothing(project, monkeypatch):
     monkeypatch.setattr(undo_first, "take", lambda *a: 1 / 0)
     _write(project, "f", b"x")
     assert _hook(project, "rm f")[0]["n"] == 1
+
+
+# -- room on the disk -------------------------------------------------------------------------
+def _free(monkeypatch, *free):
+    """The disk says it has so much free, one after the other; the last from then on."""
+    left = list(free)
+    monkeypatch.setattr(undo.shutil, "disk_usage", lambda where: (500 * 2 ** 30, 0, left.pop(0) if len(left) > 1 else left[0]))
+
+
+def test_with_the_disk_low_nothing_is_held_and_the_list_says_so(project, busy, monkeypatch, capsys):
+    _write(project, "a.txt", b"a")
+    _free(monkeypatch, 100 * 2 ** 20)
+    row, _ = _hook(project, "rm a.txt")
+    assert row["full"] and "p" not in row and not undo_first._numbers(_store(project))
+    assert "nothing is held: the disk has too little room" in _undo(project, "list", capsys=capsys)[1]
+
+
+def test_when_the_disk_gets_low_the_oldest_go_until_there_is_room(project, busy, monkeypatch):
+    for name in "abc":
+        _write(project, name, b"x")
+        assert _hook(project, f"rm {name}")[0]["held"] == 1
+        os.remove(os.path.join(project, name))
+    store = _store(project)
+    _free(monkeypatch, 2 ** 20, 2 ** 20, 2 ** 40)
+    _hook(project, "ls")
+    assert [undo_first._names(store, n) is not None for n in (1, 2, 3)] == [False, False, True]
+
+
+def test_the_oldest_go_for_the_next_ones(project, busy, monkeypatch):
+    monkeypatch.setattr(undo_first, "MOST_HELD", 5000)
+    monkeypatch.setattr(undo_first, "_read", lambda full, st: None)  # second names only: each file counts once
+    store = _store(project)
+    for name in "abc":
+        _write(project, name, name.encode() * 2000)
+        assert _hook(project, f"rm {name}")[0]["held"] == 1
+        os.remove(os.path.join(project, name))
+    assert [undo_first._names(store, n) is not None for n in (1, 2, 3)] == [False, True, True]
+    assert sum(undo_first._bytes(store, n) for n in undo_first._numbers(store)) == 4000
+
+
+def test_what_is_still_in_the_project_stops_counting_after_the_next_snapshot(project, monkeypatch):
+    monkeypatch.setattr(undo_first, "_read", lambda full, st: None)
+    for name in ("gone", "stays"):
+        _write(project, name, b"x" * 1000)
+    store, n = _store(project), _hold(project, "gone", "stays")
+    assert undo_first._bytes(store, n) == 2000
+    os.remove(os.path.join(project, "gone"))
+    undo_first.tidy(store, time.time() + 1)
+    assert undo_first._bytes(store, n) == 1000

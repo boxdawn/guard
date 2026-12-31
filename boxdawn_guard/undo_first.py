@@ -19,6 +19,8 @@ Known limits:
   it in place). The name goes with the next snapshot of the whole project that began later (`tidy`).
 - A second name needs the store on the same disk as the project. Elsewhere, and for a read-only file on Windows
   (removing its second name would first have to change the file), only what can be read in time is held.
+- A deleted file gives its room back only when what is held of it goes: with the clean-up (`undo.KEEP_SECONDS`), for
+  a later command's files (`MOST_HELD`), or when the disk is low (`free_room`). With the disk low nothing is held.
 - On Linux and macOS it changes the inode's change time: git and the next snapshot read the file once more.
 """
 from __future__ import annotations
@@ -42,6 +44,7 @@ SECONDS = 1.0  # what holding them may take, out of the command's wait (`undo.HO
 SHORT = 0.3    # the same where the snapshot itself may yet be ready
 SLOW = 2.0     # the last snapshot took longer than this: the next may not be in time
 MOST_BYTES = 1024 ** 3        # of one command's files: a deleted file with a second name gives no room back
+MOST_HELD = 1024 ** 3         # of all commands' together: the oldest go for the next one's
 MOST_READ = 256 * 1024 ** 2   # and what is read of them
 TIDY_SECONDS = 0.2
 _ORDER = {"written": 0, "replaced": 1, "gone": 2, "into": 3}  # read in this order: a second name helps the later ones
@@ -260,10 +263,14 @@ def hold(store, files: dict, seconds: float | None, link: bool = True) -> tuple[
                                               "mode": stat.S_IMODE(st.st_mode)}).update(
                             at=put, hash=hashlib.sha256(got).hexdigest())
                         put += len(got)
+        put = os.path.getsize(os.path.join(at, "data"))
+    else:
+        put = 0
     not_held = [rel for rel in order if rel not in held]
     if not held:
         drop(store, n)
         return None, {}, not_held
+    _set_bytes(at, put + sum(about["size"] for about in held.values() if "name" in about))
     # Last, and in one step: a folder without it was left half made, and holds nothing.
     with open(os.path.join(at, "names.new"), "w", encoding="utf-8", errors="surrogatepass") as f:
         json.dump({"made": time.time(), "files": held, "missed": not_held[:undo.NAMED]}, f)
@@ -276,6 +283,12 @@ def take(store, lost, seconds: float = SECONDS) -> dict | None:
     end = time.perf_counter() + seconds
     found = _Finder(store, end)
     found.look(lost)
+    if found.files:
+        try:
+            store._room_for(0, False)
+        except undo.NoRoom:
+            return {"full": True}
+        _make_way(store, found.bytes, end)
     n, held, not_held = hold(store, found.files, max(0.0, end - time.perf_counter())) if found.files else (None, {}, [])
     said: dict = {} if n is None else {"p": n, "held": len(held)}
     if missed := found.missed + not_held:
@@ -313,10 +326,50 @@ def _names(store, n: int) -> dict | None:
         return None
 
 
-def drop(store, n: int) -> None:
+def _set_bytes(at: str, size: int) -> None:
+    with open(os.path.join(at, "bytes"), "w") as f:
+        f.write(str(size))
+
+
+def _bytes(store, n: int) -> int:
+    """What the disk would get back without it, were its files gone from the project."""
+    try:
+        with open(os.path.join(folder(store), str(n), "bytes")) as f:
+            return int(f.read())
+    except (OSError, ValueError):
+        return 0
+
+
+def _make_way(store, size: int, end: float) -> None:
+    """Drops the oldest until `size` more is within `MOST_HELD`, or the time is up: the next one goes on from there."""
+    held = {n: _bytes(store, n) for n in _numbers(store)}
+    total = sum(held.values()) + size
+    for n in held:
+        if total <= MOST_HELD or time.perf_counter() > end:
+            return
+        drop(store, n, end)
+        total -= held[n]
+
+
+def free_room(store, seconds: float = TIDY_SECONDS) -> None:
+    """Drops the oldest while the disk has less room than a snapshot leaves free."""
+    end = time.perf_counter() + seconds
+    for n in _numbers(store):
+        try:
+            return store._room_for(0, False)
+        except undo.NoRoom:
+            drop(store, n, end)
+        if time.perf_counter() > end:
+            return
+
+
+def drop(store, n: int, end: float | None = None) -> None:
     at = os.path.join(folder(store), str(n))
-    # The list first: what is left of a folder without one holds nothing.
-    for name in ["names.json", *(e for e in _listed(at) if e != "names.json")]:
+    # The list first: what is left of a folder without one holds nothing. Its size last: until then it counts.
+    rest = sorted(_listed(at), key=lambda name: (name != "names.json", name == "bytes"))
+    for name in rest:
+        if end is not None and time.perf_counter() > end:
+            return
         with contextlib.suppress(OSError):
             os.remove(os.path.join(at, name))
     if n != max(_numbers(store), default=0):  # the last number stays taken: a row may name it
@@ -343,7 +396,7 @@ def tidy(store, began: float, seconds: float = TIDY_SECONDS) -> None:
         names = _names(store, n)
         if names is None or not names.get("made", 0) < began:
             continue
-        lost = False
+        lost, still = False, 0
         for rel, about in names["files"].items():
             if time.perf_counter() > end:
                 return
@@ -356,10 +409,14 @@ def tidy(store, began: float, seconds: float = TIDY_SECONDS) -> None:
             if "name" in about and (there or "hash" in about):
                 with contextlib.suppress(OSError):
                     os.remove(os.path.join(at, about["name"]))
+            elif "name" in about:
+                still += about["size"]
         if not lost:
             drop(store, n)
         else:
             with contextlib.suppress(OSError):
+                data = os.path.join(at, "data")
+                _set_bytes(at, still + (os.path.getsize(data) if os.path.exists(data) else 0))
                 open(os.path.join(at, "tidy"), "w").close()
 
 
@@ -479,6 +536,7 @@ def said_in_list(row: dict) -> str:
     missed = len(row.get("missed") or []) + (row.get("missed_more") or 0)
     more = [f"{missed} could not be held"] if missed else []
     more += ["there was no time to look for all of them"] if row.get("cut") else []
+    more += ["the disk has too little room"] if row.get("full") else []
     more += ["some are known only when it runs"] if row.get("unknown") else []
     if not isinstance(row.get("p"), int):
         return f"; of what this line names to delete or write over nothing is held: {', '.join(more)}" if more else ""

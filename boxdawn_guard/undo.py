@@ -1734,6 +1734,8 @@ def before_command(payload: dict, data_dir: str | None) -> dict | None:
     store.record_by = time.monotonic() + HOOK_BUDGET + LOG_WAIT
     held: dict = {}  # what `undo_first` holds for this command: said in its row where it has no snapshot
     from boxdawn_guard import undo_first
+    with contextlib.suppress(Exception):
+        undo_first.free_room(store)
     try:
         free = store.acquire()
         try:
@@ -1800,6 +1802,9 @@ def start(project: str, data_dir: str, note: str = "session start", late_for: st
             return "another snapshot is being taken"
         try:
             began = time.time()
+            from boxdawn_guard import undo_first
+            with contextlib.suppress(Exception):
+                undo_first.free_room(store, 60)
             try:
                 row = store.snapshot({"note": note}, budget=BACKGROUND_BUDGET)
             except NoRoom:
@@ -1808,7 +1813,6 @@ def start(project: str, data_dir: str, note: str = "session start", late_for: st
                     store.prune()
                 raise
             with contextlib.suppress(Exception):
-                from boxdawn_guard import undo_first
                 undo_first.tidy(store, began, 60)
             try:
                 cleaned = store.clean(late_for is not None)
