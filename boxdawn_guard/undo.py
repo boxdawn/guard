@@ -919,6 +919,10 @@ class Store:
                 if rel:
                     out[rel] = "cannot be listed"
                 continue
+            if rel and any(e.name.lower() == ".git" for e in entries) \
+                    and os.path.lexists(_long(os.path.join(self.project, rel, ".git"))):
+                out[rel] = "repository"
+                continue
             if rel and rel not in kept and _virtual_environment(entries):
                 # A Python virtual environment, whatever its name (`env`, `.tts-venv`): tens of
                 # thousands of files, read again by every snapshot (measured 12-03: 4.2 s, 0.27 s
@@ -960,9 +964,10 @@ class Store:
                     continue
                 if entry.name.casefold() in HEAVY:
                     out[child] = "heavy"
-                elif os.path.lexists(os.path.join(entry.path, ".git")):
-                    out[child] = "repository"
                 elif entry.name.casefold() in BUILD:
+                    if os.path.lexists(os.path.join(entry.path, ".git")):
+                        out[child] = "repository"
+                        continue
                     build.append(child)  # asked about all at once, then walked into if not ignored
                 else:
                     stack.append(child)
