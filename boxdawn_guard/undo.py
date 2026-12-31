@@ -209,10 +209,9 @@ def project_of(payload: dict) -> str | None:
     return os.path.realpath(project) if project else None
 
 
-def _on_path(project: str | None) -> str | None:
-    """`git` from the folders on PATH that are written in full and are not in the
+def _on_path(project: str | None, names: tuple = ("git.exe",) if os.name == "nt" else ("git",)) -> str | None:
+    """`git` (or `names`) from the folders on PATH that are written in full and are not in the
     project. Never the current folder: a `git.bat` in a project must not run."""
-    names = ("git.exe",) if os.name == "nt" else ("git",)
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         folder = folder.strip('"')
         if not os.path.isabs(folder) or folder.replace("\\", "/").startswith("//") \
