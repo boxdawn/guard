@@ -30,6 +30,7 @@ NAME = "boxdawn-guard@"
 SECONDS = 20.0
 _DENIED = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "rm -rf /"}}  # judged, never run
 _COMMAND = "${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe"
+_JUDGED = {"Bash", "PowerShell", "Read", "Grep", "Write", "Edit", "MultiEdit", "mcp__"}
 _BARE = ("CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE")
 _POLICY_KEY = r"SOFTWARE\Policies\ClaudeCode"
 _PROFILES = "/Library/Managed Preferences"
@@ -78,9 +79,9 @@ _WHY = {
                     "플러그인이 마켓플레이스 둘 이상에서 켜져 있어 ({}) 어느 것이 실리는지 알 수 없습니다. 하나만 켜 두세요."),
     "failed": ("Claude Code lists the plugin as on, and says that something is wrong with it: {}.",
                "Claude Code 가 플러그인을 켜진 것으로 답하면서 문제가 있다고 합니다: {}."),
-    "hook_lines": ("the plugin's hook lines could not be read, or the guard's is not among them ({}). Installing the plugin "
+    "hook_lines": ("the plugin's hook lines could not be read, or one of the guard's is missing ({}). Installing the plugin "
                    "again puts them back.",
-                   "플러그인의 훅 줄을 읽지 못했거나 가드의 줄이 없습니다 ({}). 플러그인을 다시 깔면 제자리로 돌아옵니다."),
+                   "플러그인의 훅 줄을 읽지 못했거나 가드의 줄 가운데 빠진 것이 있습니다 ({}). 플러그인을 다시 깔면 제자리로 돌아옵니다."),
     "no_program": ("the plugin's program is not in place yet ({}). The next session puts it there: open one, then ask again.",
                    "플러그인의 프로그램이 아직 놓이지 않았습니다 ({}). 다음 세션이 놓습니다: 세션을 한 번 연 뒤 다시 확인하세요."),
     "no_answer_to": ("the program in place ({0}) did not answer as the guard does. Remove its folder ({1}), and the next session puts "
@@ -168,10 +169,19 @@ def _by_organization(platform: str, config: str):
 
 
 def _has_hook_line(root: str) -> bool:
+    """The guard's lines are there for every tool of Claude Code's it judges, and for MCP servers' deletes."""
     lines = _read(os.path.join(root, "hooks", "hooks.json"))
-    return bool(lines) and policy_managed.not_loaded(lines) is None and any(
-        group.get("matcher") == "Bash|PowerShell" and hook.get("command") == _COMMAND
-        for group, hook in policy_managed._pre_tool_use(lines))
+    if not lines or policy_managed.not_loaded(lines) is not None:
+        return False
+    judged = set()
+    for group, hook in policy_managed._pre_tool_use(lines):
+        matcher = group.get("matcher")
+        if hook.get("command") == _COMMAND and isinstance(matcher, str):
+            if hook.get("args") == ["mcp-hook"]:
+                judged.add(matcher[:5])
+            elif not hook.get("args"):
+                judged.update(matcher.split("|"))
+    return judged >= _JUDGED
 
 
 def _here(ours, folder: str) -> list:
@@ -320,7 +330,7 @@ def _version(folder: str) -> str | None:
 
 
 def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | None = None, out=None,
-        ask=_ask_claude) -> int:
+        ask=_ask_claude, program: str = sys.executable) -> int:
     if argv[:1] != ["status"] or len(argv) > 2 or not os.path.isdir(argv[1] if len(argv) == 2 else "."):
         print("usage: bdxguard status [project folder]", file=sys.stderr)
         return 2
@@ -347,6 +357,9 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
     if not data_dir and getattr(sys, "frozen", False):  # <data>/current/bdxguard.exe
         data_dir = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))
     lines = [f"Boxdawn guard: {_SAYS[answer][ko]}", ("  까닭: " if ko else "  Why: ") + _WHY[why][ko].format(*names)]
+    if "plugin-data" in program.replace("\\", "/").split("/"):  # Grok's folder: `<its home>/plugin-data/user/<id>/boxdawn-guard`
+        lines.insert(0, "이 답은 Claude Code 에 대한 것입니다. Grok 에서 가드가 도는지는 여기서 알 수 없습니다." if ko else
+                     "This answer is about Claude Code. Whether the guard is on in Grok cannot be told from here.")
     if ours is None:
         left_out = guard_may_not_run(person)
         if left_out:
@@ -369,9 +382,9 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
     else:
         lines.append("  마지막으로 돈 때: 모름 (기록한 도구 호출이 없습니다)" if ko else
                      "  Last ran: not known (no tool call is recorded)")
-    lines.append("  이미 열려 있는 세션은 열 때의 설정으로 돌아서 여기서 알 수 없습니다. `--bare`, `--safe-mode`, `--settings`, "
+    lines.append("  이미 열려 있는 세션은 여기서 알 수 없습니다. `--bare`, `--safe-mode`, `--settings`, "
                  "`--setting-sources` 로 여는 세션도 다를 수 있습니다." if ko else
-                 "  A session that is already open runs with the settings it started with, and cannot be told from here. One opened "
+                 "  A session that is already open cannot be told from here. One opened "
                  "with `--bare`, `--safe-mode`, `--settings` or `--setting-sources` can differ.")
     code = getattr(out, "encoding", None) or "utf-8"  # a path may hold a letter this output cannot write
     out.write(("\n".join(lines) + "\n").encode(code, "replace").decode(code))

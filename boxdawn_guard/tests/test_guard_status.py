@@ -53,10 +53,10 @@ class Machine:
     def settings(self, **more):
         put(self.config / "settings.json", {"enabledPlugins": {ID: True}, **more})
 
-    def says(self, folder=None, env=None):
+    def says(self, folder=None, env=None, **more):
         out = io.StringIO()
         assert guard_status.cli(["status", str(folder or self.project)], env=env or {}, home=str(self.home), platform="linux",
-                                out=out, ask=lambda folder, env: (self.lists, self.why_not)) == 0
+                                out=out, ask=lambda folder, env: (self.lists, self.why_not), **more) == 0
         return out.getvalue()
 
     def answer(self, **kw):
@@ -177,6 +177,26 @@ def test_the_plugins_own_files(machine, change):
     else:
         lines.unlink()
     assert machine.answer() == "CANNOT TELL"
+
+
+@pytest.mark.parametrize("gone", ["Bash|PowerShell", "Read|", "mcp__"])
+def test_one_of_the_guards_hook_lines_is_missing(machine, gone):
+    path = machine.root / "hooks/hooks.json"
+    lines = json.loads(path.read_text("utf-8"))
+    groups = lines["hooks"]["PreToolUse"]
+    lines["hooks"]["PreToolUse"] = [g for g in groups if not g["matcher"].startswith(gone)]
+    assert len(lines["hooks"]["PreToolUse"]) == len(groups) - 1
+    put(path, json.dumps(lines))
+    text = machine.says()
+    assert text.startswith("Boxdawn guard: CANNOT TELL ") and "one of the guard's is missing" in text
+
+
+@pytest.mark.parametrize("program", [r"C:\me\.grok\plugin-data\user/24ecdf64/boxdawn-guard/current/bdxguard.exe",
+                                     "/home/me/g/plugin-data/user/24ecdf64/boxdawn-guard/current/bdxguard.exe"])
+def test_in_grok_it_says_first_what_the_answer_is_about(machine, program):
+    text = machine.says(program=program)
+    assert text.startswith("This answer is about Claude Code. Whether the guard is on in Grok cannot be told from here.\nBoxdawn guard: ON ")
+    assert "Grok" not in machine.says()
 
 
 @pytest.mark.parametrize("error", [["Marketplace boxdawn not found"], "Marketplace boxdawn not found"])
