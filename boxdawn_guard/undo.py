@@ -63,7 +63,11 @@ Known limits:
   with small files: 160,000 files took 316 s, and the time grew about fourfold
   with each doubling.
 - A file rewritten with the same size and the same modified time may not be
-  seen as changed.
+  seen as changed, and the snapshot then holds its earlier bytes. (On Windows
+  git looks at no other time that a write moves; elsewhere at the inode's
+  change time, in whole seconds: a file made unreadable in the same second as
+  an earlier change of its mode stays in the snapshot, with its right bytes,
+  and is not named as one that could not be saved.)
 - A file changed by an edit tool is in the snapshot taken before the next Bash
   or PowerShell command, not before. So a restore takes such a change for the
   command's own, and undoes it; and while no snapshot was taken after `n`, every
@@ -123,9 +127,9 @@ Known limits:
   background; the newest always stays. While the clean-up runs (measured: 11 to
   19 s in a store of 900 MB) commands go on without a snapshot, and the list
   says so.
-- A project with tens of thousands of folders: finding the folders to leave
-  out takes longer than a command may wait, so commands there are covered by
-  the snapshots taken in the background only, and the list says so.
+- A project too large for `HOOK_BUDGET` (measured on Windows: 20,000 files took
+  1.2 s in 2,000 folders, 2.6 s in 8,000): commands there are covered by the
+  snapshots taken in the background only, and the list says so.
 - A large project at the start of a session: until the first snapshot is
   done, commands go on without one, and the list says so.
 - This is for an agent's mistakes, not for an agent that works against it.
@@ -1444,13 +1448,17 @@ class Store:
 
     # -- keeping it small --------------------------------------------------
     def size(self) -> int:
-        total = 0
-        for folder, _, files in os.walk(self.shadow):
-            for name in files:
-                try:
-                    total += os.path.getsize(os.path.join(folder, name))
-                except OSError:
-                    pass
+        total, folders = 0, [self.shadow]
+        while folders:
+            try:
+                for entry in os.scandir(folders.pop()):  # on Windows a listing holds the sizes: 10,000 files need no look each
+                    if entry.is_dir(follow_symlinks=False):
+                        folders.append(entry.path)
+                    else:
+                        with contextlib.suppress(OSError):
+                            total += entry.stat(follow_symlinks=False).st_size
+            except OSError:
+                pass
         return total
 
     def drop_unlisted(self) -> None:
@@ -1466,11 +1474,15 @@ class Store:
             since = time.time() - os.path.getmtime(stamp)
         except OSError:
             since = math.inf
-        if 0 <= since < CLEAN_SECONDS * (2 if late else 1) and self.size() <= MAX_STORE_BYTES:
+        due = CLEAN_SECONDS * (2 if late else 1)
+        if 0 <= since < due and self.size() <= MAX_STORE_BYTES:
             return "not cleaned up again yet"
-        dropped = self.prune()
         with open(stamp, "w"):
             pass
+        again = time.time() - due + 3600  # one that fails or is stopped: in an hour, not after the next snapshot
+        os.utime(stamp, (again, again))
+        dropped = self.prune()
+        os.utime(stamp)
         return f"{dropped} old dropped"
 
     def prune(self, now: float | None = None) -> int:

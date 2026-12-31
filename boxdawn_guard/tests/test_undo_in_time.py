@@ -72,15 +72,20 @@ def test_a_store_over_its_size_is_cleaned_up_at_once(project, monkeypatch):
     assert len(calls) == 1
 
 
-def test_a_clean_up_that_failed_is_tried_again(project, monkeypatch):
+@pytest.mark.parametrize("late", [False, True])
+def test_a_clean_up_that_failed_is_tried_again_in_an_hour(project, monkeypatch, late):
+    calls = []
+
     def broken(self, now=None):
+        calls.append(1)
         raise OSError("held")
     monkeypatch.setattr(undo.Store, "prune", broken)
-    assert "clean-up left for next time" in _start(project, late=False)
-    monkeypatch.undo()
-    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", os.path.join(os.path.dirname(project), "data"))
-    monkeypatch.setattr(undo, "SUPPORTED", (undo.sys.platform,))
-    assert _start(project, late=True).endswith("0 old dropped")
+    assert "clean-up left for next time" in _start(project, late)
+    assert _start(project, late).endswith("not cleaned up again yet") and len(calls) == 1
+    stamp = os.path.join(_store(project).shadow, "cleaned")
+    an_hour_on = os.path.getmtime(stamp) - 3700
+    os.utime(stamp, (an_hour_on, an_hour_on))
+    assert "clean-up left for next time" in _start(project, late) and len(calls) == 2
 
 
 def test_a_disk_with_no_room_is_cleaned_up_at_once(project, monkeypatch):
