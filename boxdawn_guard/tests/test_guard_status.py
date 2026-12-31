@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import platform
 import subprocess
 import sys
 import time
@@ -17,6 +18,7 @@ from boxdawn_guard import command_guard, guard_status, policy_managed
 ID = "boxdawn-guard@boxdawn"
 REPO = Path(__file__).resolve().parents[2]
 OFF_KEY = {"disableAllHooks": True}
+ANSWERS = guard_status._answers  # before the fixture puts its own in its place
 
 
 def put(path, value):
@@ -35,9 +37,18 @@ class Machine:
         self.settings()
         put(self.root / "hooks/hooks.json", (REPO / "plugin/hooks/hooks.json").read_text("utf-8"))
         put(self.data / "current/bdxguard.exe", "x")
-        put(self.data / "current/VERSION", "0.4.59\n")
+        self.build = self.root / "dist" / ("linux-arm64" if platform.machine().lower() in ("arm64", "aarch64") else "linux-x64")
+        put(self.build / "bdxguard", "x")
+        self.place(self.build)
+        self.place(self.data / "current")
+        self.answers = True
         self.lists = [{"id": ID, "version": "0.4.59", "enabled": True, "scope": "user", "installPath": str(self.root)}]
         self.why_not = None
+
+    @staticmethod
+    def place(at, version="0.4.59", build="a" * 40):
+        put(at / "VERSION", version + "\n")
+        put(at / "BUILD_ID", build + "\n")
 
     def settings(self, **more):
         put(self.config / "settings.json", {"enabledPlugins": {ID: True}, **more})
@@ -57,6 +68,7 @@ class Machine:
 def machine(tmp_path, monkeypatch):
     made = Machine(tmp_path)
     monkeypatch.setattr(policy_managed, "folder", lambda platform: str(made.managed))
+    monkeypatch.setattr(guard_status, "_answers", lambda program, folder, env: made.answers)
     monkeypatch.setattr(guard_status, "_korean", lambda env: env.get("CLAUDE_PLUGIN_OPTION_LANGUAGE") == "한국어")
     return made
 
@@ -155,7 +167,7 @@ def test_an_organizations_settings_that_do_not(machine):
     assert machine.answer() == "ON"
 
 
-@pytest.mark.parametrize("change", ["broken", "without", "gone", "no program"])
+@pytest.mark.parametrize("change", ["broken", "without", "gone"])
 def test_the_plugins_own_files(machine, change):
     lines = machine.root / "hooks/hooks.json"
     if change == "broken":
@@ -163,8 +175,54 @@ def test_the_plugins_own_files(machine, change):
     elif change == "without":
         put(lines, {"hooks": {"PreToolUse": []}})
     else:
-        (lines if change == "gone" else machine.data / "current/bdxguard.exe").unlink()
+        lines.unlink()
     assert machine.answer() == "CANNOT TELL"
+
+
+@pytest.mark.parametrize("error", [["Marketplace boxdawn not found"], "Marketplace boxdawn not found"])
+def test_what_claude_code_says_is_wrong_with_the_plugin(machine, error):
+    """It lists the plugin as on, and a session did not load it: a marketplace's folder or `known_marketplaces.json` gone."""
+    machine.lists[0]["errors"] = error
+    text = machine.says()
+    assert text.startswith("Boxdawn guard: CANNOT TELL ") and "wrong with it: Marketplace boxdawn not found." in text
+    machine.lists[0]["errors"] = []
+    assert machine.answer() == "ON"
+
+
+def test_the_program_in_place_does_not_answer(machine):
+    machine.answers = False
+    text = machine.says()
+    assert text.startswith("Boxdawn guard: CANNOT TELL ") and f"Remove its folder ({machine.data / 'current'})" in text
+    machine.place(machine.data / "current", "0.4.60", "b" * 40)  # newer than the plugin's: the session leaves it there
+    assert "did not answer as the guard does" in machine.says()
+    machine.answers = True
+    assert machine.answer() == "ON"
+
+
+def test_the_next_session_puts_the_program_there(machine):
+    machine.place(machine.data / "current", "0.4.58", "b" * 40)
+    assert "The next session puts it there" in machine.says() and machine.answer() == "CANNOT TELL"
+    machine.place(machine.data / "current", "0.4.60", "b" * 40)
+    (machine.data / "current/bdxguard.exe").unlink()
+    assert "The next session puts it there" in machine.says()
+    for name in ("VERSION", "BUILD_ID"):
+        (machine.data / "current" / name).unlink()
+    assert "The next session puts it there" in machine.says()
+    (machine.build / "bdxguard").unlink()  # and nothing to put there
+    assert "Installing the plugin again" in machine.says() and machine.answer() == "CANNOT TELL"
+
+
+def test_a_program_is_asked(tmp_path):
+    entry = [sys.executable, str(REPO / "packaging" / "guard_entry.py")]
+    env = {**os.environ, "PYTHONPATH": str(REPO), "CLAUDE_PLUGIN_DATA": str(tmp_path / "data")}
+    ask = ANSWERS
+    assert ask(entry, str(tmp_path), env)
+    assert os.listdir(tmp_path) == []  # nothing recorded
+    (tmp_path / "empty.exe").write_bytes(b"")
+    (tmp_path / "empty.exe").chmod(0o755)
+    for other in ([str(tmp_path / "empty.exe")], [str(tmp_path / "none.exe")], [sys.executable, "-c", "print('host')"],
+                  [sys.executable, "-c", "print('[]')"], [sys.executable, "-c", ""]):
+        assert not ask(other, str(tmp_path), env)
 
 
 @pytest.mark.parametrize("worktree", [False, True])

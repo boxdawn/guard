@@ -1,10 +1,13 @@
-"""`bdxguard status [project folder]`: whether Claude Code runs this guard in a session opened now. Nothing is written.
+"""`bdxguard status [project folder]`: whether Claude Code runs this guard in a session opened now. This writes
+nothing; Claude Code, when it is asked, may put back a plugin folder that is gone from its cache (measured).
 
 It is typed in a terminal as well as by the plugin's skill, so that it works where the plugin is not loaded,
 and it asks no hook. Claude Code itself is asked (`claude plugin list --json`): what it answers takes in the
 settings files it left out for a wrong value. It does not take in what turns hooks off, bare mode, hook
 lines that cannot be read, or that the plugin is installed for another project only: turned on in this one's
-settings it is listed as on and is not loaded (measured: 2.1.355, Windows, `-p`). Those are looked at here.
+settings it is listed as on and is not loaded (measured: 2.1.355, Windows, `-p`). Those are looked at here, and
+what it says went wrong with the plugin, which it lists as on all the same. The program that is in place is
+given one command to judge: that a file is there under its name does not say that it is the guard, or starts.
 
 ON is said only when all of it was read and nothing speaks against it; what was not read, or two files that
 say different things, is CANNOT TELL. A session that is open is never spoken of but by the call record.
@@ -13,15 +16,19 @@ from __future__ import annotations
 
 import json
 import os
+import platform as machine
+import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from boxdawn_guard import call_log, policy_managed, undo
 from boxdawn_guard.policy_hook import _korean, _load_settings, _plain, guard_may_not_run, settings_file
 
 NAME = "boxdawn-guard@"
 SECONDS = 20.0
+_DENIED = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "rm -rf /"}}  # judged, never run
 _COMMAND = "${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe"
 _BARE = ("CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE")
 _POLICY_KEY = r"SOFTWARE\Policies\ClaudeCode"
@@ -69,11 +76,18 @@ _WHY = {
     "two_markets": ("the plugin is on from more than one marketplace ({}), and which one Claude Code loads cannot be told from "
                     "here. Leave one of them on.",
                     "플러그인이 마켓플레이스 둘 이상에서 켜져 있어 ({}) 어느 것이 실리는지 알 수 없습니다. 하나만 켜 두세요."),
+    "failed": ("Claude Code lists the plugin as on, and says that something is wrong with it: {}.",
+               "Claude Code 가 플러그인을 켜진 것으로 답하면서 문제가 있다고 합니다: {}."),
     "hook_lines": ("the plugin's hook lines could not be read, or the guard's is not among them ({}). Installing the plugin "
                    "again puts them back.",
                    "플러그인의 훅 줄을 읽지 못했거나 가드의 줄이 없습니다 ({}). 플러그인을 다시 깔면 제자리로 돌아옵니다."),
-    "no_program": ("the program is not in place yet ({}). The first session puts it there: open one, then ask again.",
-                   "프로그램이 아직 놓이지 않았습니다 ({}). 첫 세션이 놓습니다: 세션을 한 번 연 뒤 다시 확인하세요."),
+    "no_program": ("the plugin's program is not in place yet ({}). The next session puts it there: open one, then ask again.",
+                   "플러그인의 프로그램이 아직 놓이지 않았습니다 ({}). 다음 세션이 놓습니다: 세션을 한 번 연 뒤 다시 확인하세요."),
+    "no_answer_to": ("the program in place ({0}) did not answer as the guard does. Remove its folder ({1}), and the next session puts "
+                     "the plugin's there again.",
+                     "놓인 프로그램 ({0}) 이 가드처럼 답하지 않습니다. 그 폴더 ({1}) 를 지우면 다음 세션이 플러그인의 것을 다시 놓습니다."),
+    "no_build": ("the plugin holds no program for this machine ({}). Installing the plugin again puts it there.",
+                 "플러그인 안에 이 PC 용 프로그램이 없습니다 ({}). 플러그인을 다시 깔면 돌아옵니다."),
 }
 _ENVIRONMENT = ("this environment", "지금 환경")
 
@@ -226,6 +240,10 @@ def _judge(folder: str, env, home: str, platform: str, ours, why_not):
     on = [p for p in _here(ours, folder) if p.get("enabled") is True]
     if not on:
         return UNKNOWN, "elsewhere", (str(next(p for p in ours if p.get("enabled") is True).get("projectPath")),)
+    for plugin in on:
+        if plugin.get("errors"):
+            said = plugin["errors"] if isinstance(plugin["errors"], list) else [plugin["errors"]]
+            return UNKNOWN, "failed", ("; ".join(map(str, said)),)
     markets = {p["id"] for p in on}
     if len(markets) > 1:
         return UNKNOWN, "two_markets", (", ".join(sorted(markets)),)
@@ -233,9 +251,42 @@ def _judge(folder: str, env, home: str, platform: str, ours, why_not):
         root = str(plugin.get("installPath") or "")
         if not _has_hook_line(root):
             return UNKNOWN, "hook_lines", (os.path.join(root, "hooks", "hooks.json"),)
-        if not os.path.isfile(_program(plugin)):
-            return UNKNOWN, "no_program", (_program(plugin),)
-    return ON, "on", ()
+    wrong = _program_wrong(on, folder, env, platform)
+    return (UNKNOWN, *wrong) if wrong else (ON, "on", ())
+
+
+def _program_wrong(on: list, folder: str, env, platform: str):
+    """(why, what it names) when the program the next session starts is not known to work, else None. The session's
+    start (`scripts/place.*`) leaves the one in place where its build is the plugin's or its version is newer."""
+    arch = "arm64" if machine.machine().lower() in ("arm64", "aarch64") and platform != "win32" else "x64"
+    system = {"win32": "windows", "darwin": "macos"}.get(platform, "linux")
+    builds = [os.path.join(str(p.get("installPath") or ""), "dist", f"{system}-{arch}") for p in on]
+    program = _program(on[0])
+    current = os.path.dirname(program)
+    for build in builds:
+        if not any(os.path.isfile(os.path.join(build, n)) for n in ("bdxguard", "bdxguard.exe")):
+            return "no_build", (build,)
+    there = call_log._build_id(Path(current))
+    newer = os.path.isfile(program) and all(() < _number(build) < _number(current) for build in builds)
+    if not newer and (there is None or there not in [call_log._build_id(Path(build)) for build in builds]):
+        return "no_program", (program,)
+    return None if _answers([program], folder, env) else ("no_answer_to", (program, current))
+
+
+def _number(folder: str) -> tuple:
+    version = _version(folder) or ""
+    return tuple(map(int, version.split("."))) if re.fullmatch(r"\d+\.\d+\.\d+", version) else ()
+
+
+def _answers(program: list[str], folder: str, env) -> bool:
+    """Whether `program` denies what the guard denies. With no data folder named, it keeps no record of it."""
+    given = {k: v for k, v in env.items() if not k.startswith("CLAUDE_PLUGIN_")}
+    try:
+        _, out, _ = undo._run(program, cwd=folder, env=given, stdin=json.dumps({**_DENIED, "cwd": folder}).encode(), timeout=SECONDS)
+        said = json.loads(out)["hookSpecificOutput"]
+        return said["permissionDecision"] == "deny" and "Boxdawn guard" in said["permissionDecisionReason"]
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.TimeoutExpired):
+        return False
 
 
 def _data_of(plugin: dict) -> str:
