@@ -68,6 +68,8 @@ Known limits:
   change time, in whole seconds: a file made unreadable in the same second as
   an earlier change of its mode stays in the snapshot, with its right bytes,
   and is not named as one that could not be saved.)
+- On Windows the files known already are looked at while the folders are walked,
+  so a change made to one during that second or so is in the next snapshot only.
 - A file changed by an edit tool is in the snapshot taken before the next Bash
   or PowerShell command, not before. So a restore takes such a change for the
   command's own, and undoes it; and while no snapshot was taken after `n`, every
