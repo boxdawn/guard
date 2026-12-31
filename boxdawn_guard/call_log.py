@@ -50,6 +50,7 @@ SALT_FILE, SALT_BYTES = "call_salt", 32
 TOLD_FILE = "call_log_told"  # empty: the line that says this record is kept was said
 CALLS_OFF = "calls-off"  # empty: the record was turned off when a hook last ran
 AGENT_HOST, GROK_HOST = "claude", "grok"  # the agent whose hook writes the line (`from_grok`)
+CODEX_HOST = "codex"  # its hook names itself: `bdxguard codex-record`
 HOST_MOST = 253
 KEEP_DAYS = 30
 DAY_FILE = re.compile(r"(\d{8})\.jsonl")
@@ -66,15 +67,24 @@ GROK_KINDS = {"run_terminal_command": "shell", "read_file": "file_read", "grep":
               "web_search": "web", "web_fetch": "web",
               "Shell": "shell", "StrReplace": "file_write", "EditNotebook": "file_write",
               "Delete": "file_write"}
+# OpenAI Codex CLI's names in its `PostToolUse` (0.174.0, Windows, 12-29), whose input has Claude Code's keys and
+# `mcp__<server>__<tool>` for a server's tool. Its hook line takes every tool, so one that is not here gets no line.
+# It has no event for a failure: a command that ends with another code than 0 comes as one that ran, and a patch
+# that did not apply or a server's tool that gave an error does not come. It gives no time a call took.
+CODEX_KINDS = {"Bash": "shell", "apply_patch": "file_write"}
+_CODEX_PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", re.M)
 EFFECTS = {"shell": "run", "file_read": "read", "search": "read", "file_write": "write", "web": "read",
            "agent": "run", "mcp": "unknown", "other": "unknown"}
 _PATH_KEYS = ("file_path", "path", "notebook_path")
 _GROK_PATH_KEYS = ("file_path", "target_file", "path", "target_directory", "target_notebook")
 _NAME = re.compile(r"[A-Za-z0-9_.:-]{1,120}")  # a tool's or a server's name, an id, a mode: no free text
-# Characters a reader does not see, by kind. Unicode tags, but not those of a flag (after U+1F3F4);
+# Characters a reader does not see, by kind. Unicode tags, but not those that make the flag of England, Scotland or
+# Wales out of a black flag (U+1F3F4, `gbeng`, `gbsct` or `gbwls` in tags, the end tag): the three that are drawn;
 # direction overrides and isolates; zero-width characters only eight or more in a row: one alone is
 # ordinary (a joiner in an emoji or in Persian, a mark at the start of a file).
-_HIDDEN = (("tags", re.compile("(?<![\U0001F3F4\U000E0000-\U000E007F])[\U000E0000-\U000E007F]")),
+_TAG = "[\U000E0000-\U000E007F]"
+_FLAGS = "|".join("".join(chr(0xE0000 + ord(c)) for c in name) + "\U000E007F" for name in ("gbeng", "gbsct", "gbwls"))
+_HIDDEN = (("tags", re.compile(f"(?<![\U0001F3F4\U000E0000-\U000E007F]){_TAG}|\U0001F3F4(?={_TAG})(?!(?:{_FLAGS})(?!{_TAG}))")),
            ("bidi", re.compile("[\u202A-\u202E\u2066-\u2069]")),
            ("zero_width_run", re.compile("[\u200B-\u200D\u2060-\u2064\uFEFF]{8,}")))
 # What a fetcher may read another way than `urlsplit` does (`tool_policy.host_of` reads a URL the same way).
@@ -109,8 +119,9 @@ def is_off(data_dir: str | None) -> bool:
 
 
 def _off_by(data_dir: str | None) -> str:
-    """What turned the record off: OpenCode has no settings for a plugin, so there the file does."""
-    return f"the file `{CALLS_OFF}`" if data_dir and Path(data_dir).name == "opencode" else "`call_log`"
+    """What turned the record off: OpenCode and Codex have no settings for a plugin, so there the file does."""
+    by_file = data_dir and (Path(data_dir).name == "opencode" or _codex_root())
+    return f"the file `{CALLS_OFF}`" if by_file else "`call_log`"
 
 
 def _name(value) -> str | None:
@@ -176,6 +187,13 @@ def _where(tool_input, cwd, keys=_PATH_KEYS) -> str:
     full = os.path.normcase(os.path.normpath(os.path.join(base, os.path.expanduser(path))))
     root = os.path.normcase(os.path.normpath(project))
     return "inside" if full == root or full.startswith(root.rstrip("\\/") + os.sep) else "outside"
+
+
+def _where_patched(tool_input, cwd) -> str:
+    """`_where` for the files Codex's `apply_patch` names: outside when one of them is."""
+    patch = tool_input.get("command") if isinstance(tool_input, dict) else None
+    places = {_where({"path": p}, cwd) for p in _CODEX_PATCH_FILE.findall(patch)} if isinstance(patch, str) else set()
+    return next((place for place in ("outside", "unknown", "inside") if place in places), "unknown")
 
 
 def salt(data_dir: str | None) -> bytes | None:
@@ -261,15 +279,19 @@ def hidden(text: str) -> list[str]:
     return [kind for kind, found in _HIDDEN if found.search(text)]
 
 
-def entry(payload, *, build: str | None = None, now: float, salted: bytes | None = None) -> dict | None:
+def entry(payload, *, build: str | None = None, now: float, salted: bytes | None = None,
+          host: str = AGENT_HOST) -> dict | None:
     """The line for this hook input, or None when it is not a tool call's. `salted`: this machine's
-    salt (`salt`); without it a web call's line has no `host`."""
+    salt (`salt`); without it a web call's line has no `host`. `host`: the agent whose hook this is."""
     if not isinstance(payload, dict):
         return None
     phase, tool = PHASES.get(payload.get("hook_event_name")), _name(payload.get("tool_name"))
     if phase is None or tool is None:
         return None
-    kind = "mcp" if tool.startswith("mcp__") else KINDS.get(tool, "other")
+    codex = host == CODEX_HOST
+    kind = "mcp" if tool.startswith("mcp__") else (CODEX_KINDS if codex else KINDS).get(tool, "other")
+    if codex and kind == "other":
+        return None
     tool_input = payload.get("tool_input")
     grok, grok_server = from_grok(payload), None
     if grok:
@@ -278,7 +300,7 @@ def entry(payload, *, build: str | None = None, now: float, salted: bytes | None
         if kind == "other" and tool.count("__") == 1 and isinstance(tool_input, dict) and tool_input.get("tool_name") == tool:
             kind, grok_server = "mcp", tool.split("__")[0]
     # `t` to the millisecond: the hooks of two calls run in the background and may write out of order.
-    line = {"v": LOG_VERSION, "t": round(now, 3), "agent_host": GROK_HOST if grok else AGENT_HOST, "phase": phase, "kind": kind,
+    line = {"v": LOG_VERSION, "t": round(now, 3), "agent_host": GROK_HOST if grok else host, "phase": phase, "kind": kind,
             "tool": tool, "effect": EFFECTS[kind]}
     if kind == "mcp":
         given = payload.get("mcp_server") if isinstance(payload.get("mcp_server"), dict) else {}
@@ -288,13 +310,15 @@ def entry(payload, *, build: str | None = None, now: float, salted: bytes | None
             line["server"] = server
         if _name(given.get("source")):
             line["server_from"] = given["source"]
-    if kind in ("file_read", "file_write", "search"):
+    if codex and kind == "file_write":
+        line["where"] = _where_patched(tool_input, payload.get("cwd"))
+    elif kind in ("file_read", "file_write", "search"):
         line["where"] = _where(tool_input, payload.get("cwd"), _GROK_PATH_KEYS if grok else _PATH_KEYS)
     elif kind == "web":
         line["where"] = "remote"
-        host = _host_hash(tool_input.get("url"), salted) if isinstance(tool_input, dict) else None
-        if host:
-            line["host"] = host
+        hashed = _host_hash(tool_input.get("url"), salted) if isinstance(tool_input, dict) else None
+        if hashed:
+            line["host"] = hashed
     # Where text from outside the project comes into the conversation from, with this call.
     if kind in ("web", "mcp"):
         line["from"] = kind
@@ -316,33 +340,40 @@ def entry(payload, *, build: str | None = None, now: float, salted: bytes | None
             kinds = hidden(text)
             if kinds:
                 line["hidden"] = kinds
+        elif phase == "post_failed" and isinstance(payload.get("error"), str) and hidden(payload["error"]):
+            line["hidden"] = hidden(payload["error"])  # what a failed call said goes to the agent too
     if build:
         line["build"] = build
     return line
 
 
-def _build_id(data_dir: str) -> str | None:
+def _build_id(folder: Path) -> str | None:
     try:
-        text = (Path(data_dir) / "current" / "BUILD_ID").read_text(encoding="ascii").strip()
+        text = (folder / "BUILD_ID").read_text(encoding="ascii").strip()
     except (OSError, UnicodeDecodeError):
         return None
     return text if _BUILD_ID.fullmatch(text) else None
 
 
-def record(data_dir: str | None, payload, *, now: float | None = None) -> bool:
+def record(data_dir: str | None, payload, *, now: float | None = None, host: str = AGENT_HOST) -> bool:
     """Append this call's line; True when one was written. Never raises."""
     try:
         if not data_dir:
             return False
-        keep_off(data_dir)
-        if not enabled():
-            return False
+        if host == CODEX_HOST:  # no settings there: the person makes the file, and this only reads it
+            if (Path(data_dir) / CALLS_OFF).exists():
+                return False
+        else:
+            keep_off(data_dir)
+            if not enabled():
+                return False
         now = time.time() if now is None else now
-        if entry(payload, now=now) is None:
+        if entry(payload, now=now, host=host) is None:
             return False
         folder = Path(data_dir) / LOG_DIR
         folder.mkdir(parents=True, exist_ok=True)
-        line = entry(payload, build=_build_id(data_dir), now=now, salted=salt(data_dir))
+        program = Path(sys.executable).parent if host == CODEX_HOST else Path(data_dir) / "current"
+        line = entry(payload, build=_build_id(program), now=now, salted=salt(data_dir), host=host)
         path = folder / f"{time.strftime('%Y%m%d', time.gmtime(now))}.jsonl"
         if not path.exists():
             prune(data_dir, now=now)
@@ -405,12 +436,13 @@ def each(data_dir: str | None, first_day: str | None = None):
 
 def show(data_dir: str | None) -> str:
     # Counted as the lines are read: the record of thirty days is not held at once.
-    calls = with_hidden = 0
+    calls = with_hidden = in_codex = 0
     kinds, failed, brought, held, servers, tools = (Counter() for _ in range(6))
     for line in each(data_dir):
         if line["phase"] == "pre":
             continue
         calls += 1
+        in_codex += line.get("agent_host") == CODEX_HOST
         kinds[line["kind"]] += 1
         if line["phase"] == "post_failed":
             failed[line["kind"]] += 1
@@ -435,6 +467,9 @@ def show(data_dir: str | None) -> str:
     out.append(f"{calls} calls")
     for kind, n in kinds.most_common():
         out.append(f"  {n:>7}  {kind:<10}" + (f"  ({failed[kind]} failed)" if failed[kind] else ""))
+    if in_codex:
+        out.append("Codex CLI does not say which calls failed: a command that failed is counted as one that ran, and "
+                   "a patch that did not apply or an MCP call that failed is not here.")
     out += ["", f"{sum(brought.values())} brought text in from outside the project"
                 + "".join(f", {brought[k]} {k}" for k in ("web", "mcp", "file_outside") if brought[k])]
     out.append(f"{with_hidden} results held characters a reader does not see"
@@ -448,8 +483,18 @@ def show(data_dir: str | None) -> str:
     return "\n".join(out + [""])
 
 
+def _codex_root() -> str | None:
+    """Codex's plugin folder when this program runs from there (`<root>/dist/<build>/bdxguard`)."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(sys.executable))))
+    codex = getattr(sys, "frozen", False) and os.path.isfile(os.path.join(root, ".codex-plugin", "plugin.json"))
+    return root if codex else None
+
+
 def _data_dir() -> str | None:
     data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
+    if not data_dir and _codex_root():
+        from boxdawn_guard.codex_hook import plugin_data
+        return plugin_data(_codex_root())
     if not data_dir and getattr(sys, "frozen", False):  # <data>/current/bdxguard.exe
         data_dir = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))
         if os.path.basename(data_dir).startswith("oc-") and os.path.isfile(os.path.join(data_dir, "package.json")):
@@ -462,9 +507,25 @@ def _data_dir() -> str | None:
 
 def _cli(argv: list[str]) -> int:
     if argv == ["record"]:
-        # The hook: no decision, no output, and exit 0 whatever happens.
+        # The hook: no decision, and exit 0 whatever happens. Its one output is a line to the agent about hidden
+        # text in the result (`result_notice`), which has its own setting.
         try:
-            record(_data_dir(), json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}"))
+            payload, data_dir = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}"), _data_dir()
+            record(data_dir, payload)
+            from boxdawn_guard.result_notice import notice as result_notice
+            line = result_notice(payload, data_dir)
+            if line:
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": payload["hook_event_name"], "additionalContext": line}}))
+        except Exception:  # noqa: BLE001 - see the module docstring
+            pass
+        return 0
+    if argv == ["codex-record"]:
+        # The same from Codex. With no data folder named, nothing is written. The project is the input's `cwd`:
+        # a Codex started inside Claude Code has that one's folder in its environment.
+        try:
+            os.environ.pop("CLAUDE_PROJECT_DIR", None)
+            record(os.environ.get("CLAUDE_PLUGIN_DATA"), json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}"),
+                   host=CODEX_HOST)
         except Exception:  # noqa: BLE001 - see the module docstring
             pass
         return 0

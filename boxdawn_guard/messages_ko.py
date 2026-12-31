@@ -242,9 +242,12 @@ _TABLE = (
      "`{0}`: Claude Code 설정·플러그인 파일을 바꿉니다: `{1}`. 바꾸면 훅·플러그인과 이 차단기가 꺼질 수 있습니다"),
     ("`bdxguard` is run with a command known only at run time: one can change what this guard keeps and goes by",
      "`bdxguard`: 실행할 때에야 정해지는 명령으로 불립니다. 이 차단기가 간직하고 따르는 것을 바꿀 수 있습니다"),
-    ("`bdxguard {}` changes what this guard keeps and goes by (what it saw last time, its records): the guard "
+    ("`claude plugin {}` with values changes this guard's own settings: its API key, and what it asks about and keeps",
+     "`claude plugin {0}`: 이 차단기의 설정 (API 키, 무엇을 묻고 무엇을 간직할지) 을 바꿉니다"),
+    ("`bdxguard {}` changes what this guard keeps and goes by (what it saw last time, its records, the rules it "
+     "received): the guard "
      "runs it itself",
-     "`bdxguard {0}`: 이 차단기가 간직하고 따르는 것 (지난번에 본 것, 기록) 을 바꿉니다. 차단기가 스스로 "
+     "`bdxguard {0}`: 이 차단기가 간직하고 따르는 것 (지난번에 본 것, 기록, 받아 둔 규칙) 을 바꿉니다. 차단기가 스스로 "
      "돌리는 명령입니다"),
     ("`{}` changes `{}`, a rule file of this guard: a change there can turn the rules for connected servers' "
      "tools and fetched pages off",

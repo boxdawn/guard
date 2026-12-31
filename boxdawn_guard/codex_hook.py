@@ -924,8 +924,14 @@ def prompt_context(payload: dict) -> str | None:
     if asked is None:
         return None  # `/undone`
     from boxdawn_guard.copilot_hook import _undo_note
-    return _undo_note(payload, (asked.group(1) or "").strip().lower(), "OpenAI Codex", _UNDO_SKILL,
+    note = _undo_note(payload, (asked.group(1) or "").strip().lower(), "OpenAI Codex", _UNDO_SKILL,
                       program=_program())
+    data = os.environ.get("CLAUDE_PLUGIN_DATA")
+    if not data:
+        return note
+    from boxdawn_guard.opencode_hook import _calls_line
+    head, _, rest = note.partition("\n")
+    return "\n".join([head, _calls_line(data), rest])
 
 
 def prompt_main() -> int:

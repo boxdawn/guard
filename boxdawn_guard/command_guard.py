@@ -8149,7 +8149,8 @@ class _Judge:
 
     def _claude(self, name: str, args: list[Value], depth: int) -> None:
         """Claude Code's own CLI. A plugin turned off stays off in the sessions after
-        this one, and this guard is a plugin. Help, listings and installs change nothing here."""
+        this one, and this guard is a plugin. Its own settings, written from a shell, are asked about too. Help,
+        listings, other installs and `configure` that only shows change nothing here."""
         words = [a for a in args if a is not None]
         if any(w in ("-h", "--help") for w in words):
             return
@@ -8163,6 +8164,11 @@ class _Judge:
         elif op[:1] == ["marketplace"] and op[1:2] in (["remove"], ["rm"]):
             what = f"plugin marketplace {op[1]}"
         else:
+            if (op[:1] == ["configure"] and "--values-stdin" in words
+                    or op[:1] in (["install"], ["i"]) and any(w.split("=")[0] == "--config" for w in words)) and (
+                    None in args or any("boxdawn-guard" in w for w in plain[at + 2:])):
+                self.flag("ask", "guard.own_state", f"`claude plugin {op[0]}` with values changes this guard's own settings: "
+                                                    "its API key, and what it asks about and keeps")
             return
         self.flag("ask", "claude.plugin_off",
                   f"`claude {what}` turns a Claude Code plugin off in the sessions after this one; this guard is one")
@@ -8246,7 +8252,7 @@ class _Judge:
                                                 "change what this guard keeps and goes by")
         else:
             self.flag("ask", "guard.own_state", f"`bdxguard {args[0][:40]}` changes what this guard keeps and goes "
-                                                "by (what it saw last time, its records): the guard runs it itself")
+                                                "by (what it saw last time, its records, the rules it received): the guard runs it itself")
 
     def _diskutil(self, name: str, args: list[Value], depth: int) -> None:
         """macOS `diskutil`: a verb that erases or repartitions a disk or volume asks. `diskutil [quiet] verb`
@@ -8519,12 +8525,12 @@ _MAKES_TAKE = {"touch": frozenset({"-d", "-t", "-r", "--date", "--reference"}),
 
 # `bdxguard`'s words (`packaging/guard_entry.py`). Those that write what the guard keeps: what it saw last
 # time, the call record, what it can restore.
-_BDXGUARD_WRITES = frozenset({"definitions", "record", "undo-clean"})
+_BDXGUARD_WRITES = frozenset({"definitions", "record", "codex-record", "undo-clean", "fetch-rules"})
 # The others: they read (the call record, the judgment record, what can be restored; `undo` restores what
-# the person asks for), fetch the rules, or are a hook, which reads what it is given. `policy` has its own
+# the person asks for) or are a hook, which reads what it is given. `policy` has its own
 # branch in `_bdxguard`.
 _BDXGUARD_OTHER = frozenset({
-    "calls", "log", "undo", "undo-start", "fetch-rules", "ci-notice", "policy", "policy-hook", "copilot-hook",
+    "calls", "log", "undo", "undo-start", "ci-notice", "policy", "policy-hook", "mcp-hook", "copilot-hook",
     "copilot-prompt",
     "droid-prompt", "cursor-hook", "cursor-undo", "codex-hook", "codex-prompt", "codex-start", "agy-hook",
     "agy-start", "agy-prompt", "opencode-hook", "opencode-start", "opencode-undo", "gemini-hook", "gemini-start",

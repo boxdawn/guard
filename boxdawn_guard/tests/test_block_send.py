@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -42,6 +43,7 @@ def _sent(server):  # noqa: F811
 
 
 def _send(server, tmp_path, key="bdk_test"):  # noqa: F811
+    server.body = server.body or b'{"ok": true, "inserted": 1, "dropped": 0}'
     return block_send.send(key, str(tmp_path), url=server.url.replace("/rules", "/blocks"))
 
 
@@ -85,6 +87,37 @@ def test_a_server_error_keeps_the_outbox_and_the_same_batch_goes_again(server, t
     # the new line is its own batch. Same-day outboxes go in no fixed order.
     assert sorted(b["batch"] == first["batch"] for b in later) == [False, True]
     assert _files(tmp_path) == []
+
+
+@pytest.mark.parametrize("answer", [b" ", b'{"ok": tr', b"{}", b"[1]", b'{"ok": false}', b"<html>"])
+def test_without_the_servers_whole_answer_the_outbox_stays(server, tmp_path, answer):  # noqa: F811
+    _record(tmp_path)
+    server.body = answer
+    assert _send(server, tmp_path).startswith("no whole answer")
+    assert len(_files(tmp_path, "outbox-*")) == 1
+    server.body = b""
+    assert _send(server, tmp_path) == "sent 1" and _files(tmp_path) == []
+    first, again = _sent(server)
+    assert first == again
+
+
+@pytest.mark.parametrize("answer", [b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n{\"ok\": true", b"HTTP/1.1 200 OK\r\nContent-Le", b"nonsense\r\n\r\n", b""])
+def test_an_answer_cut_off_on_the_line_keeps_the_outbox(tmp_path, answer):
+    _record(tmp_path)
+    with socket.create_server(("127.0.0.1", 0)) as listening:
+        def one():
+            conn, _ = listening.accept()
+            with conn:
+                conn.settimeout(5)
+                got = b""
+                while b'"lines"' not in got or not got.endswith(b"]}"):
+                    got += conn.recv(65536)
+                conn.sendall(answer)
+        answering = threading.Thread(target=one, daemon=True)
+        answering.start()
+        said = block_send.send("bdk_test", str(tmp_path), url=f"http://127.0.0.1:{listening.getsockname()[1]}/blocks", timeout=5)
+        answering.join()
+    assert said.startswith(("unreachable", "no whole answer")) and len(_files(tmp_path, "outbox-*")) == 1
 
 
 def test_an_unreachable_server_keeps_everything(tmp_path):

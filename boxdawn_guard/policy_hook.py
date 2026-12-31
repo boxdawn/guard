@@ -51,7 +51,7 @@ import stat
 import sys
 
 from boxdawn_guard import policy_files
-from boxdawn_guard.settings_paths import NEVER_ASK_TOLD, UNATTENDED_MODES, os_home
+from boxdawn_guard.settings_paths import UNATTENDED_MODES, os_home
 from boxdawn_guard.tool_policy import Met, met_mcp_name, met_web
 
 HOOK_ARG = "policy-hook"
@@ -109,6 +109,8 @@ CANNOT_ASK = ("a question is not known to reach you in this agent, so a rule tha
               "call through, change the rule file")
 _CANNOT_ASK_KO = ("이 도구에서는 물음이 사용자에게 닿는지 알 수 없어, 묻는 규칙이 여기서는 거절합니다. 호출을 "
                   "통과시키려면 규칙 파일을 고치세요")
+TOLD = ("questions are turned off (`never_ask`), so this is refused; do not look for another way to do it: tell the user "
+        "what it is for and the exact call")
 _TOLD_KO = ("묻지 않기(`never_ask`)가 켜져 있어 거절했습니다. 다른 길로 돌아가지 말고, 무엇을 하려는지와 호출을 "
             "그대로 사용자에게 알리세요")
 
@@ -201,7 +203,7 @@ def ruling(met: list, *, unattended: bool, never_ask: bool = False, korean: bool
         said.append(_NOBODY_KO if korean else NOBODY)
     elif never_ask and not asks_stay:
         decision, escalated = "deny", True
-        said.append(_TOLD_KO if korean else NEVER_ASK_TOLD)
+        said.append(_TOLD_KO if korean else TOLD)
     else:
         decision = "ask"
     notes = [f"{_WHOSE[whose][korean]} {'규칙 파일' if korean else 'rule file'}: {_plain(found.note)}"
@@ -257,6 +259,12 @@ def _answer_each(said, *, unattended: bool, asks: bool, env, home, platform, oth
 
 
 def _data_dir(env) -> str | None:
+    """The guard's data folder: the one the program is in, where it was put in place (`<data>/current`), else
+    the one the environment names."""
+    if getattr(sys, "frozen", False):
+        at = os.path.dirname(os.path.abspath(sys.executable))
+        if os.path.basename(at).lower() == "current":
+            return os.path.dirname(at)
     data_dir = env.get("CLAUDE_PLUGIN_DATA")
     if not data_dir and getattr(sys, "frozen", False):  # <data>/current/bdxguard.exe
         data_dir = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))

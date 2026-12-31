@@ -12,7 +12,6 @@ import sys
 import pytest
 
 from boxdawn_guard import call_log, judgment_log, policy_files, policy_hook, tool_policy
-from boxdawn_guard.settings_paths import NEVER_ASK_TOLD
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 NOTE = "ask the DBA first"
@@ -138,13 +137,13 @@ def test_with_never_ask_on_a_persons_ask_is_refused_and_an_orgs_ask_is_asked(pla
     never = {"CLAUDE_PLUGIN_OPTION_NEVER_ASK": "true"}
     put(person_file(home), PERSON_KNOWN)
     decision, reason, _ = ask(place, mcp("mcp__unknown__x"), env_for(**never))
-    assert decision == "deny" and NEVER_ASK_TOLD in reason
+    assert decision == "deny" and policy_hook.TOLD in reason and "command" not in policy_hook.TOLD
     put(person_file(home), "{broken")
     assert ask(place, fetch(), env_for(**never))[0] == "deny"
     person_file(home).unlink()
     put(org, {"v": 1, "mcp": {"unlisted": "ask"}, "web": {"unlisted": "ask"}})
     decision, reason, _ = ask(place, mcp("mcp__unknown__x"), env_for(org, **never))
-    assert decision == "ask" and NEVER_ASK_TOLD not in reason  # an org's own rule that asks keeps asking
+    assert decision == "ask" and policy_hook.TOLD not in reason  # an org's own rule that asks keeps asking
     put(person_file(home), PERSON_KNOWN)  # both ask: the org's question is still asked
     assert ask(place, mcp("mcp__unknown__x"), env_for(org, **never))[0] == "ask"
     put(org, "{broken")
@@ -738,3 +737,12 @@ def test_the_answer_for_what_the_files_said_knows_nothing_of_the_agent():
     decision, reason, for_person, findings, escalated = policy_hook.ruling([("person", ask_), ("org", deny)], unattended=False)
     assert (decision, escalated) == ("deny", False) and NOTE in for_person and NOTE not in reason
     assert findings == (("policy.mcp_unlisted", "ask"), ("policy.mcp", "deny"))
+
+
+def test_the_data_folder_is_the_one_the_program_was_put_in(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "data" / "current" / "bdxguard.exe"))
+    assert policy_hook._data_dir({"CLAUDE_PLUGIN_DATA": "/named"}) == str(tmp_path / "data") == policy_hook._data_dir({})
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "dist" / "bdxguard.exe"))
+    assert policy_hook._data_dir({"CLAUDE_PLUGIN_DATA": "/named"}) == "/named"
+    assert policy_hook._data_dir({}) == str(tmp_path)

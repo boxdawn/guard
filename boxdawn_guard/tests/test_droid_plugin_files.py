@@ -46,7 +46,13 @@ def test_the_guard_runs_on_the_same_tools_as_in_claude_code_and_on_applypatch():
     # ("args") and a shell command stopped while it cannot run (onFailure). Its names `Execute` and
     # `Create` reach these matchers; `ApplyPatch` only one that names it (measured, droid 1.29.0).
     droid = _guard_entries(_json(_DROID, "hooks", "hooks.json"))
-    claude = _guard_entries(_json(_PLUGIN, "hooks", "hooks.json"))
+    hooks = _json(_PLUGIN, "hooks", "hooks.json")
+    before = hooks["hooks"]["PreToolUse"]
+    ours = [e for e in before if e["hooks"][0].get("args") == ["mcp-hook"]]
+    assert len(ours) == 1  # a connected server's tool that deletes (`mcp_deletes`): in Claude Code only
+    assert "mcp" not in json.dumps(_json(_DROID, "hooks", "hooks.json"))
+    before.remove(ours[0])
+    claude = _guard_entries(hooks)
     assert set(droid) == set(claude) == {"block", None}
     assert droid["block"] == claude["block"]
     assert droid[None][1] == claude[None][1]

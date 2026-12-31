@@ -41,9 +41,15 @@ POLICY_RULES = {
     "policy.input_unreadable": "a call this guard could not read, with a rule file there",
 }
 
+# A connected server's tool asked about with no rule file (`mcp_deletes`).
+MCP_RULES = {
+    "mcp.deletes": "a connected server's tool whose name says it deletes something",
+    "mcp.statement": "a connected server's tool given a statement that deletes data",
+}
+
 
 def rule_id_ok(rule: str) -> bool:
-    return _guard_rule_ok(rule) or rule in POLICY_RULES
+    return _guard_rule_ok(rule) or rule in POLICY_RULES or rule in MCP_RULES
 
 LOG_VERSION = 1
 WENT_ON = "went_on"  # would have been asked about; went on, as `never_ask` is on
@@ -116,7 +122,7 @@ RULES = {
     "gh.delete": "gh repo delete",
     "claude.plugin_off": "claude plugin disable, uninstall or marketplace remove",
     "claude.settings": "a Claude Code settings file changed",
-    "guard.own_state": "this guard's own program run with a command that changes what the guard keeps",
+    "guard.own_state": "this guard's own program or settings used in a way that changes what the guard keeps or goes by",
     "policy.file": "a rule file of this guard changed, or its hook line taken out (bdxguard policy off)",
     "write.runs_later": "a file tool changing a file that runs by itself later (a shell's start file, git's hooks or "
                         "config, a start-up folder)",
@@ -269,7 +275,7 @@ def _level(line: dict, finding: dict) -> str:
 def _about(rule: str) -> str:
     if CUSTOM_RULE_ID.fullmatch(rule):
         return "one of your own rules"
-    return RULES.get(rule) or POLICY_RULES.get(rule, "")
+    return RULES.get(rule) or POLICY_RULES.get(rule) or MCP_RULES.get(rule, "")
 
 
 def _when(t: int) -> str:
@@ -296,7 +302,7 @@ def show(data_dir: str | None) -> str:
     out += ["", f"Last {min(_LAST, len(lines))}:"]
     for line in lines[-_LAST:]:
         rules = ", ".join(dict.fromkeys(f["rule"] for f in line["findings"])) or "-"
-        unattended = "  (nobody there to approve)" if line["escalated"] else ""
+        unattended = "  (an ask, refused: nobody there, or `never_ask`)" if line["escalated"] else ""
         out.append(f"  {_when(line['t'])}  {line['decision']:<4}  {line['tool']:<10}  {rules}{unattended}")
     out += ["", *_share(lines)]
     return "\n".join(out) + "\n"
