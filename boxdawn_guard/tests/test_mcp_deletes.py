@@ -137,8 +137,22 @@ def test_the_plugins_line_starts_the_program_for_these_names_and_does_not_block(
                             "heroku__pg_query", "heroku__pg_psql", "x__runSQL"]:
         assert fits("mcp__" + name), name
     for name in ("Bash", "Read", "mcp__claude-in-chrome__computer", "mcp__claude-in-chrome__browser_batch",
-                 "mcp__github__create_pull_request", "mcp__claude_ai_Gmail__send_message"):
+                 "mcp__github__create_pull_request", "mcp__claude_ai_Gmail__send_message",
+                 # the word is in the server's part only
+                 "mcp__mysql__list_tables", "mcp__postgresql__describe", "mcp__dropbox__list_files", "mcp__sql", "mcp__sql__"):
         assert not fits(name), name
+
+
+@pytest.mark.parametrize("server", ["x", "mysql", "a__b", "a__sql", "_x_", "plugin_a_b", "my-drop.box"])
+def test_every_name_that_is_asked_about_starts_the_program(server):
+    fits = re.compile(mcp_deletes.MATCHER).fullmatch
+    tools = [name.partition("__")[2] for name in DELETING + OTHER] + ["execute_sql", "runSQL", "apply_migration", "query", "pg_psql"]
+    tools += [t.upper() for t in tools] + ["Drop_Table", "remove_DB", "REMOVE_volume", "Empty_Bucket", "FLUSHDB", "RESET_SCHEMA"]
+    asked = [t for t in tools if said(call(f"mcp__{server}__{t}", text="DROP TABLE users"))]
+    assert len(asked) >= 2 * len(DELETING) + 10
+    assert {"DROP-DATABASE", "REMOVE_VOLUME", "QUERY", "APPLY_MIGRATION", "remove_DB"} <= set(asked)
+    for tool in asked:
+        assert fits(f"mcp__{server}__{tool}"), tool
 
 
 def test_the_record_holds_the_rule_only(tmp_path):
