@@ -1264,8 +1264,8 @@ _RUNNER_FILES: contextvars.ContextVar[frozenset] = contextvars.ContextVar("bdx_r
 # And those taken out of them for what the line may put in the file, with the reason to give (`env_secrets.held_back`).
 _HELD_BACK: contextvars.ContextVar[dict] = contextvars.ContextVar("bdx_held_back", default={})
 # Where the caller gives a list (`undo` on: `undo_first`), what the line names to delete or write over is put in it,
-# by every reading of the line: (path or None: known only at run time, "gone" | "replaced" | "written", the name
-# `find` looks for or None). It decides nothing.
+# by every reading of the line: (path or None: known only at run time, "gone" | "replaced" | "written" | "into", the
+# name `find` looks for or None; for "into" the folder copied there). It decides nothing.
 LOSES: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("bdx_loses", default=None)
 _TOO_LONG ="this line takes too long to read"
 _TOO_MANY_FUNCTIONS = "the functions this line calls are too many or too deep to read"
@@ -5293,15 +5293,25 @@ class _Judge:
         """Notes for `LOSES` a path the command deletes ("gone"), puts another file in the place of ("replaced")
         or writes into ("written")."""
         noted = LOSES.get()
-        if noted is None or self.elsewhere or len(noted) > 5000:
-            return
+        if noted is not None and len(noted) <= 5000:
+            noted.extend((path, how, named) for path in self._places(target))
+
+    def _places(self, target: Value) -> list[Optional[str]]:
+        """Where `target` is on this disk, from each folder the line may be in: None if known only at run time."""
+        if self.elsewhere:
+            return []
         if target is None or _late(target) or target.startswith("~") and target != "~" and not target.startswith("~/"):
-            noted.append((None, how, named))
-            return
-        for base in self.workdirs:
-            path = self._absolute(target, base or self.cwd)
-            known = base is not None or target.startswith(("/", "~")) or _posix(target) != target
-            noted.append((self._native(path) if known else None, how, named))
+            return [None]
+        return [self._native(self._absolute(target, base or self.cwd))
+                if base is not None or target.startswith(("/", "~")) or _posix(target) != target else None
+                for base in self.workdirs]
+
+    def _loses_into(self, dests: list[Value], sources: list[Value]) -> None:
+        """A folder copied over one already there writes over the files both have."""
+        noted = LOSES.get()
+        if noted is not None and len(noted) <= 5000:
+            noted.extend((there, "into", source) for d in dests for s in sources
+                         for there, source in zip(self._places(d), self._places(s)) if there and source)
 
     def _loses_at(self, dests: list[Value], sources: list[Value], how: str) -> None:
         """The same for a copy or a move: the destination, or in it (a folder) a file of each source's name."""
@@ -7214,6 +7224,9 @@ class _Judge:
                 self._fold(self._absolute(operands[-1].rstrip("/") or "/", base or self.cwd)) == self._fold(m)
                 for base in self.workdirs for m in self.made_links):
             checked = names[:1]  # `-n`: a link the line made there is replaced, not gone into
+        if "f" in letters or "--force" in args:
+            for made in names:
+                self._loses(made, "replaced")
         for made in checked:
             if made is not None:
                 self._where(made, removes_link=True)  # a settings file; the name itself is replaced, not gone through
@@ -7487,6 +7500,8 @@ class _Judge:
                 self._loses(source, "gone")
         if not keeps_old:
             self._loses_at(dests, sources, "replaced" if name == "mv" else "written")
+            if name == "cp" and (flags & {"r", "R", "a"} or "--recursive" in args or "--archive" in args):
+                self._loses_into(dests, sources)
             for dest in dests:
                 where = self._where(dest)
                 if where not in ("outside", "unknown"):
@@ -7514,6 +7529,15 @@ class _Judge:
                     said = "a path known only at run time" if source is None else f"`{source}` outside the project"
                     self.flag("ask", "ln.hard_outside",
                               f"`cp -l` makes a hard link to {said}: a write through it changes that file", where)
+
+    def _sort(self, name: str, args: list[Value], depth: int) -> None:
+        for i, a in enumerate(args):
+            if a == "--":
+                return
+            if a in ("-o", "--output"):
+                self._loses(args[i + 1] if i + 1 < len(args) else None, "written")
+            elif a is not None and (m := re.fullmatch(r"(?:-[bcCdfghimMnrRsuVz]*o|--output=)(.*)", a, re.S)):
+                self._loses(m[1] or (args[i + 1] if i + 1 < len(args) else None), "written")
 
     def _tee(self, name: str, args: list[Value], depth: int) -> None:
         node = self.command_node  # `tee` itself, not one another command runs (`sudo tee`)
@@ -8583,7 +8607,7 @@ _HANDLERS = {
     "bdxguard": _Judge._bdxguard,
     "touch": _Judge._makes, "mkdir": _Judge._makes, "md": _Judge._makes,
     "rm": _Judge._rm, "rmdir": _Judge._rm, "unlink": _Judge._rm, "ln": _Judge._ln, "gln": _Judge._ln,
-    "link": _Judge._ln,
+    "link": _Judge._ln, "sort": _Judge._sort, "gsort": _Judge._sort,
     "find": _Judge._find, "dd": _Judge._dd, "truncate": _Judge._truncate,
     "chmod": _Judge._chmod, "chown": _Judge._chmod, "chgrp": _Judge._chmod,
     "sed": _Judge._sed, "gsed": _Judge._sed, "cp": _Judge._cp_mv, "mv": _Judge._cp_mv, "install": _Judge._cp_mv,
@@ -11729,8 +11753,8 @@ class _ContainerJudge(_Judge):
     mounts: list = field(default_factory=list)
     reached: list = field(default_factory=list)  # (place, source as written) a path here went through
 
-    def _loses(self, target: Value, how: str, named: Optional[str] = None) -> None:
-        pass  # a path there is not one here
+    def _places(self, target: Value) -> list[Optional[str]]:
+        return []  # a path there is not one here
 
     def _real(self, path: str) -> str:
         return path  # the container's own files are not on this disk

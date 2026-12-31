@@ -1712,7 +1712,7 @@ def before_command(payload: dict, data_dir: str | None) -> dict | None:
         return None
     if row is not None:
         with contextlib.suppress(Exception):  # the snapshot is taken; this is tried again after the next
-            if held:
+            if "p" in held:
                 undo_first.drop(store, held["p"])
             undo_first.tidy(store, began)
     return row
@@ -1883,7 +1883,7 @@ def _cli(argv: list[str]) -> int:
             elif "unprotected" in r:
                 first = r if isinstance(r.get("p"), int) and isinstance(r.get("held"), int) else None
                 print(f"{'p' + str(r['p']) if first else '-':>4}  {when}  NO SNAPSHOT ({_shown(r['unprotected'])}"
-                      f"{undo_first.said_in_list(r) if first else ''}) {what}")
+                      f"{undo_first.said_in_list(r)}) {what}")
         _elsewhere(store.project, data_dir)
         return 0
     asked = _restore_words(argv)

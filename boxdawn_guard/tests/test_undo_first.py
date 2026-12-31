@@ -99,12 +99,16 @@ def test_a_command_that_names_nothing_to_lose_holds_nothing(project, busy):
 
 @pytest.mark.parametrize("link", [True, False])
 @pytest.mark.parametrize("line, lost", [("echo new > f", "f"), ("cp g f", "f"), ("mv g f", "f"), ("mv g d", "d/g"),
-                                        ("sed -i s/old/new/ f", "f"), ("find . -name f -delete", "f")])
+                                        ("sed -i s/old/new/ f", "f"), ("find . -name f -delete", "f"), ("ln -sf g f", "f"),
+                                        ("sort -o f g", "f"), ("sort -uof g", "f"), ("cp -r s/. d", "d/g"),
+                                        ("cp -a s/d .", "d/g"), ("cp -r s/* .", "d/g")])
 def test_each_way_of_losing_a_file(project, busy, monkeypatch, capsys, line, lost, link):
     if not link:
         def no(*a, **k):
             raise OSError("another disk")
         monkeypatch.setattr(os, "link", no)
+    _write(project, "s/g", b"new")
+    _write(project, "s/d/g", b"new")
     for rel in ("f", "g", "d/g"):
         _write(project, rel, b"old " + rel.encode())
     row, _ = _hook(project, line)
@@ -230,6 +234,19 @@ def test_the_list_says_what_it_is(project, busy, capsys):
     line = next(ln for ln in said.splitlines() if ln.lstrip().startswith("p1"))
     assert "NO SNAPSHOT (another snapshot was still being taken; 1 file this line names to delete or write over is held" in line
     assert "some are known only when it runs" in line and "before: rm f $X" in line
+
+
+def test_the_list_says_why_nothing_is_held(project, busy, monkeypatch, capsys):
+    _write(project, "f", b"old")
+    monkeypatch.setattr(undo, "MAX_FILE_BYTES", 2)
+    assert _hook(project, "rm f")[0]["missed"] == ["f"]
+    _hook(project, "rm $(cat names)")
+    _hook(project, "python x.py")
+    _, said = _undo(project, "list", capsys=capsys)
+    lines = {ln.split("before: ")[1]: ln for ln in said.splitlines() if "before: " in ln}
+    assert "nothing is held: 1 could not be held)" in lines["rm f"]
+    assert "nothing is held: some are known only when it runs)" in lines["rm $(cat names)"]
+    assert "is held" not in lines["python x.py"] and all("NO SNAPSHOT" in ln for ln in lines.values())
 
 
 def test_a_number_of_a_snapshot_means_what_it_did(project, capsys):

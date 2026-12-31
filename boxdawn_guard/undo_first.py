@@ -44,7 +44,7 @@ SLOW = 2.0     # the last snapshot took longer than this: the next may not be in
 MOST_BYTES = 1024 ** 3        # of one command's files: a deleted file with a second name gives no room back
 MOST_READ = 256 * 1024 ** 2   # and what is read of them
 TIDY_SECONDS = 0.2
-_ORDER = {"written": 0, "replaced": 1, "gone": 2}  # read in this order: a second name helps the later ones
+_ORDER = {"written": 0, "replaced": 1, "gone": 2, "into": 3}  # read in this order: a second name helps the later ones
 _AWAY = 0x1000 | 0x40000 | 0x400000  # Windows: the bytes are not on this disk (OneDrive), and reading fetches them
 
 
@@ -78,7 +78,32 @@ class _Finder:
                 if self.late():
                     break
                 with contextlib.suppress(OSError, ValueError):
-                    self._one(one, how, named)
+                    if how == "into":
+                        self._into(one, named)
+                    else:
+                        self._one(one, how, named)
+
+    def _into(self, there: str, source: str) -> None:
+        """The files under `there` that a copy of the folder `source` writes over."""
+        for top in [source] if os.path.lexists(undo._long(source)) or not glob.has_magic(source) else glob.iglob(source):
+            top = os.path.normpath(top)
+            stack = [""]
+            while stack and not self.late():
+                rel = stack.pop()
+                try:
+                    entries = list(os.scandir(undo._long(os.path.join(top, rel))))
+                except OSError:
+                    continue  # not a folder, or not one to look into: nothing is known to be copied from it
+                for entry in entries:
+                    if self.late():
+                        return
+                    child = os.path.join(rel, entry.name)
+                    if entry.is_dir(follow_symlinks=False) and not undo._is_link(entry.path):
+                        if entry.name.casefold() not in undo.HEAVY and entry.name != ".git":
+                            stack.append(child)
+                        continue
+                    for base in (there, os.path.join(there, os.path.basename(top))):
+                        self._one(os.path.join(base, child), "written", None)
 
     def _one(self, path: str, how: str, named: str | None) -> None:
         path = os.path.normpath(path)
@@ -252,12 +277,8 @@ def take(store, lost, seconds: float = SECONDS) -> dict | None:
     end = time.perf_counter() + seconds
     found = _Finder(store, end)
     found.look(lost)
-    if not found.files:
-        return None
-    n, held, not_held = hold(store, found.files, max(0.0, end - time.perf_counter()))
-    if n is None:
-        return None
-    said = {"p": n, "held": len(held)}
+    n, held, not_held = hold(store, found.files, max(0.0, end - time.perf_counter())) if found.files else (None, {}, [])
+    said: dict = {} if n is None else {"p": n, "held": len(held)}
     if missed := found.missed + not_held:
         said["missed"] = missed[:undo.NAMED]
         if len(missed) > undo.NAMED:
@@ -266,7 +287,7 @@ def take(store, lost, seconds: float = SECONDS) -> dict | None:
         said["cut"] = True
     if any(path is None for path, _, _ in lost):
         said["unknown"] = True
-    return said
+    return said or None
 
 
 def time_for(store, free: bool) -> float:
@@ -460,6 +481,8 @@ def said_in_list(row: dict) -> str:
     more = [f"{missed} could not be held"] if missed else []
     more += ["there was no time to look for all of them"] if row.get("cut") else []
     more += ["some are known only when it runs"] if row.get("unknown") else []
+    if not isinstance(row.get("p"), int):
+        return f"; of what this line names to delete or write over nothing is held: {', '.join(more)}" if more else ""
     return (f"; {row['held']} file{'s' if row['held'] != 1 else ''} this line names to delete or write over "
             f"{'are' if row['held'] != 1 else 'is'} held" + (f" ({', '.join(more)})" if more else ""))
 

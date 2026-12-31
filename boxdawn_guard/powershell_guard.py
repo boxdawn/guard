@@ -1915,6 +1915,8 @@ class _PowerShell:
             if t is None or not _provider(t):
                 j._loses_at([t], (b.get("path") or []) + (b.get("literalpath") or []),
                             "written" if rule == "cp.outside" else "replaced")
+                if rule == "cp.outside" and "recurse" in b:
+                    j._loses_into([t], (b.get("path") or []) + (b.get("literalpath") or []))
         for t in b.get("destination") or ["."]:
             if (where := self._where(t)) not in ("outside", "unknown"):
                 continue
