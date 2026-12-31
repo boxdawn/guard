@@ -203,6 +203,7 @@ def test_the_clean_up_does_not_empty_the_record_when_it_cannot_be_read_inside_it
 def test_a_snapshot_does_not_start_again_at_one_when_the_record_cannot_be_read(project, monkeypatch):
     store = _three(project)
     monkeypatch.setattr(undo.Store, "_read_rows", _held)
+    monkeypatch.setattr(undo.Store, "_read_last_rows", _held)
     _write(project, "n.txt", b"later")
     undo.before_command(_payload(project, "echo later"), _data())
     monkeypatch.setattr(undo.Store, "_read_rows", _REAL_READ)
