@@ -1,0 +1,251 @@
+"""`bdxguard status` (guard_status.py): ON only where everything was read and nothing speaks against it. What Claude
+Code answers is given here; the forms are the ones a real session was measured on (2.1.355, Windows, `-p`)."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from boxdawn_guard import command_guard, guard_status, policy_managed
+
+ID = "boxdawn-guard@boxdawn"
+REPO = Path(__file__).resolve().parents[2]
+OFF_KEY = {"disableAllHooks": True}
+
+
+def put(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(value if isinstance(value, str) else json.dumps(value), "utf-8")
+
+
+class Machine:
+    def __init__(self, at):
+        self.home, self.project, self.managed = at / "home", at / "project", at / "managed"
+        self.config = self.home / ".claude"
+        self.root = self.config / "plugins/cache/boxdawn/boxdawn-guard/0.4.59"
+        self.data = self.config / "plugins/data/boxdawn-guard-boxdawn"
+        self.local, self.shared = (self.project / ".claude" / n for n in ("settings.local.json", "settings.json"))
+        self.project.mkdir()
+        self.settings()
+        put(self.root / "hooks/hooks.json", (REPO / "plugin/hooks/hooks.json").read_text("utf-8"))
+        put(self.data / "current/bdxguard.exe", "x")
+        put(self.data / "current/VERSION", "0.4.59\n")
+        self.lists = [{"id": ID, "version": "0.4.59", "enabled": True, "installPath": str(self.root)}]
+        self.why_not = None
+
+    def settings(self, **more):
+        put(self.config / "settings.json", {"enabledPlugins": {ID: True}, **more})
+
+    def says(self, folder=None, env=None):
+        out = io.StringIO()
+        assert guard_status.cli(["status", str(folder or self.project)], env=env or {}, home=str(self.home), platform="linux",
+                                out=out, ask=lambda folder, env: (self.lists, self.why_not)) == 0
+        return out.getvalue()
+
+    def answer(self, **kw):
+        first = self.says(**kw).splitlines()[0]
+        return next(a for a in ("CANNOT TELL", "OFF", "ON") if first.startswith(f"Boxdawn guard: {a} "))
+
+
+@pytest.fixture
+def machine(tmp_path, monkeypatch):
+    made = Machine(tmp_path)
+    monkeypatch.setattr(policy_managed, "folder", lambda platform: str(made.managed))
+    monkeypatch.setattr(guard_status, "_korean", lambda env: env.get("CLAUDE_PLUGIN_OPTION_LANGUAGE") == "한국어")
+    return made
+
+
+def test_on_speaks_of_a_new_session_only(machine):
+    text = machine.says()
+    assert text.startswith("Boxdawn guard: ON in a Claude Code session opened now.\n") and "Version: 0.4.59\n" in text
+    assert "already open" in text and "Last ran: not known (no tool call is recorded)" in text
+
+
+@pytest.mark.parametrize("off", ["local", "shared", "person"])
+def test_hooks_turned_off_though_the_plugin_is_listed_as_on(machine, off):
+    if off == "person":
+        machine.settings(**OFF_KEY)
+    else:
+        put(getattr(machine, off), OFF_KEY)
+    text = machine.says()
+    assert text.startswith("Boxdawn guard: OFF ") and "`disableAllHooks`" in text
+
+
+@pytest.mark.parametrize("higher,lower", [("local", "shared"), ("shared", "person")])
+@pytest.mark.parametrize("value", [False, None, "true"])
+def test_two_files_that_differ_are_not_settled(machine, higher, lower, value):
+    put(getattr(machine, higher), {"disableAllHooks": value})
+    machine.settings(**OFF_KEY) if lower == "person" else put(getattr(machine, lower), OFF_KEY)
+    assert machine.answer() == "CANNOT TELL"
+
+
+def test_hooks_said_to_be_on_change_nothing(machine):
+    put(machine.shared, {"disableAllHooks": False})
+    assert machine.answer() == "ON"
+
+
+@pytest.mark.parametrize("text", ['{"a": 1,}', "[]", "", "{\n// x\n\"disableAllHooks\": true}"])
+@pytest.mark.parametrize("which", ["local", "shared"])
+def test_a_project_file_that_cannot_be_read(machine, which, text):
+    put(getattr(machine, which), text)
+    assert machine.answer() == "CANNOT TELL"
+
+
+def test_the_plugin_listed_as_off(machine):
+    machine.lists[0]["enabled"] = False
+    assert "`claude doctor`" in machine.says() and machine.answer() == "OFF"  # turned on there, and left out
+    put(machine.shared, {"enabledPlugins": {ID: False}})
+    assert f"the plugin is turned off in {machine.shared}" in machine.says()
+    machine.shared.unlink()
+    put(machine.config / "settings.json", '{"enabledPlugins": {"' + ID + '": true},}')
+    assert "`claude doctor`" in machine.says() and machine.answer() == "OFF"
+    (machine.config / "settings.json").unlink()
+    assert "no settings file read here turns it on" in machine.says() and machine.answer() == "OFF"
+    machine.lists = []
+    assert "not installed" in machine.says() and machine.answer() == "OFF"
+
+
+@pytest.mark.parametrize("why", ["no_claude", "no_answer"])
+def test_claude_code_that_gives_no_answer(machine, why):
+    machine.lists, machine.why_not = None, why
+    assert machine.answer() == "CANNOT TELL"
+    machine.settings(hooks={"PreToolUse": [{"hooks": [{"type": "command"}]}]})
+    assert "may leave out the whole of" in machine.says()  # the line `log` and `policy` start with
+    machine.settings(**OFF_KEY)
+    assert machine.answer() == "OFF"
+
+
+@pytest.mark.parametrize("name,value,answer", [
+    ("CLAUDE_CODE_SIMPLE", "1", "OFF"), ("CLAUDE_CODE_SIMPLE", "0", "CANNOT TELL"), ("CLAUDE_CODE_SAFE_MODE", "1", "CANNOT TELL"),
+    ("CLAUDE_CODE_SIMPLE", "", "ON")])
+@pytest.mark.parametrize("where", ["environment", "person", "shared", "managed"])
+def test_bare_mode(machine, name, value, answer, where):
+    if where == "person":
+        machine.settings(env={name: value})
+    elif where != "environment":
+        put(machine.shared if where == "shared" else machine.managed / "managed-settings.json", {"env": {name: value}})
+    assert machine.answer(env={name: value} if where == "environment" else None) == answer
+
+
+def test_the_environment_of_the_process_is_looked_at(machine, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SIMPLE", "1")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(machine.config))
+    out = io.StringIO()
+    guard_status.cli(["status", str(machine.project)], home=str(machine.home), platform="linux", out=out,
+                     ask=lambda folder, env: (machine.lists, None))
+    assert out.getvalue().startswith("Boxdawn guard: OFF ")
+
+
+@pytest.mark.parametrize("value", [OFF_KEY, {"allowManagedHooksOnly": True}, "{"])
+@pytest.mark.parametrize("name", ["managed", "sent"])
+def test_an_organizations_settings_that_may_stop_it(machine, name, value):
+    put(machine.managed / "managed-settings.json" if name == "managed" else machine.config / "remote-settings.json", value)
+    assert machine.answer() == "CANNOT TELL"
+
+
+def test_an_organizations_settings_that_do_not(machine):
+    put(machine.managed / "managed-settings.json", {"model": "x"})
+    put(machine.config / "remote-settings.json", {"model": "x"})
+    assert machine.answer() == "ON"
+
+
+@pytest.mark.parametrize("change", ["broken", "without", "gone", "no program"])
+def test_the_plugins_own_files(machine, change):
+    lines = machine.root / "hooks/hooks.json"
+    if change == "broken":
+        put(lines, lines.read_text("utf-8")[:-3])
+    elif change == "without":
+        put(lines, {"hooks": {"PreToolUse": []}})
+    else:
+        (lines if change == "gone" else machine.data / "current/bdxguard.exe").unlink()
+    assert machine.answer() == "CANNOT TELL"
+
+
+@pytest.mark.parametrize("worktree", [False, True])
+def test_the_local_file_at_the_top_of_the_repository(machine, worktree):
+    top, below = machine.project, machine.project / "a" / "b"
+    if worktree:
+        below = machine.project.parent / "tree"
+        put(below / ".git", f"gitdir: {top.as_posix()}/.git/worktrees/tree\n")
+    below.mkdir(parents=True, exist_ok=True)
+    (top / ".git").mkdir()
+    assert machine.answer(folder=below) == "ON"
+    put(machine.local, OFF_KEY)
+    assert machine.answer(folder=below) == "CANNOT TELL"
+
+
+def test_when_it_last_ran(machine):
+    now = int(time.time())
+    line = {"v": 1, "agent_host": "claude", "phase": "post", "kind": "shell", "tool": "Bash"}
+    rows = [{**line, "t": now - 60.5}, {**line, "t": now - 3600}, {**line, "t": now, "agent_host": "grok"}, {**line, "t": "x"},
+            {**line, "t": 1e300}]
+    put(machine.data / "calls" / time.strftime("%Y%m%d.jsonl", time.gmtime(now)), "".join(json.dumps(r) + "\n" for r in rows))
+    assert time.strftime("Last ran: %Y-%m-%d %H:%M (", time.localtime(now - 60.5)) in machine.says()
+    put(machine.data / "calls-off", "")
+    assert "Last ran: not known (the record of tool calls, `call_log`, is turned off)" in machine.says()
+
+
+def test_the_version_in_place_is_another(machine):
+    machine.lists[0]["version"] = "0.4.60"
+    assert "Version: 0.4.60 (0.4.59 is in place now; the next session opened puts this one there)" in machine.says()
+
+
+def test_in_korean_when_the_plugin_is_set_to_it(machine):
+    machine.settings(pluginConfigs={ID: {"options": {"language": "한국어"}}})
+    assert machine.says().startswith("Boxdawn guard: 켜짐: ")
+    machine.settings(pluginConfigs={ID: {"options": {"language": "한국어"}}}, **OFF_KEY)
+    assert machine.says().startswith("Boxdawn guard: 꺼짐: ")
+    put(machine.shared, "{")
+    machine.settings(pluginConfigs={ID: {"options": {"language": "한국어"}}})
+    assert machine.says().startswith("Boxdawn guard: 확인 못 함: ")
+
+
+def _stand_in(folder, body):
+    folder.mkdir()
+    (folder / "answer.py").write_text(body, "utf-8")
+    if os.name == "nt":
+        (folder / "claude.cmd").write_text(f'@"{sys.executable}" "%~dp0answer.py" %*\n')
+    else:
+        (folder / "claude").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{folder}/answer.py" "$@"\n')
+        (folder / "claude").chmod(0o755)
+    return str(folder)
+
+
+@pytest.mark.parametrize("body,got", [
+    (f"import sys; print('[{{\"id\": \"{ID}\"}}, {{\"id\": \"x@y\"}}]' if sys.argv[1:] == ['plugin', 'list', '--json'] else '')",
+     ([{"id": ID}], None)),
+    ("print('error: unknown option')", (None, "no_answer")), ("print('{}')", ([], None)), ("print('[1]')", (None, "no_answer")),
+    ("import time; time.sleep(60)", (None, "no_answer"))])
+def test_claude_code_is_asked(tmp_path, monkeypatch, body, got):
+    monkeypatch.setenv("PATH", _stand_in(tmp_path / "bin", body))
+    monkeypatch.setattr(guard_status, "SECONDS", 5.0)
+    (tmp_path / "w").mkdir()
+    assert guard_status._ask_claude(str(tmp_path / "w"), dict(os.environ)) == got
+
+
+def test_a_claude_in_the_project_is_not_run(tmp_path, monkeypatch):
+    place = _stand_in(tmp_path / "w", "open('ran', 'w')")
+    monkeypatch.setenv("PATH", os.pathsep.join([place, ".", ""]))
+    monkeypatch.chdir(place)
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_EXECPATH"}
+    assert guard_status._ask_claude(place, env) == (None, "no_claude")
+    assert not (tmp_path / "w" / "ran").exists()
+
+
+def test_the_program_takes_the_word_and_judges_no_input(tmp_path):
+    entry = [sys.executable, str(REPO / "packaging" / "guard_entry.py"), "status"]
+    env = {**os.environ, "PYTHONPATH": str(REPO), "PATH": "", "CLAUDE_CODE_EXECPATH": ""}
+    run = subprocess.run([*entry, str(tmp_path)], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    assert run.returncode == 0 and run.stdout.startswith(b"Boxdawn guard: ")
+    bad = subprocess.run([*entry, str(tmp_path / "none")], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    assert bad.returncode == 2 and b"usage: bdxguard status" in bad.stderr
+
+
+def test_the_guard_does_not_ask_about_its_own_line():
+    assert "status" in command_guard._BDXGUARD_OTHER
