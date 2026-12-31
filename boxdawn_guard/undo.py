@@ -651,6 +651,7 @@ class Store:
                  f"core.fileMode={'false' if os.name == 'nt' else 'true'}", f"core.hooksPath={os.devnull}",
                  # Else the account's own attributes and ignore files are read (a pipe there: no end).
                  f"core.attributesFile={os.devnull}", f"core.excludesFile={os.devnull}",
+                 "index.skipHash=false",  # `_drop_broken_index` goes by the hash
                  "gc.auto=0", "advice.addIgnoredFile=false",
                  "advice.addEmbeddedRepo=false"]
         code, out, err = _run(
@@ -658,7 +659,7 @@ class Store:
              f"--git-dir={self.shadow}", f"--work-tree={self.project}", *args],
             cwd=self.project, env=env, stdin=stdin, timeout=timeout, lock=self._held, umask=umask)
         if check and code != 0:
-            name = next((a for a in args if not a.startswith("-")), args[0])
+            name = next((a for a in args if not a.startswith("-") and "=" not in a), args[0])  # not the value of a `-c`
             raise RuntimeError(f"git {name}: {err.decode('utf-8', 'replace')[-300:]}")
         return out if check else (code, out, err)
 
@@ -674,6 +675,21 @@ class Store:
         os.makedirs(info, exist_ok=True)
         with open(os.path.join(info, "attributes"), "w", encoding="utf-8") as f:
             f.write(_ATTRIBUTES)
+
+    def _drop_broken_index(self) -> None:
+        """An index that is not as git wrote it (the power went before the disk had it: zeros, or a part) made every
+        later snapshot fail, or be listed though it could not be read: git looks at the hash at its end only in
+        `fsck`. Without it the next one reads every file again; the snapshots there are do not need it. The caller
+        holds the lock. (Measured: 5 ms for 20,000 files.)"""
+        index = os.path.join(self.shadow, "index")
+        try:
+            with open(index, "rb") as f:
+                data = memoryview(f.read())
+        except FileNotFoundError:
+            return
+        if not any(len(data) > size and kind(data[:-size]).digest() == data[-size:]
+                   for kind, size in ((hashlib.sha1, 20), (hashlib.sha256, 32))):
+            os.remove(index)
 
     def _names(self, commit: str) -> set[str]:
         out = self.git("ls-tree", "-r", "-z", "--name-only", commit, timeout=BACKGROUND_BUDGET)
@@ -1154,6 +1170,7 @@ class Store:
         os.makedirs(self.root, mode=0o700, exist_ok=True)
         self._room_for(0, empty_ok)
         self._init(left())
+        self._drop_broken_index()
         if os.name != "nt":
             return self._take_with(self._folders_left_out(left), None, None, started, left, why, empty_ok)
         # git's look at the files the index holds needs nothing of the walk, so both run at once. Not

@@ -241,3 +241,60 @@ def test_a_walk_that_runs_out_of_time_leaves_no_git_running(project, monkeypatch
         assert ended == ([1] if os.name == "nt" else [])
     finally:
         store.release()
+
+
+# -- an index that is not as git wrote it -----------------------------------------------------
+@pytest.mark.parametrize("broken", [lambda data: bytes(len(data)), lambda data: data[:len(data) // 2], lambda data: b"",
+                                    lambda data: data[:100]], ids=["zeros", "half", "empty", "its first 100 bytes"])
+def test_a_broken_index_is_made_anew(project, broken):
+    """The last of them was worse than no snapshot: one was listed as any other, without most of the files."""
+    files = {f"d{i % 3}/file{i}" for i in range(8)}
+    for rel in files:
+        _write(project, rel, rel.encode())
+    _write(project, "b.txt", b"one")
+    first = _take(project)
+    index = os.path.join(_store(project).shadow, "index")
+    with open(index, "rb") as f:
+        data = f.read()
+    with open(index, "wb") as f:
+        f.write(broken(data))
+    _write(project, "b.txt", b"two!")
+    row = _take(project)
+    assert _held(project, row, "b.txt") == b"two!"
+    assert files <= _store(project)._names(row["commit"]) == _store(project)._names(first["commit"])
+    assert _held(project, first, "b.txt") == b"one"
+    _store(project).git("fsck", "--no-dangling", row["commit"])
+
+
+def test_a_broken_index_whose_new_one_takes_too_long_is_said_to_be_late(project, monkeypatch):
+    _write(project, "b.txt", b"one")
+    _take(project)
+    with open(os.path.join(_store(project).shadow, "index"), "r+b") as f:
+        f.write(bytes(100))
+    later = []
+    monkeypatch.setattr(undo, "start_in_background", lambda *a: later.append(a))
+
+    def slow(self, paths, exclude_file, left):
+        raise subprocess.TimeoutExpired("git", 1)
+    with monkeypatch.context() as during:
+        during.setattr(undo.Store, "_add", slow)
+        assert undo.before_command(_payload(project, "echo"), _data()) is None
+    assert later and "finishing in the background" in _store(project).rows()[-1]["unprotected"]
+    assert _start(project, late=True).startswith("snapshot 2 ")
+    assert _held(project, _store(project).snapshots()[-1], "b.txt") == b"one"
+
+
+def test_an_index_as_git_wrote_it_stays(project):
+    _write(project, "b.txt", b"one")
+    _take(project)
+    store = _store(project)
+    index = os.path.join(store.shadow, "index")
+    before = os.stat(index).st_mtime_ns
+    store._drop_broken_index()
+    assert os.stat(index).st_mtime_ns == before
+
+
+def test_what_git_said_is_told_with_the_name_of_its_command(project):
+    _take(project)
+    with pytest.raises(RuntimeError, match="^git diff-files: "):
+        _store(project).git("-c", "core.preloadIndex=true", "diff-files", "--no-such-option")
