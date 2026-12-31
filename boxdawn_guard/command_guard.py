@@ -7750,6 +7750,9 @@ class _Judge:
                                      tuple(None if a is None else self._native(a) for a in rest), self.spot))
         flags = _short_flags(rest)
         said = len(self.findings)
+        if sub == "rm" and not {"--cached", "--dry-run"} & set(rest) and "n" not in flags:
+            for path in _operands(rest):
+                self._loses(path, "gone")
         if sub == "config":
             self._git_config(rest, depth)
         elif sub == "push":
@@ -7763,9 +7766,11 @@ class _Judge:
         elif sub == "reset" and "--hard" in rest:
             # Toward another commit HEAD moves too, which a snapshot of the files does not put back.
             to_head = all(a in ("--hard", "-q", "--quiet", "HEAD") for a in rest)
+            self._loses(None, "replaced")  # which files, git knows when it runs
             self.flag("ask", "git.reset_hard", "`git reset --hard` discards uncommitted work",
                       files if to_head else None)
         elif sub == "clean" and ("f" in flags or "--force" in rest):
+            self._loses(None, "gone")
             self.flag("ask", "git.clean", "`git clean -f` deletes untracked files")
         elif sub == "branch" and ("D" in flags or ("--delete" in rest and "--force" in rest)):
             self.flag("ask", "git.branch_delete", "`git branch -D` deletes an unmerged branch")
@@ -7774,6 +7779,7 @@ class _Judge:
         elif sub in ("checkout", "restore", "switch") and _discards_changes(sub, rest, self._git_path_kind(base)):
             # `git checkout -- .` / `git restore src` overwrite edits the way `reset --hard` does.
             # One named file (`git checkout -- a.py`) is how an agent undoes its own edit: no decision.
+            self._loses(None, "replaced")
             self.flag("ask", "git.discard_changes", f"`git {sub}` overwrites uncommitted changes", files)
         elif sub == "rm" and ("r" in flags or "-r" in rest) and any(
                 o in (".", "./", "*", ":/") for o in _operands(rest)) and "--cached" not in rest:

@@ -47,6 +47,7 @@ MOST_BYTES = 1024 ** 3        # of one command's files: a deleted file with a se
 MOST_HELD = 1024 ** 3         # of all commands' together: the oldest go for the next one's
 MOST_READ = 256 * 1024 ** 2   # and what is read of them
 TIDY_SECONDS = 0.2
+HALF_MADE = 600  # seconds after which a folder without its list is one whose hook was stopped
 _ORDER = {"written": 0, "replaced": 1, "gone": 2, "into": 3}  # read in this order: a second name helps the later ones
 
 
@@ -60,6 +61,7 @@ class _Finder:
         self.store, self.end = store, end
         self.files: dict[str, tuple[os.stat_result, str]] = {}
         self.missed: list[str] = []
+        self.apart: list[str] = []  # what no snapshot holds either
         self.cut = False  # out of time before all were found
         self.bytes = 0
         self.above: dict[str, bool] = {}
@@ -120,7 +122,7 @@ class _Finder:
         rel = os.path.relpath(real, project).replace(os.sep, "/")
         rel = "" if rel == "." else rel
         if rel and self._left_out(rel):
-            return
+            return self.apart.append(rel)
         st = undo._lstat(real)
         if st is None:
             return
@@ -156,6 +158,7 @@ class _Finder:
                 self.missed.append(rel)
                 continue
             if rel and undo._virtual_environment(entries):
+                self.apart.append(rel)
                 continue
             for i, entry in enumerate(entries):
                 if i % 64 == 63 and self.late():
@@ -164,8 +167,7 @@ class _Finder:
                 try:
                     st = entry.stat(follow_symlinks=False)
                     if stat.S_ISDIR(st.st_mode) and not undo._is_link(entry.path):
-                        if not self._left_out(child):
-                            stack.append(child)
+                        (self.apart if self._left_out(child) else stack).append(child)
                     elif named is None or fnmatch.fnmatchcase(entry.name, named):
                         # Windows: a listing says nothing of the second names a file has, nor its number.
                         self._add(child, os.lstat(entry.path) if os.name == "nt" else st, "gone")
@@ -179,7 +181,7 @@ class _Finder:
             if os.name == "nt":
                 return self.missed.append(rel)
         elif not stat.S_ISREG(st.st_mode):
-            return  # a pipe, a socket: nothing to hold
+            return self.apart.append(rel)  # a pipe, a socket, a folder that is a link
         elif st.st_size > undo.MAX_FILE_BYTES or self.bytes + st.st_size > MOST_BYTES \
                 or getattr(st, "st_file_attributes", 0) & undo._AWAY:
             return self.missed.append(rel)
@@ -217,8 +219,10 @@ def _read(full: str, st: os.stat_result) -> bytes | None:
         return None
 
 
-def hold(store, files: dict, seconds: float | None, link: bool = True) -> tuple[int | None, dict, list[str]]:
-    """(the number, what is held by its path, what is not). `seconds` None: as long as it takes."""
+def hold(store, files: dict, seconds: float | None, link: bool = True,
+         say=lambda not_held: {}) -> tuple[int | None, dict, list[str]]:
+    """(the number, what is held by its path, what is not). `seconds` None: as long as it takes. `say`: what
+    the list of the held keeps with them of those that are not."""
     end = None if seconds is None else time.perf_counter() + seconds
 
     def late() -> bool:
@@ -273,7 +277,7 @@ def hold(store, files: dict, seconds: float | None, link: bool = True) -> tuple[
     _set_bytes(at, put + sum(about["size"] for about in held.values() if "name" in about))
     # Last, and in one step: a folder without it was left half made, and holds nothing.
     with open(os.path.join(at, "names.new"), "w", encoding="utf-8", errors="surrogatepass") as f:
-        json.dump({"made": time.time(), "files": held, "missed": not_held[:undo.NAMED]}, f)
+        json.dump({"made": time.time(), "files": held, **say(not_held)}, f)
     os.replace(os.path.join(at, "names.new"), os.path.join(at, "names.json"))
     return n, held, not_held
 
@@ -289,17 +293,21 @@ def take(store, lost, seconds: float = SECONDS) -> dict | None:
         except undo.NoRoom:
             return {"full": True}
         _make_way(store, found.bytes, end)
-    n, held, not_held = hold(store, found.files, max(0.0, end - time.perf_counter())) if found.files else (None, {}, [])
-    said: dict = {} if n is None else {"p": n, "held": len(held)}
-    if missed := found.missed + not_held:
-        said["missed"] = missed[:undo.NAMED]
-        if len(missed) > undo.NAMED:
-            said["missed_more"] = len(missed) - undo.NAMED
-    if found.cut:
-        said["cut"] = True
-    if any(path is None for path, _, _ in lost):
-        said["unknown"] = True
-    return said or None
+
+    def rest(not_held: list[str]) -> dict:
+        said: dict = {}
+        for key, names in (("missed", found.missed + not_held), ("apart", list(dict.fromkeys(found.apart)))):
+            if names:
+                said[key] = names[:undo.NAMED]
+                if len(names) > undo.NAMED:
+                    said[key + "_more"] = len(names) - undo.NAMED
+        if found.cut:
+            said["cut"] = True
+        if any(path is None for path, _, _ in lost):
+            said["unknown"] = True
+        return said
+    n, held, not_held = hold(store, found.files, max(0.0, end - time.perf_counter()), say=rest) if found.files else (None, {}, [])
+    return {**({} if n is None else {"p": n, "held": len(held)}), **rest(not_held)} or None
 
 
 def time_for(store, free: bool) -> float:
@@ -389,6 +397,7 @@ def tidy(store, began: float, seconds: float = TIDY_SECONDS) -> None:
     the project is in that snapshot too, so its second name goes; so does one whose bytes were read. (Not
     sooner: a command that was held for may still wait for its answer, or for its turn.)"""
     end = time.perf_counter() + seconds
+    _drop_half_made(store, end)
     for n in reversed(_numbers(store)):
         at = os.path.join(folder(store), str(n))
         if time.perf_counter() > end or os.path.lexists(os.path.join(at, "tidy")):
@@ -418,6 +427,16 @@ def tidy(store, began: float, seconds: float = TIDY_SECONDS) -> None:
                 data = os.path.join(at, "data")
                 _set_bytes(at, still + (os.path.getsize(data) if os.path.exists(data) else 0))
                 open(os.path.join(at, "tidy"), "w").close()
+
+
+def _drop_half_made(store, end: float) -> None:
+    for n in _numbers(store):
+        at = os.path.join(folder(store), str(n))
+        with contextlib.suppress(OSError):
+            if not os.path.lexists(os.path.join(at, "names.json")) and time.time() - os.path.getmtime(at) > HALF_MADE:
+                drop(store, n, end)
+        if time.perf_counter() > end:
+            return
 
 
 def drop_old(store, now: float, most: int | None = None) -> None:
@@ -531,17 +550,26 @@ def restore(store, n: int, everything: bool, only: list[str] | None) -> tuple[li
     return back, same, left, present
 
 
-def said_in_list(row: dict) -> str:
-    """What the list says of the row after its reason."""
-    missed = len(row.get("missed") or []) + (row.get("missed_more") or 0)
-    more = [f"{missed} could not be held"] if missed else []
+def _not_held(row: dict) -> list[str]:
+    """What the line named and is not held, from the record's row or the list of the held."""
+    more = []
+    for key, what in (("missed", "could not be held"), ("apart", "in no snapshot either")):
+        if names := row.get(key):
+            rest = len(names) - undo.SHOWN + (row.get(key + "_more") or 0)
+            more.append(f"{what}: {', '.join(map(undo._shown, names[:undo.SHOWN]))}" + (f" and {rest} more" if rest > 0 else ""))
     more += ["there was no time to look for all of them"] if row.get("cut") else []
     more += ["the disk has too little room"] if row.get("full") else []
     more += ["some are known only when it runs"] if row.get("unknown") else []
+    return more
+
+
+def said_in_list(row: dict) -> str:
+    """What the list says of the row after its reason."""
+    more = _not_held(row)
     if not isinstance(row.get("p"), int):
-        return f"; of what this line names to delete or write over nothing is held: {', '.join(more)}" if more else ""
+        return f"; of what this line names to delete or write over nothing is held: {'; '.join(more)}" if more else ""
     return (f"; {row['held']} file{'s' if row['held'] != 1 else ''} this line names to delete or write over "
-            f"{'are' if row['held'] != 1 else 'is'} held" + (f" ({', '.join(more)})" if more else ""))
+            f"{'are' if row['held'] != 1 else 'is'} held" + (f" ({'; '.join(more)})" if more else ""))
 
 
 def cli(store, n: int, everything: bool, only: list[str] | None) -> int:
@@ -549,6 +577,10 @@ def cli(store, n: int, everything: bool, only: list[str] | None) -> int:
     try:
         back, same, left, present = restore(store, n, everything, only)
     except LookupError:
+        if os.path.lexists(os.path.join(folder(store), str(n), "names.json")):
+            print(f"boxdawn guard undo: the list of what is held as p{n} is damaged, so it is not known which file is which. "
+                  "Nothing was written.", file=sys.stderr)
+            return 1
         print(f"boxdawn guard undo: nothing is held as p{n} of {undo._shown(store.project)} (any more: what a command "
               "left in place is in the snapshots after it). Nothing was written.", file=sys.stderr)
         return 1
@@ -574,4 +606,6 @@ def cli(store, n: int, everything: bool, only: list[str] | None) -> int:
         print(f"  left as it is: {undo._shown(rel)} ({why})")
     if len(others) > undo.NAMED:
         print(f"  left as it is: and {len(others) - undo.NAMED} more")
+    if more := _not_held(_names(store, n) or {}):
+        print(f"  Of what that command named, not held here: {'; '.join(more)}")
     return 0 if back or same else 1

@@ -244,7 +244,7 @@ def test_the_list_says_why_nothing_is_held(project, busy, monkeypatch, capsys):
     _hook(project, "python x.py")
     _, said = _undo(project, "list", capsys=capsys)
     lines = {ln.split("before: ")[1]: ln for ln in said.splitlines() if "before: " in ln}
-    assert "nothing is held: 1 could not be held)" in lines["rm f"]
+    assert "nothing is held: could not be held: f)" in lines["rm f"]
     assert "nothing is held: some are known only when it runs)" in lines["rm $(cat names)"]
     assert "is held" not in lines["python x.py"] and all("NO SNAPSHOT" in ln for ln in lines.values())
 
@@ -414,3 +414,66 @@ def test_what_is_still_in_the_project_stops_counting_after_the_next_snapshot(pro
     os.remove(os.path.join(project, "gone"))
     undo_first.tidy(store, time.time() + 1)
     assert undo_first._bytes(store, n) == 1000
+
+
+# -- what is not held is named ------------------------------------------------------------------
+def test_a_folder_no_snapshot_holds_is_named_in_the_list_and_by_the_restore(project, busy, capsys):
+    _write(project, "notes/a", b"a")
+    _write(project, "node_modules/m/index.js", b"m")
+    _write(project, "sub/node_modules/x.js", b"x")
+    row, _ = _hook(project, "rm -rf notes node_modules sub")
+    assert row["held"] == 1 and sorted(row["apart"]) == ["node_modules", "sub/node_modules"]
+    said = _undo(project, "list", capsys=capsys)[1]
+    assert "in no snapshot either: " in said and "node_modules" in said
+    for name in ("notes", "node_modules", "sub"):
+        shutil.rmtree(os.path.join(project, name))
+    code, said = _undo(project, "restore", "p1", capsys=capsys)
+    assert code == 0 and "not held here: in no snapshot either: " in said and "sub/node_modules" in said, said
+
+
+@pytest.mark.parametrize("line", ["rm -rf notes notes/way", "rm -rf notes"])
+def test_a_pipe_or_a_folder_that_is_a_link_is_named(project, busy, line):
+    _write(project, "notes/a", b"a")
+    _write(project, "real/b", b"b")
+    way = os.path.join(project, "notes", "way")
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", way, os.path.join(project, "real")], check=True, capture_output=True)
+    else:
+        os.mkfifo(way)
+    row, _ = _hook(project, line)
+    assert row["held"] == 1 and row["apart"] == ["notes/way"]
+
+
+def test_a_list_of_the_held_that_is_damaged_is_said_to_be(project, busy, capsys):
+    _write(project, "a.txt", b"a")
+    _hook(project, "rm a.txt")
+    with open(os.path.join(undo_first.folder(_store(project)), "1", "names.json"), "w") as f:
+        f.write("{")
+    code, said = _undo(project, "restore", "p1", capsys=capsys)
+    assert code == 1 and "is damaged" in said and "any more" not in said
+
+
+def test_one_whose_hook_was_stopped_goes_after_ten_minutes(project):
+    store = _store(project)
+    _write(project, "a.txt", b"a")
+    for age in (undo_first.HALF_MADE - 60, undo_first.HALF_MADE + 60):
+        n, at = undo_first._new_folder(store)
+        os.link(os.path.join(project, "a.txt"), os.path.join(at, "0"))
+        os.utime(at, (time.time() - age,) * 2)
+    undo_first._new_folder(store)
+    undo_first.tidy(store, time.time())
+    assert [os.path.exists(os.path.join(undo_first.folder(store), str(n), "0")) for n in (1, 2)] == [True, False]
+
+
+@pytest.mark.parametrize("line", ["git clean -fd", "git reset --hard", "git restore .", "git checkout -f main", "git switch --discard-changes main"])
+def test_what_only_git_knows_is_said_not_to_be_held(project, busy, line):
+    _write(project, "a.txt", b"a")
+    row, _ = _hook(project, line)
+    assert row["unknown"] and "p" not in row
+
+
+@pytest.mark.parametrize("line", ["git restore a.txt", "git checkout -- a.txt", "git rm -f a.txt"])
+def test_a_file_git_is_given_by_name_is_held(project, busy, line):
+    _write(project, "a.txt", b"a")
+    row, _ = _hook(project, line)
+    assert row["held"] == 1 and "unknown" not in row

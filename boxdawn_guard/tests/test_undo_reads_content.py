@@ -66,7 +66,7 @@ def test_one_no_snapshot_saw_is_left_and_said(project, capsys):
     _write(project, "edited.txt", b"edited later")
     code, said = _restore(capsys, 1, project)
     assert code == 0 and _read(project, "quiet.txt") == b"two", said
-    assert "whether that was later is not known: quiet.txt. To put these back too, add --all" in said, said
+    assert "so when is not known: quiet.txt. To put these back too, add --all" in said, said
     assert "changed after that command: edited.txt." in said or "changed later: edited.txt." in said, said
 
 
@@ -100,3 +100,28 @@ def test_one_that_cannot_be_read_is_not_said_to_be_the_same(project, capsys, mon
     monkeypatch.setattr(undo, "open", refuse, raising=False)
     code, said = _restore(capsys, 1, project)
     assert "compared by size and modified time only" in said and "held.txt" in said and "No file was different" not in said, said
+
+
+@windows
+@pytest.mark.parametrize("words, now", [((), b"two"), (("--all",), b"one"), (("--", "quiet.txt"), b"one")])
+def test_one_that_changed_before_the_snapshot_is_not_said_to_have_changed_after_it(project, capsys, words, now):
+    _old(project, "quiet.txt", b"one")
+    _take(project, "one")
+    _quiet(project, "quiet.txt", b"two")
+    _write(project, "gone.txt", b"gone")
+    assert _take(project, "rm gone.txt") == 2  # it did not see that change
+    os.remove(os.path.join(project, "gone.txt"))
+    code, said = _restore(capsys, 2, project, *words)
+    assert code == 0 and _read(project, "quiet.txt") == now, said
+    if not words:
+        assert "came back: gone.txt" in said and "so when is not known: quiet.txt." in said and "changed after" not in said, said
+
+
+@windows
+def test_where_that_time_is_not_known_the_file_is_left(project, capsys, monkeypatch):
+    monkeypatch.setattr(undo, "_changed_at", lambda full: None)
+    _old(project, "quiet.txt", b"one")
+    _take(project, "one")
+    _quiet(project, "quiet.txt", b"two")
+    _, said = _restore(capsys, 1, project)
+    assert _read(project, "quiet.txt") == b"two" and "so when is not known: quiet.txt." in said, said

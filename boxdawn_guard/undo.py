@@ -450,6 +450,24 @@ def _long(path: str) -> str:
     return path
 
 
+def _changed_at(full: str) -> float | None:
+    """Windows' own time of a file's last change: one its content, name or marks get, that putting the modified time
+    back does not. None where it is not known."""
+    try:
+        import ctypes
+        import msvcrt
+        import struct
+        said = ctypes.create_string_buffer(40)  # FILE_BASIC_INFO: made, read, modified, changed, marks
+        with open(_long(full), "rb") as f:
+            if not ctypes.windll.kernel32.GetFileInformationByHandleEx(  # type: ignore[attr-defined]
+                    ctypes.c_void_p(msvcrt.get_osfhandle(f.fileno())), 0, said, 40):
+                return None
+        ticks = struct.unpack_from("<q", said, 24)[0]
+        return ticks / 1e7 - 11_644_473_600 if ticks > 0 else None  # counted from 1601
+    except (ImportError, OSError, AttributeError):
+        return None
+
+
 def _lstat(path: str):
     try:
         return os.lstat(_long(path))
@@ -1256,6 +1274,7 @@ class Store:
                      stdin=b"\0".join(map(os.fsencode, gone)), timeout=left())
         # The index, not the list of changes, says whether this is the same state as the last
         # snapshot: a restore changes the index without taking one.
+        looked = round(time.time(), 3)  # every file was looked at by now: `restore` asks which changed after that
         tree = self.git("write-tree", timeout=left()).decode().strip()
         if tree == _EMPTY_TREE and gone and not empty_ok:
             # Not a snapshot: do not number it. What stood in the way is named here, as a row would.
@@ -1280,7 +1299,7 @@ class Store:
             if n >= 10 ** 9:
                 raise RuntimeError("the record of snapshots is damaged")  # a row past this would not be listed
             self.git("update-ref", f"refs/snap/{n}", commit, timeout=left())
-        row = {"n": n, "commit": commit, "tree": tree, "seconds": round(time.perf_counter() - started, 3), **why}
+        row = {"n": n, "commit": commit, "tree": tree, "seconds": round(time.perf_counter() - started, 3), "looked": looked, **why}
         if modes:
             row["modes"] = modes
         for name, paths in (("too_large", too_big), ("unreadable", unreadable), ("special", sorted(self._special)),
@@ -1386,7 +1405,7 @@ class Store:
         would be written over; the others for `READ_SECONDS`. Returns (the ones found, the ones not read). Which ones git
         sees by itself is asked on Windows only: elsewhere a pipe named .gitattributes could hold it here, and a file's
         third time (`ctime`) shows such a change anyway, so there the first is empty.
-        (Measured, 20,000 files, Windows: a restore took 21 to 28 s, before 11; of one named file 3.1, before 2.4.)"""
+        (Measured, 20,000 files, Windows: a restore took 16 s, 11 without this; of one named file 3.0, without 2.4.)"""
         self._drop_broken_index()
 
         def entries(*args: str) -> dict[str, tuple[str, str]]:
@@ -1408,15 +1427,20 @@ class Store:
             if not must and time.monotonic() > by:
                 return None
             full = os.path.join(self.project, rel)
+            if mode == "120000":
+                return False  # a link costs nothing to look at again
             try:
-                st = _lstat(full)
-                if st is None or st.st_size > MAX_FILE_BYTES or mode == "120000" or not stat.S_ISREG(st.st_mode):
-                    return mode != "120000"  # git sees these by itself; a link costs nothing to look at again
-                if not must and getattr(st, "st_file_attributes", 0) & _AWAY:
-                    return None
-                now = (hashlib.sha256 if len(held) == 64 else hashlib.sha1)(b"blob %d\0" % st.st_size)
+                # Elsewhere a pipe may stand there now, and opening it would wait. On Windows each look opens the file.
+                if os.name != "nt" and ((st := _lstat(full)) is None or not stat.S_ISREG(st.st_mode)):
+                    return True  # git sees that by itself
                 with open(_long(full), "rb") as f:
-                    while block := f.read(1 << 20):
+                    st = os.fstat(f.fileno())
+                    if st.st_size > MAX_FILE_BYTES:
+                        return True  # as above
+                    if not must and getattr(st, "st_file_attributes", 0) & _AWAY:
+                        return None
+                    now = (hashlib.sha256 if len(held) == 64 else hashlib.sha1)(b"blob %d\0" % st.st_size)
+                    while block := f.read(min(1 << 20, st.st_size + 1)):  # 1 MB for each small one took twice the time
                         now.update(block)
                 return now.hexdigest() == held
             except OSError:
@@ -1461,6 +1485,11 @@ class Store:
             left_out = {rel for key in ("too_large", "unreadable") for rel in after.get(key) or []}
             more = any(after.get(key + "_more") for key in ("too_large", "unreadable"))  # not all are named
             unsure = (later - self._names(after["commit"]) if more else later & left_out) if left_out else set()
+        elif quiet and not everything and only is None:
+            # The target was taken without a look at these: whether they had changed by then only that other time says.
+            looked = target.get("looked") or target["at"] + 0.05  # `at` is in tenths
+            later = {rel for rel in quiet & self._differ(present, target)
+                     if not (_changed_at(os.path.join(self.project, rel)) or 0) > looked}
         links: dict[str, bool] = {}
         pipes: dict[str, bool] = {}
         write, skipped = [], {}
@@ -2076,8 +2105,7 @@ def _cli(argv: list[str]) -> int:
         for left, why in ((kept, f"changed {'after that command' if command else 'later'}"),
                           (unsure, (f"could not be saved in the snapshot after {'that command' if command else 'it'}, so "
                                     "whether it changed later is not known")),
-                          (quiet, "changed with their size and modified time as they were, so whether that was later "
-                                  "is not known")):
+                          (quiet, "changed with their size and modified time as they were, so when is not known")):
             if left:  # the list to look at before `--all`: longer than the others
                 print(f"  left as it is, {why}: {_first(left, NAMED)}. To put these back too, add --all to the same line.")
         others = [(rel, why) for rel, why in skipped.items() if why not in (LATER, UNSURE, QUIET)]
