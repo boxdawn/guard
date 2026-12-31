@@ -45,7 +45,6 @@ MOST_BYTES = 1024 ** 3        # of one command's files: a deleted file with a se
 MOST_READ = 256 * 1024 ** 2   # and what is read of them
 TIDY_SECONDS = 0.2
 _ORDER = {"written": 0, "replaced": 1, "gone": 2, "into": 3}  # read in this order: a second name helps the later ones
-_AWAY = 0x1000 | 0x40000 | 0x400000  # Windows: the bytes are not on this disk (OneDrive), and reading fetches them
 
 
 def folder(store) -> str:
@@ -179,7 +178,7 @@ class _Finder:
         elif not stat.S_ISREG(st.st_mode):
             return  # a pipe, a socket: nothing to hold
         elif st.st_size > undo.MAX_FILE_BYTES or self.bytes + st.st_size > MOST_BYTES \
-                or getattr(st, "st_file_attributes", 0) & _AWAY:
+                or getattr(st, "st_file_attributes", 0) & undo._AWAY:
             return self.missed.append(rel)
         self.bytes += st.st_size
         self.files[rel] = (st, how)

@@ -193,6 +193,8 @@ NAMED = 50               # how many left-out paths one row of the record names
 SHOWN = 10               # how many of the files it wrote a restore names
 LATER = "changed later"  # why a restore left a file that changed again after the command it goes back before
 UNSURE = "not in the next snapshot"  # why it left one of which that cannot be told: it could not be saved then
+QUIET = "changed with its size and time as they were"  # the same: no snapshot since saw that change
+READ_SECONDS = 60.0      # how long a restore reads files it was not asked for by name and has no reason to write
 # A snapshot leaves this much of the disk free, or a twentieth of a smaller disk; a restore's own does not.
 KEEP_FREE_BYTES = 1024 ** 3
 LOSES = "_boxdawn_undo_loses"  # the same: what the command names to delete or write over (`command_guard.LOSES`)
@@ -200,6 +202,7 @@ TELL = "_boxdawn_undo_tell"  # set in the hook's payload when the person is to h
 _ATTRIBUTES = "* -text -filter -ident -working-tree-encoding\n"  # files go in and come out byte for byte
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's id for a tree with nothing in it
 _REPARSE = 0x400         # FILE_ATTRIBUTE_REPARSE_POINT: a Windows symlink or junction
+_AWAY = 0x1000 | 0x40000 | 0x400000  # Windows: the bytes are not on this disk (OneDrive), and reading fetches them
 _GIT_READS = frozenset({".gitattributes", ".gitignore", ".gitmodules"})  # opened by git wherever it finds them
 
 
@@ -622,6 +625,7 @@ class Store:
         self._special: list[str] = []  # pipes, sockets and devices the last walk of the project met
         self._known: set[str] = set()  # the files in the store's index when the last snapshot began
         self._closed: dict[str, int] = {}  # the files it met that others may not read (`_closed`)
+        self.by_time: list[str] = []  # what the last restore compared by size and time only (`_read_anew`)
         self.record_by: float | None = None  # `time.monotonic()` after which no row waits for the record
 
     # -- git ---------------------------------------------------------------
@@ -1375,12 +1379,68 @@ class Store:
                               "Nothing was written.")
         return found
 
+    def _read_anew(self, target: dict, names: set[str], asked: bool) -> tuple[set[str], list[str]]:
+        """Before the snapshot of the present: a file whose content is not what the index says, though its size and
+        times are, is one git would not read. Its entry goes in again without them, so git does. `names`: the files
+        of `target` a restore is about. All are read when they were `asked` for by name, and always the ones that
+        would be written over; the others for `READ_SECONDS`. Returns (the ones found, the ones not read). Which ones git
+        sees by itself is asked on Windows only: elsewhere a pipe named .gitattributes could hold it here, and a file's
+        third time (`ctime`) shows such a change anyway, so there the first is empty.
+        (Measured, 20,000 files, Windows: a restore took 21 to 28 s, before 11; of one named file 3.1, before 2.4.)"""
+        self._drop_broken_index()
+
+        def entries(*args: str) -> dict[str, tuple[str, str]]:
+            out = {}
+            for line in self.git(*args, timeout=BACKGROUND_BUDGET).split(b"\0"):
+                about, _, rel = line.partition(b"\t")
+                if rel:
+                    words = about.decode().split()
+                    out[os.fsdecode(rel)] = (words[0], words[2] if args[0] == "ls-tree" else words[1])
+            return out
+        index, then = entries("ls-files", "-s", "-z"), entries("ls-tree", "-r", "-z", target["commit"])
+        seen = {os.fsdecode(p) for p in self._differing(BACKGROUND_BUDGET).split(b"\0")} if os.name == "nt" else set()
+        by = time.monotonic() + READ_SECONDS
+        links: dict[str, bool] = {}
+
+        def same(rel: str) -> bool | None:
+            mode, held = index[rel]
+            must = asked or index[rel] != then[rel]
+            if not must and time.monotonic() > by:
+                return None
+            full = os.path.join(self.project, rel)
+            try:
+                st = _lstat(full)
+                if st is None or st.st_size > MAX_FILE_BYTES or mode == "120000" or not stat.S_ISREG(st.st_mode):
+                    return mode != "120000"  # git sees these by itself; a link costs nothing to look at again
+                if not must and getattr(st, "st_file_attributes", 0) & _AWAY:
+                    return None
+                now = (hashlib.sha256 if len(held) == 64 else hashlib.sha1)(b"blob %d\0" % st.st_size)
+                with open(_long(full), "rb") as f:
+                    while block := f.read(1 << 20):
+                        now.update(block)
+                return now.hexdigest() == held
+            except OSError:
+                return False if must else None  # `False`: git says whether it can be saved
+        # What is behind a link is not the project's, and the snapshot takes it out of the index.
+        look = sorted((rel for rel in names if rel in index and rel not in seen and not self._link_above(rel, links)),
+                      key=lambda rel: index[rel] == then[rel])
+        with concurrent.futures.ThreadPoolExecutor(16) as pool:
+            parts = [look[i:i + 64] for i in range(0, len(look), 64)]
+            found = {rel: as_held for part, said in zip(parts, pool.map(lambda part: [same(rel) for rel in part], parts))
+                     for rel, as_held in zip(part, said)}
+        quiet = {rel for rel, as_held in found.items() if as_held is False}
+        if quiet:
+            self.git("update-index", "-z", "--index-info", timeout=BACKGROUND_BUDGET, stdin=b"".join(
+                b"%s %s\t%s\0" % (index[rel][0].encode(), index[rel][1].encode(), os.fsencode(rel)) for rel in sorted(quiet)))
+        return ({rel for rel in quiet if index[rel][0] != "120000"} if os.name == "nt" else set(),
+                [rel for rel, as_held in found.items() if as_held is None])
+
     def restore(self, n: int, everything: bool = True, only: list[str] | None = None) -> tuple[dict, dict, dict[str, str]]:
         """Files as they were in snapshot `n`. The present goes into a snapshot
         first, and a file is written only where that snapshot holds what is on
         disk now. Files that are not in `n` stay; one deleted and made anew since is
         in `n`, and goes back to what it was. Not `everything`: a file that changed again after the
-        next snapshot is left (`LATER`, `UNSURE`). `only`: just what these name (`named`), changed later or not.
+        next snapshot is left (`LATER`, `UNSURE`, `QUIET`). `only`: just what these name (`named`), changed later or not.
         Returns (target, present, skipped)."""
         rows = self.snapshots()
         target = next((r for r in rows if r["n"] == n), None)
@@ -1389,6 +1449,7 @@ class Store:
         after = min((r for r in rows if r["n"] > n), key=lambda r: r["n"], default=None)
         names = self._names(target["commit"]) if only is None else self.named(target, only)
         # Every git here has a time limit: one that waits on something holds the lock.
+        quiet, self.by_time = self._read_anew(target, names, only is not None)
         present = self.snapshot({"note": f"before going back to {n}"}, budget=BACKGROUND_BUDGET, empty_ok=True)
         saved_now = self._names(present["commit"])
         differs = self.git("diff", "--name-only", "-z", present["commit"], timeout=BACKGROUND_BUDGET)
@@ -1420,7 +1481,7 @@ class Store:
             elif os.name != "nt" and self._pipe_above(rel, pipes):
                 skipped[rel] = "a pipe, a socket or a device named .gitattributes stands in its folder or one above"
             elif rel in later:
-                skipped[rel] = UNSURE if rel in unsure else LATER
+                skipped[rel] = UNSURE if rel in unsure else QUIET if rel in quiet else LATER
             else:
                 write.append(rel)
         # Files that were closed to others then, or are now: written so that nobody else can read them meanwhile.
@@ -1976,10 +2037,12 @@ def _cli(argv: list[str]) -> int:
         back = total - len(skipped)
         kept = [rel for rel, why in skipped.items() if why == LATER]
         unsure = [rel for rel, why in skipped.items() if why == UNSURE]
+        quiet = [rel for rel, why in skipped.items() if why == QUIET]
         try:
             new, older = ([rel for rel in some if rel in names] for some in store.differing(present, target, skipped))
         except Exception:  # noqa: BLE001 - the files are back; only their names are missing
             new = older = None
+        by_time = [rel for rel in store.by_time if rel not in {*skipped, *(new or []), *(older or [])}]
         if back:
             before = f"The state just before this is snapshot {present['n']}."
             if only:
@@ -1992,23 +2055,28 @@ def _cli(argv: list[str]) -> int:
                 print(f"  Snapshot {target['n']} was taken before: {_shown(target['before'])}")
             if new is None:
                 print("  Which files were different is not known.")
-            elif not new and not older:
-                print("  No other file was different." if kept or unsure else "  No file was different.")
+            elif not new and not older and not by_time:
+                print("  No other file was different." if kept or unsure or quiet else "  No file was different.")
             if new:
                 print(f"  came back: {_first(new)}")
             if older:
                 print(f"  changed after snapshot {target['n']}, and now as they were then: {_first(older)}. "
                       f"What they held just before this is in snapshot {present['n']}.")
+            if by_time:
+                print(f"  {len(by_time)} of them were compared by size and modified time only, not by what they hold: "
+                      f"{_first(by_time)}. To have one read, name it after -- at the end of the line.")
         else:
             print(f"Nothing was put back: snapshot {target['n']} holds {total} {'of the files named' if only else 'files'}"
                   + (" and each was left as it is." if total else "."), file=sys.stderr)
         command = target.get("before")
         for left, why in ((kept, f"changed {'after that command' if command else 'later'}"),
                           (unsure, (f"could not be saved in the snapshot after {'that command' if command else 'it'}, so "
-                                    "whether it changed later is not known"))):
+                                    "whether it changed later is not known")),
+                          (quiet, "changed with their size and modified time as they were, so whether that was later "
+                                  "is not known")):
             if left:  # the list to look at before `--all`: longer than the others
                 print(f"  left as it is, {why}: {_first(left, NAMED)}. To put these back too, add --all to the same line.")
-        others = [(rel, why) for rel, why in skipped.items() if why not in (LATER, UNSURE)]
+        others = [(rel, why) for rel, why in skipped.items() if why not in (LATER, UNSURE, QUIET)]
         for rel, reason in others[:NAMED]:
             print(f"  left as it is: {_shown(rel)} ({reason})")
         if len(others) > NAMED:  # a snapshot from before a folder was left out holds all its files
