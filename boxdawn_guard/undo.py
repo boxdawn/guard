@@ -195,6 +195,7 @@ LATER = "changed later"  # why a restore left a file that changed again after th
 UNSURE = "not in the next snapshot"  # why it left one of which that cannot be told: it could not be saved then
 # A snapshot leaves this much of the disk free, or a twentieth of a smaller disk; a restore's own does not.
 KEEP_FREE_BYTES = 1024 ** 3
+LOSES = "_boxdawn_undo_loses"  # the same: what the command names to delete or write over (`command_guard.LOSES`)
 TELL = "_boxdawn_undo_tell"  # set in the hook's payload when the person is to hear that there was no room
 _ATTRIBUTES = "* -text -filter -ident -working-tree-encoding\n"  # files go in and come out byte for byte
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's id for a tree with nothing in it
@@ -1466,7 +1467,8 @@ class Store:
 
     # -- keeping it small --------------------------------------------------
     def size(self) -> int:
-        total, folders = 0, [self.shadow]
+        from boxdawn_guard import undo_first
+        total, folders = 0, [self.shadow, undo_first.folder(self)]
         while folders:
             try:
                 for entry in os.scandir(folders.pop()):  # on Windows a listing holds the sizes: 10,000 files need no look each
@@ -1547,6 +1549,8 @@ class Store:
             sweep()
             dropped += len(rows)
 
+        from boxdawn_guard import undo_first
+        undo_first.drop_old(self, now, MAX_STORE_BYTES)
         old = [r for r in kept[:-1] if now - r["at"] > KEEP_SECONDS]
         if old:
             drop(old)
@@ -1574,8 +1578,9 @@ def clean_stale(data_dir: str, now: float | None = None) -> int:
         names = os.listdir(root)
     except OSError:
         return 0
+    from boxdawn_guard import undo_first
     removed = 0
-    keys = {os.path.splitext(n)[0] for n in names if re.fullmatch(r"[0-9a-f]{16}\.(jsonl|git)", n)}
+    keys = {os.path.splitext(n)[0] for n in names if re.fullmatch(r"[0-9a-f]{16}\.(jsonl|git|first)", n)}
     for key in sorted(keys):
         store = Store.__new__(Store)  # the project's path is not kept: the key is enough here
         store.project, store.root, store._held, store._special, store.record_by = "", root, None, [], None
@@ -1583,7 +1588,8 @@ def clean_stale(data_dir: str, now: float | None = None) -> int:
         store.shadow, store.log, store.lock = (os.path.join(root, key + e) for e in (".git", ".jsonl", ".lock"))
 
         def last_used() -> float:  # the record; a store left without one (cut short): its folder
-            return os.path.getmtime(store.log if os.path.lexists(store.log) else store.shadow)
+            return os.path.getmtime(next((p for p in (store.log, store.shadow) if os.path.lexists(p)),
+                                         undo_first.folder(store)))
 
         try:
             if now - last_used() <= FORGET_SECONDS or not store.acquire():
@@ -1594,6 +1600,7 @@ def clean_stale(data_dir: str, now: float | None = None) -> int:
                     # copies too, never a record that lists copies no longer there.
                     if os.path.lexists(store.log):
                         os.remove(store.log)
+                    undo_first.drop_all(store)
                     if os.path.isdir(store.shadow) and not _is_link(store.shadow):
                         shutil.rmtree(store.shadow, onerror=_writable_and_again)  # git's objects are read-only
                     elif os.path.lexists(store.shadow):  # a link (or junction) of no making of ours: it alone goes
@@ -1662,12 +1669,22 @@ def before_command(payload: dict, data_dir: str | None) -> dict | None:
         return None
     finish_later = False
     row = None
-    started = time.perf_counter()
+    began, started = time.time(), time.perf_counter()
     store.record_by = time.monotonic() + HOOK_BUDGET + LOG_WAIT
+    held: dict = {}  # what `undo_first` holds for this command: said in its row where it has no snapshot
+    from boxdawn_guard import undo_first
     try:
-        while not store.acquire():
+        free = store.acquire()
+        try:
+            if payload.get(LOSES) and (seconds := undo_first.time_for(store, free)):
+                with contextlib.suppress(Exception):  # it only adds: the snapshot is what counts
+                    held = undo_first.take(store, payload[LOSES], seconds) or {}
+        except BaseException:
+            store.release()
+            raise
+        while not free and not store.acquire():
             if time.perf_counter() - started + 0.05 >= HOOK_BUDGET:
-                store.note({"unprotected": "another snapshot was still being taken", **why})
+                store.note({"unprotected": "another snapshot was still being taken", **why, **held})
                 return None
             time.sleep(0.05)
         try:
@@ -1683,16 +1700,21 @@ def before_command(payload: dict, data_dir: str | None) -> dict | None:
             told = False
         if not told:
             payload[TELL] = True  # before the row: a disk with no room for the row either must not keep it from them
-        store.note({"unprotected": str(exc), "no_room": True, **why})
+        store.note({"unprotected": str(exc), "no_room": True, **why, **held})
     except Exception as exc:  # noqa: BLE001 - whatever it was, the record must say this command had no snapshot
-        store.note({"unprotected": f"the snapshot failed ({type(exc).__name__}: {str(exc)[:200]})", **why})
+        store.note({"unprotected": f"the snapshot failed ({type(exc).__name__}: {str(exc)[:200]})", **why, **held})
         row = None
     if finish_later:
         # Started before the row is written: a record that cannot be written must not cost the snapshot too.
         start_in_background(project, why["before"])
         store.note({"unprotected": f"the snapshot took over {HOOK_BUDGET:g}s (waiting included); "
-                                   "finishing in the background", **why})
+                                   "finishing in the background", **why, **held})
         return None
+    if row is not None:
+        with contextlib.suppress(Exception):  # the snapshot is taken; this is tried again after the next
+            if held:
+                undo_first.drop(store, held["p"])
+            undo_first.tidy(store, began)
     return row
 
 
@@ -1716,6 +1738,7 @@ def start(project: str, data_dir: str, note: str = "session start", late_for: st
                                            "being taken", "before": late_for})
             return "another snapshot is being taken"
         try:
+            began = time.time()
             try:
                 row = store.snapshot({"note": note}, budget=BACKGROUND_BUDGET)
             except NoRoom:
@@ -1723,6 +1746,9 @@ def start(project: str, data_dir: str, note: str = "session start", late_for: st
                     store.drop_unlisted()
                     store.prune()
                 raise
+            with contextlib.suppress(Exception):
+                from boxdawn_guard import undo_first
+                undo_first.tidy(store, began, 60)
             try:
                 cleaned = store.clean(late_for is not None)
             except Exception as exc:  # noqa: BLE001 - the snapshot is taken; the clean-up is tried next time
@@ -1760,15 +1786,17 @@ def _left_out(row: dict) -> str:
     return f"\n        not in it - {'; '.join(parts)}" if parts else ""
 
 
-def _restore_words(argv: list[str]) -> tuple[int, str, bool, list[str] | None] | None:
-    """The number, the project, `--all` and the names after `--` of an `undo restore` line; None if it is not one."""
+def _restore_words(argv: list[str]) -> tuple[int | str, str, bool, list[str] | None] | None:
+    """The number (`p3`: what `undo_first` holds), the project, `--all` and the names after `--` of an `undo
+    restore` line; None if it is not one."""
     if argv[:2] != ["undo", "restore"] or not re.fullmatch(r"[0-9]+", "".join(argv[2:3])):
         return None
+    number = int(argv[2])
     rest = argv[3:]
     project = rest.pop(0) if rest and rest[0] not in ("--all", "--") else os.getcwd()
     if not rest or rest == ["--all"]:
-        return int(argv[2]), project, bool(rest), None
-    return (int(argv[2]), project, False, rest[1:]) if rest[0] == "--" and len(rest) > 1 else None
+        return number, project, bool(rest), None
+    return (number, project, False, rest[1:]) if rest[0] == "--" and len(rest) > 1 else None
 
 
 def _elsewhere(project: str, data_dir: str) -> None:
@@ -1785,7 +1813,9 @@ def _cli(argv: list[str]) -> int:
     """`undo-start <project>` · `undo list [project]` · `undo restore <n> [project] [--all | -- <file or folder> ...]`
     The project is the folder Claude Code was started in; without it, the current folder.
     A restore leaves a file that changed again after that command, and names it. `--all` puts those back too;
-    `--` puts back only what is named after it, by its path in the project."""
+    `--` puts back only what is named after it, by its path in the project. `p<n>` for <n>: a command that had no
+    snapshot, but whose own files were held (`undo_first`)."""
+    from boxdawn_guard import undo_first
     for stream in (sys.stdout, sys.stderr):  # a console that cannot show a character must not end the list
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
@@ -1851,7 +1881,9 @@ def _cli(argv: list[str]) -> int:
             if id(r) in numbered:
                 print(f"{r['n']:4d}  {when}  {what}{_left_out(r)}")
             elif "unprotected" in r:
-                print(f"   -  {when}  NO SNAPSHOT ({_shown(r['unprotected'])}) {what}")
+                first = r if isinstance(r.get("p"), int) and isinstance(r.get("held"), int) else None
+                print(f"{'p' + str(r['p']) if first else '-':>4}  {when}  NO SNAPSHOT ({_shown(r['unprotected'])}"
+                      f"{undo_first.said_in_list(r) if first else ''}) {what}")
         _elsewhere(store.project, data_dir)
         return 0
     asked = _restore_words(argv)

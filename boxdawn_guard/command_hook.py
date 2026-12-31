@@ -27,7 +27,7 @@ import subprocess
 import sys
 
 from boxdawn_guard import block_log, copilot_hook, hook_time, judgment_log, secret_files, undo
-from boxdawn_guard.command_guard import Verdict, evaluate, evaluate_file_tool, wider_last
+from boxdawn_guard.command_guard import LOSES, Verdict, evaluate, evaluate_file_tool, wider_last
 from boxdawn_guard.rules_bundle import load_stored
 from boxdawn_guard.settings_paths import (NEVER_ASK_TOLD, WRITING_TOOLS, claude_dirs as _claude_dirs, never_ask_on,
                                           writes_copilot_off, writes_droid_off, writes_for_another, writes_guard_off,
@@ -604,8 +604,14 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
             where["project"] = opened
         if tool == "Bash" and payload.get(_ON_RUNNER) is True:
             where["runner_files"] = _runner_files()
-        verdict = _last_verdict = (evaluate if tool == "Bash" else evaluate_powershell)(
-            tool_input["command"], known_env=known_env, started=hook_time.started(), **where)
+        loses: list = []
+        noted = LOSES.set(loses)
+        try:
+            verdict = _last_verdict = (evaluate if tool == "Bash" else evaluate_powershell)(
+                tool_input["command"], known_env=known_env, started=hook_time.started(), **where)
+        finally:
+            LOSES.reset(noted)
+        payload[undo.LOSES] = list(dict.fromkeys(loses))
         verdict = _last_verdict = _secret_kept_out(verdict, tool_input["command"])
         # Asked with undo off too while copies taken when it was on are still there to go back to.
         if _UNDO_RESTORE.search(tool_input["command"]) and _copies_to_go_back_to(payload, data_dir) and \
@@ -712,6 +718,7 @@ def _both_shells(payload: dict) -> dict | None:
         one.update(tool_name=shell, permission_mode=as_mode,
                    tool_input={**payload["tool_input"], "command": prefix + command})
         out = _decide(one, alone=False)
+        payload[undo.LOSES] = list(dict.fromkeys([*payload.get(undo.LOSES, ()), *one.get(undo.LOSES, ())]))
         _unattended = unattended  # for the timer's answer (`_late`), whatever mode this one was judged in
         return (out or {}).get("hookSpecificOutput", {}), last_rules(), _last_verdict
 
