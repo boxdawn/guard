@@ -761,14 +761,14 @@ class Store:
             os.close(fd)
 
     # -- the record --------------------------------------------------------
-    def rows(self, wait: float = 0.25) -> list[dict]:
-        """The record. No record yet is no rows; a record that is there and cannot be read
+    def rows(self, wait: float = 0.25, read=None) -> list[dict]:
+        """The record, or what `read` gives of it. No record yet is no rows; a record that is there and cannot be read
         (another program holds it) is tried again for `wait` seconds and then raises: taking it
         for empty had the clean-up write an empty record and the numbers start again at 1."""
         deadline = time.monotonic() + wait
         while True:
             try:
-                return self._read_rows()
+                return (read or self._read_rows)()
             except FileNotFoundError:
                 return []
             except OSError:
@@ -777,18 +777,35 @@ class Store:
                 time.sleep(0.02)
 
     def _read_rows(self) -> list[dict]:
-        found = []
         with open(self.log, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    row = json.loads(line)
-                except (ValueError, RecursionError):
-                    continue  # a line cut short by a crash, or one nested too deep, must not end the record
-                at = row.get("at") if isinstance(row, dict) else None
-                # A time the clock can show; anything else was not written by this code.
-                if isinstance(at, (int, float)) and not isinstance(at, bool) \
-                        and (isinstance(at, int) or math.isfinite(at)) and 0 < at < 4_000_000_000:
-                    found.append(row)
+            return self._rows_in(f)
+
+    def _read_last_rows(self) -> list[dict]:
+        """The end of the record, as much of it as holds a snapshot. A record of a week can be 50 MB, and
+        reading all of it took each command 0.8 s."""
+        with open(self.log, "rb") as f:
+            end, block = f.seek(0, os.SEEK_END), 1 << 16
+            while True:
+                f.seek(max(0, end - block))
+                lines = f.read().decode("utf-8", "replace").split("\n")
+                rows = self._rows_in(lines if block >= end else lines[1:])  # the first one is cut
+                if block >= end or self._numbered(rows):
+                    return rows
+                block *= 4
+
+    @staticmethod
+    def _rows_in(lines) -> list[dict]:
+        found = []
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue  # a line cut short by a crash, or one nested too deep, must not end the record
+            at = row.get("at") if isinstance(row, dict) else None
+            # A time the clock can show; anything else was not written by this code.
+            if isinstance(at, (int, float)) and not isinstance(at, bool) \
+                    and (isinstance(at, int) or math.isfinite(at)) and 0 < at < 4_000_000_000:
+                found.append(row)
         return found
 
     def _write_new(self, path: str, lines: list[str], append: bool) -> None:
@@ -1180,7 +1197,7 @@ class Store:
             # Not a snapshot: do not number it. What stood in the way is named here, as a row would.
             more = f" and {len(gone) - 3} more" if len(gone) > 3 else ""
             raise RuntimeError(f"no file could be saved: {', '.join(gone[:3])}{more} left out")
-        previous = self.snapshots()
+        previous = self._numbered(self.rows(read=self._read_last_rows))
         # Git keeps of a file's permissions only whether it can be run: those of the closed files are in the
         # commit's message, and the row says that they are there (`_modes_of`).
         message = json.dumps({"modes": self._closed}, sort_keys=True).encode() if self._closed else b"snapshot"
@@ -1191,9 +1208,14 @@ class Store:
             commit = self.git("-c", "user.name=boxdawn", "-c", "user.email=guard@localhost", "commit-tree", tree,
                               "-F", "-", stdin=message, timeout=left()).decode().strip()
         n = max((r["n"] for r in previous), default=0) + 1
-        if n >= 10 ** 9:
-            raise RuntimeError("the record of snapshots is damaged")  # a row past this would not be listed
-        self.git("update-ref", f"refs/snap/{n}", commit, timeout=left())
+        # Made only where there is none of that number: one there is a higher number further up in the
+        # record, or was left by a clean-up that was stopped.
+        if n >= 10 ** 9 or self.git("update-ref", f"refs/snap/{n}", commit, "0" * len(commit), check=False,
+                                    timeout=left())[0] != 0:
+            n = max((r["n"] for r in self.snapshots()), default=0) + 1
+            if n >= 10 ** 9:
+                raise RuntimeError("the record of snapshots is damaged")  # a row past this would not be listed
+            self.git("update-ref", f"refs/snap/{n}", commit, timeout=left())
         row = {"n": n, "commit": commit, "tree": tree, "seconds": round(time.perf_counter() - started, 3), **why}
         if modes:
             row["modes"] = modes
