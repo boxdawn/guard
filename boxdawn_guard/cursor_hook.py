@@ -193,7 +193,7 @@ def _snapshot(payload: dict, out: dict, room: float) -> None:
         return
     from boxdawn_guard.copilot_hook import RESTORE_END, _quoted
     if _went_on or command.strip() == _list_line(project) or re.fullmatch(
-            re.escape(_list_line()) + r" restore [0-9]+ " + re.escape(_quoted(project)) + RESTORE_END, command.strip()):
+            re.escape(_list_line()) + r" restore p?[0-9]+ " + re.escape(_quoted(project)) + RESTORE_END, command.strip()):
         return  # this hook's own lines, letter for letter but for the names after `--`: the list changes nothing, going back takes its own
     os.environ["CLAUDE_PROJECT_DIR"] = project  # `undo.project_of` reads it first
     said ={"permissionDecision": "ask"} if out.get("permission") == "ask" else None
@@ -240,7 +240,7 @@ def undo_main(argv: list[str]) -> int:
         sys.stdout.reconfigure(errors="backslashreplace")
     _as_guard()
     os.environ.pop("CLAUDE_PROJECT_DIR", None)
-    if argv[:1] == ["restore"] and len(argv) > 1 and argv[1].isdigit():
+    if argv[:1] == ["restore"] and len(argv) > 1 and re.fullmatch(r"[pP]?[0-9]+", argv[1]):
         # Through here, not `undo restore`: the plugin's folder holds every host's manifest, so the program
         # cannot tell from where it is whose data folder to read (`undo._cli`), and the line sets no variable.
         from boxdawn_guard import undo

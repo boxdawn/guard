@@ -1789,9 +1789,9 @@ def _left_out(row: dict) -> str:
 def _restore_words(argv: list[str]) -> tuple[int | str, str, bool, list[str] | None] | None:
     """The number (`p3`: what `undo_first` holds), the project, `--all` and the names after `--` of an `undo
     restore` line; None if it is not one."""
-    if argv[:2] != ["undo", "restore"] or not re.fullmatch(r"[0-9]+", "".join(argv[2:3])):
+    if argv[:2] != ["undo", "restore"] or not re.fullmatch(r"[0-9]+|[pP][0-9]{1,9}", "".join(argv[2:3])):
         return None
-    number = int(argv[2])
+    number = argv[2].lower() if argv[2][0] in "pP" else int(argv[2])
     rest = argv[3:]
     project = rest.pop(0) if rest and rest[0] not in ("--all", "--") else os.getcwd()
     if not rest or rest == ["--all"]:
@@ -1893,6 +1893,8 @@ def _cli(argv: list[str]) -> int:
         if sys.platform not in SUPPORTED:
             print("boxdawn guard undo: not supported on this system yet", file=sys.stderr)
             return 1
+        if isinstance(number, str):
+            return undo_first.cli(store, int(number[1:]), everything, only)
         try:
             known = store.snapshots(wait=1.0)
         except OSError as exc:

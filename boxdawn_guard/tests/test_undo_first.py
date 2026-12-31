@@ -1,0 +1,350 @@
+"""`undo_first`: what a command is about to lose is held before it, where no snapshot may be ready."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+from boxdawn_guard import command_hook, undo, undo_first
+from boxdawn_guard.tests.test_undo import _payload, _store, _write, project  # noqa: F401 - `project` is a fixture
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+
+
+def _data():
+    return os.environ["CLAUDE_PLUGIN_DATA"]
+
+
+def _hook(project, command, tool="Bash"):
+    """The hook's own way: judged, then the snapshot. The row the record has of it."""
+    payload = {**_payload(project, command), "tool_name": tool}
+    out = command_hook.decide(payload)
+    command_hook._snapshot_before(payload, out)
+    return _store(project).rows()[-1], out
+
+
+@pytest.fixture
+def busy(project, monkeypatch):
+    """Another snapshot is being taken all the while."""
+    monkeypatch.setattr(undo, "HOOK_BUDGET", 0.4)
+    other = _store(project)
+    assert other.acquire()
+    yield other
+    other.release()
+
+
+def _undo(project, *words, capsys):
+    code = undo._cli(["undo", *words[:2], project, *words[2:]])
+    said = capsys.readouterr()
+    return code, said.out + said.err
+
+
+def _text(project, rel):
+    with open(os.path.join(project, rel), "rb") as f:
+        return f.read()
+
+
+def test_a_folder_deleted_while_another_snapshot_is_taken_comes_back(project, busy, capsys):
+    for i in range(30):
+        _write(project, f"notes/d{i % 3}/f{i}", b"%d" % i)
+    _write(project, "other.txt", b"kept")
+    row, _ = _hook(project, "rm -rf notes")
+    assert row["unprotected"].startswith("another snapshot") and row["p"] == 1 and row["held"] == 30
+    shutil.rmtree(os.path.join(project, "notes"))
+    _write(project, "other.txt", b"changed by a person")
+    code, said = _undo(project, "restore", "p1", capsys=capsys)
+    assert code == 0 and "30 of the 30 files held as p1" in said
+    assert all(_text(project, f"notes/d{i % 3}/f{i}") == b"%d" % i for i in range(30))
+    assert _text(project, "other.txt") == b"changed by a person"
+
+
+def test_the_first_command_of_a_project_too_large_to_be_ready(project, monkeypatch, capsys):
+    monkeypatch.setattr(undo, "start_in_background", lambda *a: None)
+
+    def slow(self, why, budget=None, empty_ok=False):
+        raise subprocess.TimeoutExpired("snapshot", budget)
+    monkeypatch.setattr(undo.Store, "snapshot", slow)
+    _write(project, "a.txt", b"a")
+    row, _ = _hook(project, "rm a.txt")
+    assert "finishing in the background" in row["unprotected"] and row["held"] == 1
+    os.remove(os.path.join(project, "a.txt"))
+    assert _undo(project, "restore", "p1", capsys=capsys)[0] == 0 and _text(project, "a.txt") == b"a"
+
+
+def test_nothing_is_held_where_the_snapshot_should_be_ready(project):
+    _write(project, "a.txt", b"a")
+    assert _hook(project, "echo one")[0]["n"] == 1
+    row, _ = _hook(project, "rm a.txt")
+    assert row["n"] == 2 and "p" not in row and undo_first._numbers(_store(project)) == []
+
+
+def test_what_was_held_goes_when_the_snapshot_was_ready_after_all(project):
+    _write(project, "a.txt", b"a")
+    row, _ = _hook(project, "rm a.txt")  # the first: there was none to go by
+    at = undo_first.folder(_store(project))
+    assert row["n"] == 1 and "p" not in row and os.listdir(os.path.join(at, "1")) == []
+
+
+def test_a_command_that_names_nothing_to_lose_holds_nothing(project, busy):
+    _write(project, "a.txt", b"a")
+    for line in ("cat a.txt", "python x.py", "rm not-there.txt", "echo x > new.txt"):
+        assert "p" not in _hook(project, line)[0], line
+
+
+@pytest.mark.parametrize("link", [True, False])
+@pytest.mark.parametrize("line, lost", [("echo new > f", "f"), ("cp g f", "f"), ("mv g f", "f"), ("mv g d", "d/g"),
+                                        ("sed -i s/old/new/ f", "f"), ("find . -name f -delete", "f")])
+def test_each_way_of_losing_a_file(project, busy, monkeypatch, capsys, line, lost, link):
+    if not link:
+        def no(*a, **k):
+            raise OSError("another disk")
+        monkeypatch.setattr(os, "link", no)
+    for rel in ("f", "g", "d/g"):
+        _write(project, rel, b"old " + rel.encode())
+    row, _ = _hook(project, line)
+    assert row["held"] >= 1
+    with open(os.path.join(project, lost), "r+b") as f:  # written into, the worst for a second name
+        f.write(b"new content")
+    code, said = _undo(project, "restore", "p1", "--all", capsys=capsys)
+    assert code == 0 and _text(project, lost) == b"old " + lost.encode(), said
+    assert "What stood in their place is held as p2" in said
+    assert _undo(project, "restore", "p2", "--all", capsys=capsys)[0] == 0
+    assert _text(project, lost) == b"new content"
+
+
+def test_a_second_name_written_through_is_never_put_back(project, busy, monkeypatch, capsys):
+    """Only the second name is there, and a program wrote into the file before it was deleted."""
+    monkeypatch.setattr(undo_first, "_read", lambda full, st: None)
+    _write(project, "f", b"old")
+    assert _hook(project, ": > f; rm f")[0]["held"] == 1
+    with open(os.path.join(project, "f"), "r+b") as f:
+        f.write(b"\0\0\0\0")
+    os.remove(os.path.join(project, "f"))
+    code, said = _undo(project, "restore", "p1", capsys=capsys)
+    assert code == 1 and "not certain" in said and not os.path.exists(os.path.join(project, "f"))
+
+
+def test_held_bytes_that_are_damaged_are_never_put_back(project, busy, monkeypatch, capsys):
+    monkeypatch.setattr(os, "link", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    _write(project, "f", b"old")
+    _hook(project, "rm f")
+    os.remove(os.path.join(project, "f"))
+    with open(os.path.join(undo_first.folder(_store(project)), "1", "data"), "wb") as f:
+        f.write(b"\0\0\0")
+    assert _undo(project, "restore", "p1", capsys=capsys)[0] == 1 and not os.path.exists(os.path.join(project, "f"))
+
+
+def test_a_file_that_is_there_again_is_left_without_all(project, busy, capsys):
+    _write(project, "f", b"old")
+    _hook(project, "rm f")
+    os.remove(os.path.join(project, "f"))
+    _write(project, "f", b"made anew")
+    code, said = _undo(project, "restore", "p1", capsys=capsys)
+    assert code == 1 and "something else is there now: f" in said and _text(project, "f") == b"made anew"
+    assert _undo(project, "restore", "p1", "--", "f", capsys=capsys)[0] == 0 and _text(project, "f") == b"old"
+
+
+def test_what_is_put_back_is_a_file_of_its_own(project, busy, monkeypatch, capsys):
+    monkeypatch.setattr(undo_first, "_read", lambda full, st, real=undo_first._read:
+                        None if threading.current_thread() is not threading.main_thread() else real(full, st))
+    _write(project, "f", b"old")
+    _hook(project, "rm f")
+    os.remove(os.path.join(project, "f"))
+    assert _undo(project, "restore", "p1", capsys=capsys)[0] == 0
+    with open(os.path.join(project, "f"), "r+b") as f:
+        f.write(b"later")
+    os.remove(os.path.join(project, "f"))
+    assert _undo(project, "restore", "p1", capsys=capsys)[0] == 0 and _text(project, "f") == b"old"
+
+
+def test_folders_a_snapshot_leaves_out_are_left_out_here(project, busy):
+    subprocess.run(["git", "init", "-q", project], check=True)
+    _write(project, ".gitignore", b"dist/\n")
+    for rel in ("node_modules/a/x.js", "dist/x.js", "inner/.git/HEAD", "inner/x", "src/x", "bin/x"):
+        _write(project, rel, b"x")
+    row, _ = _hook(project, "rm -rf node_modules dist inner src bin .git/hooks")
+    held = undo_first._names(_store(project), row["p"])["files"]
+    assert set(held) == {"src/x", "src/app.py", "bin/x"}
+
+
+def test_nothing_outside_the_project_is_held(project, busy, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x").write_bytes(b"x")
+    found = undo_first._Finder(_store(project), time.perf_counter() + 5)
+    found.look([(str(outside / "x"), "gone", None), (os.path.join(project, "..", "outside"), "gone", None)])
+    if os.name != "nt":
+        os.symlink(outside, os.path.join(project, "way"))
+        found.look([(os.path.join(project, "way", "x"), "gone", None)])
+    assert not found.files
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links and modes")
+def test_links_and_modes_come_back(project, busy, capsys):
+    _write(project, "t/run.sh", b"#!/bin/sh\n")
+    _write(project, "t/.env", b"k")
+    os.chmod(os.path.join(project, "t/run.sh"), 0o755)
+    os.chmod(os.path.join(project, "t/.env"), 0o600)
+    os.symlink("run.sh", os.path.join(project, "t/link"))
+    os.mkfifo(os.path.join(project, "t/pipe"))
+    _hook(project, "rm -rf t")
+    shutil.rmtree(os.path.join(project, "t"))
+    assert _undo(project, "restore", "p1", capsys=capsys)[0] == 0
+    assert os.readlink(os.path.join(project, "t/link")) == "run.sh"
+    assert [os.stat(os.path.join(project, "t", n)).st_mode & 0o777 for n in ("run.sh", ".env")] == [0o755, 0o600]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the read-only mark of Windows")
+def test_a_read_only_file_keeps_its_mark(project, busy):
+    _write(project, "f", b"old")
+    os.chmod(os.path.join(project, "f"), 0o444)
+    row, _ = _hook(project, "rm -f f")
+    assert row["held"] == 1
+    undo_first.drop(_store(project), row["p"])
+    assert not os.access(os.path.join(project, "f"), os.W_OK)
+    os.chmod(os.path.join(project, "f"), 0o666)
+
+
+# -- the record, the list and the ask ---------------------------------------------------------
+def test_it_does_not_stand_in_for_a_snapshot(project, busy, monkeypatch):
+    """`git checkout -- f` goes without an ask where a snapshot holds what it writes over. What is held is not one."""
+    subprocess.run(["git", "init", "-q", project], check=True)
+    _write(project, "f", b"old")
+    subprocess.run(["git", "-C", project, "add", "f"], check=True)
+    row, out = _hook(project, "git reset --hard; rm f")
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask" and "unprotected" in row
+    assert undo.before_command({**_payload(project, "rm f"), undo.LOSES: [(os.path.join(project, "f"), "gone", None)]},
+                               _data()) is None
+
+
+def test_the_list_says_what_it_is(project, busy, capsys):
+    _write(project, "f", b"old")
+    _hook(project, "rm f $X")
+    _, said = _undo(project, "list", capsys=capsys)
+    line = next(ln for ln in said.splitlines() if ln.lstrip().startswith("p1"))
+    assert "NO SNAPSHOT (another snapshot was still being taken; 1 file this line names to delete or write over is held" in line
+    assert "some are known only when it runs" in line and "before: rm f $X" in line
+
+
+def test_a_number_of_a_snapshot_means_what_it_did(project, capsys):
+    _write(project, "f", b"old")
+    _hook(project, "echo one")
+    os.remove(os.path.join(project, "f"))
+    assert _undo(project, "restore", "1", capsys=capsys)[0] == 0 and _text(project, "f") == b"old"
+    code, said = _undo(project, "restore", "p1", capsys=capsys)
+    assert code == 1 and "nothing is held as p1" in said
+
+
+def test_going_back_to_it_is_asked_about(project, busy):
+    _write(project, "f", b"old")
+    _hook(project, "rm f")
+    line = f'"{_data()}/current/bdxguard.exe" undo restore p1 "{project}"'
+    assert command_hook._UNDO_ONLY.fullmatch(line)
+    out = command_hook.decide(_payload(project, line))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+# -- keeping it small --------------------------------------------------------------------------
+def _hold(project, *rels):
+    n, _, _ = undo_first.hold(_store(project), {rel: (os.lstat(os.path.join(project, rel)), "gone") for rel in rels}, 5)
+    return n
+
+
+def test_a_command_that_did_not_run_leaves_nothing_after_the_next_snapshot(project):
+    _write(project, "f", b"old")
+    n = _hold(project, "f")
+    assert os.stat(os.path.join(project, "f")).st_nlink == 2
+    time.sleep(0.05)
+    assert _hook(project, "echo")[0]["n"] == 1
+    assert os.stat(os.path.join(project, "f")).st_nlink == 1 and undo_first._names(_store(project), n) is None
+
+
+def test_what_was_deleted_stays_and_what_was_not_loses_its_second_name(project, capsys):
+    _write(project, "f", b"old")
+    _write(project, "g", b"old g")
+    n = _hold(project, "f", "g")
+    os.remove(os.path.join(project, "f"))
+    time.sleep(0.05)
+    _hook(project, "echo")
+    assert os.stat(os.path.join(project, "g")).st_nlink == 1
+    assert _undo(project, "restore", f"p{n}", capsys=capsys)[0] == 0 and _text(project, "f") == b"old"
+
+
+def test_a_command_still_waiting_keeps_what_is_held_for_it(project):
+    """Two at the same moment: the snapshot of one began before the other's files were held."""
+    _write(project, "f", b"old")
+    began = time.time()
+    time.sleep(0.05)
+    n = _hold(project, "f")
+    undo_first.tidy(_store(project), began)
+    assert undo_first._names(_store(project), n)
+
+
+def test_old_ones_go_with_the_clean_up_and_count_in_the_size(project, monkeypatch):
+    _write(project, "f", b"x" * 100_000)
+    _hook(project, "echo")
+    store = _store(project)
+    before = store.size()
+    first, second = _hold(project, "f"), _hold(project, "f")
+    assert store.size() >= before + 200_000
+    assert store.acquire()
+    store.prune()
+    assert undo_first._names(store, first) and undo_first._names(store, second)
+    store.prune(now=time.time() + undo.KEEP_SECONDS + 60)
+    store.release()
+    assert undo_first._names(store, first) is None and undo_first._names(store, second) is None
+    assert _hold(project, "f") > second  # a number is not used again
+
+
+def test_a_project_not_used_any_more_loses_them_too(project):
+    _write(project, "f", b"x")
+    _hook(project, "echo")
+    _hold(project, "f")
+    assert undo.clean_stale(_data(), time.time() + undo.FORGET_SECONDS + 60) == 1
+    assert not os.path.exists(undo_first.folder(_store(project)))
+
+
+def test_one_left_half_made_holds_nothing_and_goes_with_time(project):
+    _write(project, "f", b"x")
+    store = _store(project)
+    n, at = undo_first._new_folder(store)
+    os.link(os.path.join(project, "f"), os.path.join(at, "0"))
+    assert undo_first._names(store, n) is None
+    undo_first.drop_old(store, time.time() + undo.KEEP_SECONDS + 60)
+    assert os.stat(os.path.join(project, "f")).st_nlink == 1
+
+
+def test_two_at_once_get_two_numbers(project):
+    store, got = _store(project), []
+    some = [threading.Thread(target=lambda: got.append(undo_first._new_folder(store)[0])) for _ in range(12)]
+    [t.start() for t in some]
+    [t.join() for t in some]
+    assert sorted(got) == list(range(1, 13))
+
+
+# -- in time ------------------------------------------------------------------------------------
+def test_it_stops_when_its_time_is_up_and_says_so(project, monkeypatch):
+    for i in range(400):
+        _write(project, f"n/f{i}", b"x")
+    real = os.link
+
+    def slow(*a, **k):
+        time.sleep(0.01)
+        real(*a, **k)
+    monkeypatch.setattr(os, "link", slow)
+    started = time.perf_counter()
+    said = undo_first.take(_store(project), [(os.path.join(project, "n"), "gone", None)], 0.5)
+    assert time.perf_counter() - started < 2 and 0 < said["held"] < 400
+    assert len(said["missed"]) + said.get("missed_more", 0) + said["held"] == 400
+
+
+def test_a_failure_here_costs_nothing(project, monkeypatch):
+    monkeypatch.setattr(undo_first, "take", lambda *a: 1 / 0)
+    _write(project, "f", b"x")
+    assert _hook(project, "rm f")[0]["n"] == 1

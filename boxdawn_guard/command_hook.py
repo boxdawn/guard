@@ -95,7 +95,7 @@ _BDX = r"""bdxguard(?:\.exe)?"""
 _PROGRAM = (rf"""(?:"(?:{_QUOTED}*[\\/])?{_BDX}"|'(?:{_QUOTED}*[\\/])?{_BDX}'|(?:{_PLAIN}*[\\/])?{_BDX})""")
 _WORD = rf"""(?:{copilot_hook.DOUBLE_WORD}|'[^{copilot_hook.PS_QUOTES}\r\n{{}}]*'|{copilot_hook.BARE_WORD})"""
 _UNDO_ONLY = re.compile(rf"(?i)[ \t]*(?:&[ \t]*)?{_PROGRAM}[ \t]+undo[ \t]+(?:list(?:[ \t]+{_WORD})?|"
-                        rf"restore[ \t]+[0-9]+(?:[ \t]+{_WORD})?(?:[ \t]+(?:--all|--(?:[ \t]+{_WORD})+))?)[ \t]*")
+                        rf"restore[ \t]+p?[0-9]+(?:[ \t]+{_WORD})?(?:[ \t]+(?:--all|--(?:[ \t]+{_WORD})+))?)[ \t]*")
 
 
 def _globs(pattern: str) -> list[str]:

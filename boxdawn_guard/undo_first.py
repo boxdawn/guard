@@ -360,6 +360,100 @@ def drop_all(store) -> None:
         shutil.rmtree(folder(store), ignore_errors=True)
 
 
+# -- putting them back -------------------------------------------------------------------------
+def _content(store, n: int, about: dict) -> bytes | None:
+    """The bytes as they were, or None where that is not certain."""
+    at = os.path.join(folder(store), str(n))
+    try:
+        if "hash" in about:
+            with open(os.path.join(at, "data"), "rb") as f:
+                f.seek(about["at"])
+                data = f.read(about["size"])
+            return data if hashlib.sha256(data).hexdigest() == about["hash"] else None
+        with open(os.path.join(at, about["name"]), "rb") as f:
+            now, data = os.fstat(f.fileno()), f.read()
+        return data if (now.st_size, now.st_mtime_ns, len(data)) == (about["size"], about["time"], about["size"]) else None
+    except (OSError, KeyError):
+        return None
+
+
+def _write(full: str, about: dict, data: bytes | None) -> None:
+    """A new file in the place of what is there: never into it, as it may have a second name."""
+    os.makedirs(undo._long(os.path.dirname(full)), exist_ok=True)
+    new = undo._long(os.path.join(os.path.dirname(full), f".bdx{os.getpid()}-{hashlib.sha256(os.fsencode(full)).hexdigest()[:8]}"))
+    try:
+        if data is None:
+            os.symlink(about["to"], new)
+        else:
+            with open(os.open(new, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600), "wb") as f:
+                f.write(data)
+            os.chmod(new, about["mode"] & 0o777)
+        os.replace(new, undo._long(full))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(new)
+        raise
+
+
+def restore(store, n: int, everything: bool, only: list[str] | None) -> tuple[list[str], list[str], dict[str, str], int | None]:
+    """(put back, already as they were, left as they are and why, the number what was there is held under)."""
+    names = _names(store, n)
+    if names is None:
+        raise LookupError(n)
+    files = names["files"]
+    if only is not None:
+        fold = str.casefold if os.name == "nt" else (lambda p: p)
+        asked = [fold(os.path.relpath(os.path.join(store.project, one), store.project).replace(os.sep, "/")) for one in only]
+        files = {rel: about for rel, about in files.items()
+                 if any(one == "." or fold(rel) == one or fold(rel).startswith(one + "/") for one in asked)}
+    links: dict[str, bool] = {}
+    write, same, left, over = {}, [], {}, {}
+    for rel, about in files.items():
+        full = os.path.join(store.project, rel)
+        data = None if "to" in about else _content(store, n, about)
+        parts = rel.split("/")
+        above = [os.path.join(store.project, *parts[:i]) for i in range(1, len(parts))]
+        try:
+            now = undo._lstat(full)
+            if now is not None and data is not None and stat.S_ISREG(now.st_mode) and now.st_size == len(data) \
+                    and _read(full, now) == data or now is not None and "to" in about \
+                    and stat.S_ISLNK(now.st_mode) and os.readlink(full) == about["to"]:
+                same.append(rel)
+                continue
+        except OSError:
+            left[rel] = "it cannot be looked at"
+            continue
+        if store._link_above(rel, links):
+            left[rel] = "a link stands above it"
+        elif any(os.path.lexists(undo._long(one)) and not undo._is_folder(one) for one in above):
+            left[rel] = "a file now stands where its folder was"
+        elif now is not None and stat.S_ISDIR(now.st_mode):
+            left[rel] = "it is a folder now"
+        elif data is None and "to" not in about:
+            left[rel] = "what was held of it was written into since, so its old content is not certain"
+        elif now is not None and not everything and only is None:
+            left[rel] = undo.LATER
+        else:
+            write[rel] = (full, about, data)
+            if now is not None:
+                over[rel] = (now, "written")
+    present = None
+    if over:  # what is there now, read whole, before anything goes over it
+        present, held, _ = hold(store, over, None, link=False)
+        for rel in over:
+            if rel not in held:
+                left[rel] = "what is there now could not be saved first"
+                del write[rel]
+    back = []
+    for rel, (full, about, data) in write.items():
+        try:
+            _write(full, about, data)
+            back.append(rel)
+        except OSError as exc:
+            left[rel] = f"it could not be written: {type(exc).__name__}"
+    return back, same, left, present
+
+
 def said_in_list(row: dict) -> str:
     """What the list says of the row after its reason."""
     missed = len(row.get("missed") or []) + (row.get("missed_more") or 0)
@@ -368,3 +462,36 @@ def said_in_list(row: dict) -> str:
     more += ["some are known only when it runs"] if row.get("unknown") else []
     return (f"; {row['held']} file{'s' if row['held'] != 1 else ''} this line names to delete or write over "
             f"{'are' if row['held'] != 1 else 'is'} held" + (f" ({', '.join(more)})" if more else ""))
+
+
+def cli(store, n: int, everything: bool, only: list[str] | None) -> int:
+    """`undo restore p<n>`."""
+    try:
+        back, same, left, present = restore(store, n, everything, only)
+    except LookupError:
+        print(f"boxdawn guard undo: nothing is held as p{n} of {undo._shown(store.project)} (any more: what a command "
+              "left in place is in the snapshots after it). Nothing was written.", file=sys.stderr)
+        return 1
+    except Exception as exc:  # noqa: BLE001 - say where things stand instead of a traceback
+        print(f"boxdawn guard undo: stopped ({type(exc).__name__}: {undo._shown(exc)}). Nothing was written.", file=sys.stderr)
+        return 1
+    total = len(back) + len(same) + len(left)
+    if back or same:
+        print(f"{len(back) + len(same)} of the {total} files held as p{n} are as they were before that command. "
+              "Every other file stays as it is.")
+        if back:
+            print(f"  came back: {undo._first(back)}")
+        if present is not None:
+            print(f"  What stood in their place is held as p{present}.")
+    else:
+        print(f"Nothing was put back: p{n} holds {total} {'of the files named' if only else 'files'}.", file=sys.stderr)
+    later = [rel for rel, why in left.items() if why == undo.LATER]
+    if later:
+        print(f"  left as it is, something else is there now: {undo._first(later, undo.NAMED)}. To put these back too, "
+              "add --all to the same line.")
+    others = [(rel, why) for rel, why in left.items() if why != undo.LATER]
+    for rel, why in others[:undo.NAMED]:
+        print(f"  left as it is: {undo._shown(rel)} ({why})")
+    if len(others) > undo.NAMED:
+        print(f"  left as it is: and {len(others) - undo.NAMED} more")
+    return 0 if back or same else 1

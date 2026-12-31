@@ -283,7 +283,7 @@ def _restore_head(data_dir: str, program: str | None = None) -> str:
 
 def _restore_line_pattern(data_dir: str, program: str | None = None) -> re.Pattern:
     """The restore line the note gives, with a number and a project in place."""
-    return re.compile(rf"[ \t]*{re.escape(_restore_head(data_dir, program))}[0-9]+ {_QUOTED_WORD}{RESTORE_END}[ \t]*")
+    return re.compile(rf"[ \t]*{re.escape(_restore_head(data_dir, program))}p?[0-9]+ {_QUOTED_WORD}{RESTORE_END}[ \t]*")
 
 
 def _listed(project: str) -> str:
