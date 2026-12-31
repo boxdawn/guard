@@ -138,6 +138,7 @@ Known limits:
 """
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -1065,13 +1066,13 @@ class Store:
             needs = f", and this one may take {_size(size)}" if size else ""
             raise NoRoom(f"too little room on the disk for a snapshot: {_size(free)} free{needs}")
 
-    def _changed(self, exclude_file: str, left) -> list[str]:
+    def _changed(self, exclude_file: str, left, known: bytes | None = None) -> list[str]:
         """The files that are new, gone, or whose size or a time of theirs is not what the index holds.
         One whose time alone changed is among them, and staging it puts its new time in the index: git's
         `ls-files -m` reads such a file to leave it out, and did so again before every command (measured:
         2,591 files, 1.2 s)."""
         new = self.git("ls-files", "-z", "-o", "-X", exclude_file, "--", ".", timeout=left())
-        known = self._differing(left())
+        known = self._differing(left()) if known is None else known
         return sorted({os.fsdecode(p) for listed in (new, known) for p in listed.split(b"\0") if p})
 
     def _differing(self, timeout: float | None) -> bytes:
@@ -1141,7 +1142,17 @@ class Store:
         os.makedirs(self.root, mode=0o700, exist_ok=True)
         self._room_for(0, empty_ok)
         self._init(left())
-        folders = self._folders_left_out(left)
+        if os.name != "nt":
+            return self._take_with(self._folders_left_out(left), None, started, left, why, empty_ok)
+        # git's look at the files the index holds needs nothing of the walk, so both run at once. Not
+        # elsewhere: a pipe can stand in a folder the walk leaves out, and git must not come to it first.
+        with concurrent.futures.ThreadPoolExecutor(1) as beside:  # its end waits for that git's
+            differing = beside.submit(self._differing, left())
+            folders = self._folders_left_out(left)
+            return self._take_with(folders, differing.result(), started, left, why, empty_ok)
+
+    def _take_with(self, folders: dict[str, str], differing: bytes | None, started: float, left, why: dict,
+                   empty_ok: bool) -> dict:
         exclude_file = os.path.join(self.shadow, "info", "exclude")
         with open(exclude_file, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
             for rel in folders:
@@ -1165,7 +1176,10 @@ class Store:
         if drop:
             self.git("update-index", "--force-remove", "-z", "--stdin",
                      stdin=b"\0".join(map(os.fsencode, drop)), timeout=left())
-        changed = self._changed(exclude_file, left)
+        changed = self._changed(exclude_file, left, differing)
+        if drop:  # `differing` was made while they were still in the index
+            dropped = set(drop)
+            changed = [rel for rel in changed if rel not in dropped]
         sizes = {}  # what the files to be saved can take: each its own and a block
         for i, rel in enumerate(changed):
             if i % 256 == 255:
