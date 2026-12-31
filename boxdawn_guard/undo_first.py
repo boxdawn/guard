@@ -48,6 +48,9 @@ MOST_HELD = 1024 ** 3         # of all commands' together: the oldest go for the
 MOST_READ = 256 * 1024 ** 2   # and what is read of them
 TIDY_SECONDS = 0.2
 HALF_MADE = 600  # seconds after which a folder without its list is one whose hook was stopped
+GONE = {"room": "the disk had too little room", "later": "its room went to the files of later commands",
+        "old": f"it was over {undo.KEEP_SECONDS // 86400} days old", "size": "the copies of this project took too much room",
+        "there": "all of it was still in place when the next snapshot was taken"}  # why what was held is not any more
 _ORDER = {"written": 0, "replaced": 1, "gone": 2, "into": 3}  # read in this order: a second name helps the later ones
 
 
@@ -355,7 +358,7 @@ def _make_way(store, size: int, end: float) -> None:
     for n in held:
         if total <= MOST_HELD or time.perf_counter() > end:
             return
-        drop(store, n, end)
+        drop(store, n, end, "later")
         total -= held[n]
 
 
@@ -366,13 +369,17 @@ def free_room(store, seconds: float = TIDY_SECONDS) -> None:
         try:
             return store._room_for(0, False)
         except undo.NoRoom:
-            drop(store, n, end)
+            drop(store, n, end, "room")
         if time.perf_counter() > end:
             return
 
 
-def drop(store, n: int, end: float | None = None) -> None:
+def drop(store, n: int, end: float | None = None, why: str | None = None) -> None:
+    """`why`: of `GONE`, for the list and a restore, in the name of an empty file beside the folder."""
     at = os.path.join(folder(store), str(n))
+    if why and os.path.lexists(os.path.join(at, "names.json")):
+        with contextlib.suppress(OSError):
+            open(f"{at}.{why}", "w").close()
     # The list first: what is left of a folder without one holds nothing. Its size last: until then it counts.
     rest = sorted(_listed(at), key=lambda name: (name != "names.json", name == "bytes"))
     for name in rest:
@@ -383,6 +390,11 @@ def drop(store, n: int, end: float | None = None) -> None:
     if n != max(_numbers(store), default=0):  # the last number stays taken: a row may name it
         with contextlib.suppress(OSError):
             os.rmdir(at)
+
+
+def _why_gone(store, n: int) -> str:
+    return next((said for why, said in GONE.items() if os.path.lexists(os.path.join(folder(store), f"{n}.{why}"))),
+                "why is not known")
 
 
 def _listed(at: str) -> list[str]:
@@ -421,7 +433,7 @@ def tidy(store, began: float, seconds: float = TIDY_SECONDS) -> None:
             elif "name" in about:
                 still += about["size"]
         if not lost:
-            drop(store, n)
+            drop(store, n, why="there")
         else:
             with contextlib.suppress(OSError):
                 data = os.path.join(at, "data")
@@ -447,8 +459,16 @@ def drop_old(store, now: float, most: int | None = None) -> None:
             made = (_names(store, n) or {}).get("made") or os.path.getmtime(at)
         except OSError:
             continue
-        if now - made > undo.KEEP_SECONDS or most is not None and store.size() > most:
-            drop(store, n)
+        if now - made > undo.KEEP_SECONDS:
+            drop(store, n, why="old")
+        elif most is not None and store.size() > most:
+            drop(store, n, why="size")
+    for name in _listed(folder(store)):
+        if "." in name:  # why one went: for as long as the record may name it
+            with contextlib.suppress(OSError):
+                at = os.path.join(folder(store), name)
+                if now - os.path.getmtime(at) > 2 * undo.KEEP_SECONDS:
+                    os.remove(at)
 
 
 def drop_all(store) -> None:
@@ -563,13 +583,17 @@ def _not_held(row: dict) -> list[str]:
     return more
 
 
-def said_in_list(row: dict) -> str:
+def said_in_list(store, row: dict) -> str:
     """What the list says of the row after its reason."""
     more = _not_held(row)
     if not isinstance(row.get("p"), int):
         return f"; of what this line names to delete or write over nothing is held: {'; '.join(more)}" if more else ""
-    return (f"; {row['held']} file{'s' if row['held'] != 1 else ''} this line names to delete or write over "
-            f"{'are' if row['held'] != 1 else 'is'} held" + (f" ({'; '.join(more)})" if more else ""))
+    one = row["held"] == 1
+    still = os.path.lexists(os.path.join(folder(store), str(row["p"]), "names.json"))
+    if not still:
+        more = [_why_gone(store, row["p"]), *more]
+    return (f"; {row['held']} file{'' if one else 's'} this line names to delete or write over "
+            f"{'is' if one else 'are'} {'' if still else 'no longer '}held" + (f" ({'; '.join(more)})" if more else ""))
 
 
 def cli(store, n: int, everything: bool, only: list[str] | None) -> int:
@@ -581,8 +605,8 @@ def cli(store, n: int, everything: bool, only: list[str] | None) -> int:
             print(f"boxdawn guard undo: the list of what is held as p{n} is damaged, so it is not known which file is which. "
                   "Nothing was written.", file=sys.stderr)
             return 1
-        print(f"boxdawn guard undo: nothing is held as p{n} of {undo._shown(store.project)} (any more: what a command "
-              "left in place is in the snapshots after it). Nothing was written.", file=sys.stderr)
+        print(f"boxdawn guard undo: nothing is held as p{n} of {undo._shown(store.project)}. If something was, it is no "
+              f"longer: {_why_gone(store, n)}. Nothing was written.", file=sys.stderr)
         return 1
     except Exception as exc:  # noqa: BLE001 - say where things stand instead of a traceback
         print(f"boxdawn guard undo: stopped ({type(exc).__name__}: {undo._shown(exc)}). Nothing was written.", file=sys.stderr)
@@ -606,6 +630,7 @@ def cli(store, n: int, everything: bool, only: list[str] | None) -> int:
         print(f"  left as it is: {undo._shown(rel)} ({why})")
     if len(others) > undo.NAMED:
         print(f"  left as it is: and {len(others) - undo.NAMED} more")
+    print("  Held is only what the command's line names: what a program it ran deleted or changed by itself is not.")
     if more := _not_held(_names(store, n) or {}):
         print(f"  Of what that command named, not held here: {'; '.join(more)}")
     return 0 if back or same else 1

@@ -477,3 +477,59 @@ def test_a_file_git_is_given_by_name_is_held(project, busy, line):
     _write(project, "a.txt", b"a")
     row, _ = _hook(project, line)
     assert row["held"] == 1 and "unknown" not in row
+
+
+# -- what is no longer held -------------------------------------------------------------------------
+def _no_longer(project, capsys, n=1):
+    """What the list and a restore say of it."""
+    listed = next(line for line in _undo(project, "list", capsys=capsys)[1].splitlines() if line.lstrip().startswith(f"p{n} "))
+    code, said = _undo(project, "restore", f"p{n}", capsys=capsys)
+    assert code == 1 and "is held)" not in listed and "are held)" not in listed, listed
+    return listed, said
+
+
+def _held_and_deleted(project, name="a.txt"):
+    _write(project, name, b"x" * 2000)
+    row, _ = _hook(project, f"rm {name}")
+    os.remove(os.path.join(project, name))
+    return row["p"]
+
+
+@pytest.mark.parametrize("why", ["room", "later", "old", "size", None])
+def test_the_list_and_a_restore_say_why_it_is_no_longer_held(project, busy, monkeypatch, capsys, why):
+    n = _held_and_deleted(project)
+    assert "write over is held)" in _undo(project, "list", capsys=capsys)[1]
+    store = _store(project)
+    if why == "room":
+        with monkeypatch.context() as low:
+            _free(low, 2 ** 20)
+            undo_first.free_room(store)
+    elif why == "later":
+        monkeypatch.setattr(undo_first, "MOST_HELD", 5000)
+        _held_and_deleted(project, "b.txt")  # each counts twice: its second name, and its bytes
+    elif why == "old":
+        undo_first.drop_old(store, time.time() + undo.KEEP_SECONDS + 60)
+    elif why == "size":
+        undo_first.drop_old(store, time.time(), most=1)
+    else:
+        shutil.rmtree(os.path.join(undo_first.folder(store), str(n)))
+    for said in _no_longer(project, capsys, n):
+        assert "no longer" in said and undo_first.GONE.get(why, "why is not known") in said and "still in place" not in said, said
+
+
+def test_only_what_was_still_in_place_is_said_to_be_in_a_snapshot(project, busy, capsys):
+    _write(project, "a.txt", b"a")
+    _hook(project, "rm a.txt")  # it did not run
+    undo_first.tidy(_store(project), time.time() + 1)
+    for said in _no_longer(project, capsys):
+        assert "all of it was still in place when the next snapshot was taken" in said, said
+
+
+def test_why_one_went_is_forgotten_after_the_record_has_forgotten_it(project, busy):
+    n = _held_and_deleted(project)
+    store = _store(project)
+    undo_first.drop(store, n, why="room")
+    undo_first.drop_old(store, time.time() + undo.KEEP_SECONDS)
+    assert undo_first._why_gone(store, n) == undo_first.GONE["room"]
+    undo_first.drop_old(store, time.time() + 2 * undo.KEEP_SECONDS + 60)
+    assert undo_first._why_gone(store, n) == "why is not known"

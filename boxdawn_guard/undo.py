@@ -1977,7 +1977,7 @@ def _cli(argv: list[str]) -> int:
             elif "unprotected" in r:
                 first = r if isinstance(r.get("p"), int) and isinstance(r.get("held"), int) else None
                 print(f"{'p' + str(r['p']) if first else '-':>4}  {when}  NO SNAPSHOT ({_shown(r['unprotected'])}"
-                      f"{undo_first.said_in_list(r)}) {what}")
+                      f"{undo_first.said_in_list(store, r)}) {what}")
         _elsewhere(store.project, data_dir)
         return 0
     asked = _restore_words(argv)
