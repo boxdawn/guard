@@ -36,7 +36,7 @@ class Machine:
         put(self.root / "hooks/hooks.json", (REPO / "plugin/hooks/hooks.json").read_text("utf-8"))
         put(self.data / "current/bdxguard.exe", "x")
         put(self.data / "current/VERSION", "0.4.59\n")
-        self.lists = [{"id": ID, "version": "0.4.59", "enabled": True, "installPath": str(self.root)}]
+        self.lists = [{"id": ID, "version": "0.4.59", "enabled": True, "scope": "user", "installPath": str(self.root)}]
         self.why_not = None
 
     def settings(self, **more):
@@ -193,7 +193,39 @@ def test_when_it_last_ran(machine):
 
 def test_the_version_in_place_is_another(machine):
     machine.lists[0]["version"] = "0.4.60"
-    assert "Version: 0.4.60 (0.4.59 is in place now; the next session opened puts this one there)" in machine.says()
+    assert "Version: 0.4.60 (the program in place now is 0.4.59)\n" in machine.says()
+    machine.lists.append({**machine.lists[0], "version": "0.4.59", "scope": "project", "projectPath": str(machine.project)})
+    assert machine.answer() == "ON"  # either is the guard
+    assert "Version: 0.4.59, 0.4.60 (the program in place now is 0.4.59)\n" in machine.says()
+
+
+@pytest.mark.parametrize("scope", ["project", "local"])
+def test_installed_for_one_project(machine, tmp_path, scope):
+    """Turned on by this project's settings and installed for another only, it is listed as on and was not loaded."""
+    machine.lists[0].update(scope=scope, projectPath=str(machine.project))
+    assert machine.answer() == "ON"
+    machine.lists[0]["projectPath"] = str(tmp_path / "other")
+    text = machine.says()
+    assert text.startswith("Boxdawn guard: CANNOT TELL ") and str(tmp_path / "other") in text and "`--scope user`" in text
+    machine.lists[0]["enabled"] = False
+    assert machine.answer() == "OFF"
+    # What is installed for another project is not looked at where it is installed for this one too.
+    machine.lists = [{**machine.lists[0], "enabled": True, "installPath": str(tmp_path / "gone"), "version": "0.4.1"},
+                     {**machine.lists[0], "enabled": True, "scope": "user"}]
+    assert machine.answer() == "ON" and "Version: 0.4.59\n" in machine.says()
+
+
+def test_a_row_that_does_not_say_whom_it_is_installed_for(machine):
+    del machine.lists[0]["scope"]
+    assert machine.answer() == "CANNOT TELL"
+
+
+def test_on_from_two_marketplaces(machine):
+    machine.lists.append({**machine.lists[0], "id": "boxdawn-guard@other"})
+    text = machine.says()
+    assert text.startswith("Boxdawn guard: CANNOT TELL ") and "(boxdawn-guard@boxdawn, boxdawn-guard@other)" in text
+    machine.lists[1]["enabled"] = False
+    assert machine.answer() == "ON"
 
 
 def test_in_korean_when_the_plugin_is_set_to_it(machine):

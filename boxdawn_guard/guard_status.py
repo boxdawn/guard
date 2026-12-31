@@ -2,8 +2,9 @@
 
 It is typed in a terminal as well as by the plugin's skill, so that it works where the plugin is not loaded,
 and it asks no hook. Claude Code itself is asked (`claude plugin list --json`): what it answers takes in the
-settings files it left out for a wrong value. It does not take in what turns hooks off, bare mode, or hook
-lines that cannot be read (measured: 2.1.355, Windows, `-p`), so those are looked at here.
+settings files it left out for a wrong value. It does not take in what turns hooks off, bare mode, hook
+lines that cannot be read, or that the plugin is installed for another project only: turned on in this one's
+settings it is listed as on and is not loaded (measured: 2.1.355, Windows, `-p`). Those are looked at here.
 
 ON is said only when all of it was read and nothing speaks against it; what was not read, or two files that
 say different things, is CANNOT TELL. A session that is open is never spoken of but by the call record.
@@ -61,6 +62,13 @@ _WHY = {
     "managed": ("an organization's settings ({}) can keep this hook from running. `/status` in Claude Code names the ones in "
                 "force.",
                 "회사 설정 ({}) 이 이 훅을 막을 수 있습니다. 쓰이는 설정은 Claude Code 의 `/status` 가 보여 줍니다."),
+    "elsewhere": ("the plugin is turned on here, but it is installed for another project only ({}). Claude Code may not load it "
+                  "until it is installed for this one, or for you (`--scope user`).",
+                  "여기서 플러그인을 켜 두었지만 다른 프로젝트에만 깔려 있습니다 ({}). 이 프로젝트나 사용자 전체 (`--scope user`) 에 깔기 "
+                  "전에는 Claude Code 가 싣지 않을 수 있습니다."),
+    "two_markets": ("the plugin is on from more than one marketplace ({}), and which one Claude Code loads cannot be told from "
+                    "here. Leave one of them on.",
+                    "플러그인이 마켓플레이스 둘 이상에서 켜져 있어 ({}) 어느 것이 실리는지 알 수 없습니다. 하나만 켜 두세요."),
     "hook_lines": ("the plugin's hook lines could not be read, or the guard's is not among them ({}). Installing the plugin "
                    "again puts them back.",
                    "플러그인의 훅 줄을 읽지 못했거나 가드의 줄이 없습니다 ({}). 플러그인을 다시 깔면 제자리로 돌아옵니다."),
@@ -152,6 +160,13 @@ def _has_hook_line(root: str) -> bool:
         for group, hook in policy_managed._pre_tool_use(lines))
 
 
+def _here(ours, folder: str) -> list:
+    """Of what is listed, what is installed for this folder or for every one."""
+    def same(path) -> bool:
+        return isinstance(path, str) and os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(folder))
+    return [p for p in ours or () if p.get("scope") in ("user", "managed") or same(p.get("projectPath"))]
+
+
 def _judge(folder: str, env, home: str, platform: str, ours, why_not):
     """(the answer, why, what the reason names)."""
     person = settings_file(env, home)
@@ -208,15 +223,18 @@ def _judge(folder: str, env, home: str, platform: str, ours, why_not):
             return UNKNOWN, "unread", (place,)
         if value.get("disableAllHooks") or value.get("allowManagedHooksOnly"):
             return UNKNOWN, "managed", (place,)
-    for plugin in ours:
-        if plugin.get("enabled") is not True:
-            continue
+    on = [p for p in _here(ours, folder) if p.get("enabled") is True]
+    if not on:
+        return UNKNOWN, "elsewhere", (str(next(p for p in ours if p.get("enabled") is True).get("projectPath")),)
+    markets = {p["id"] for p in on}
+    if len(markets) > 1:
+        return UNKNOWN, "two_markets", (", ".join(sorted(markets)),)
+    for plugin in on:
         root = str(plugin.get("installPath") or "")
         if not _has_hook_line(root):
             return UNKNOWN, "hook_lines", (os.path.join(root, "hooks", "hooks.json"),)
-        program = os.path.join(_data_of(plugin), "current", "bdxguard.exe")
-        if not os.path.isfile(program):
-            return UNKNOWN, "no_program", (program,)
+        if not os.path.isfile(_program(plugin)):
+            return UNKNOWN, "no_program", (_program(plugin),)
     return ON, "on", ()
 
 
@@ -226,6 +244,10 @@ def _data_of(plugin: dict) -> str:
     for _ in range(4):
         plugins = os.path.dirname(plugins)
     return os.path.join(plugins, "data", plugin["id"].replace("@", "-"))
+
+
+def _program(plugin: dict) -> str:
+    return os.path.join(_data_of(plugin), "current", "bdxguard.exe")
 
 
 def _last_call(data_dir: str | None) -> float | None:
@@ -267,7 +289,9 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
     ko = _korean(env)
     names = [name[ko] if isinstance(name, tuple) else _plain(name) for name in names]
 
-    on = next((p for p in ours or () if p.get("enabled") is True), (ours or [None])[0])
+    rows = _here(ours, folder)
+    rows = [p for p in rows if p.get("enabled") is True] or rows or ours or []
+    on = next((p for p in rows if os.path.isfile(_program(p))), rows[0] if rows else None)
     data_dir = _data_of(on) if on else env.get("CLAUDE_PLUGIN_DATA")
     if not data_dir and getattr(sys, "frozen", False):  # <data>/current/bdxguard.exe
         data_dir = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))
@@ -277,12 +301,12 @@ def cli(argv: list[str], *, env=None, home: str | None = None, platform: str | N
         if left_out:
             lines.append("  " + left_out.strip())
     placed = _version(os.path.join(data_dir, "current")) if data_dir else None
-    listed = _plain(str(on.get("version")), 20) if on else None
+    # With one for the user and one for the project, which of the two is loaded cannot be told from the list.
+    listed = ", ".join(sorted({_plain(str(p.get("version")), 20) for p in rows}))
     if placed or listed:
         lines.append(("  판: " if ko else "  Version: ") + str(listed or placed))
-        if answer == ON and placed and listed and placed != listed:
-            lines[-1] += (f" (지금 놓인 것은 {placed}, 다음에 여는 세션이 바꿉니다)" if ko else
-                          f" ({placed} is in place now; the next session opened puts this one there)")
+        if placed and listed and placed != listed:
+            lines[-1] += f" (지금 놓인 프로그램은 {placed})" if ko else f" (the program in place now is {placed})"
     last = _last_call(data_dir)
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last)) if last is not None else None
     if data_dir and call_log.is_off(data_dir):
