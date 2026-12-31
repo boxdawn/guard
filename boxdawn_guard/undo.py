@@ -115,10 +115,14 @@ Known limits:
   holding the target).
 - A command can wait for the record up to `LOG_WAIT` seconds more than
   `HOOK_BUDGET`, when another process is writing or holding it at that moment.
-- Snapshots older than `KEEP_SECONDS` are dropped at session start only (a
-  long session keeps what it takes, past the limits too), per project, and the
-  oldest ones while the store takes more than `MAX_STORE_BYTES` (measured as
-  it lies on disk, before git packs it); the newest always stays.
+- Snapshots older than `KEEP_SECONDS` are dropped once a day, per project: when
+  a session starts, or, where none has for two days, after a snapshot finished in
+  the background. So one can stay for a day or two more. The oldest ones go
+  while the store takes more than `MAX_STORE_BYTES` (measured as it lies on
+  disk, before git packs it), looked at after each snapshot taken in the
+  background; the newest always stays. While the clean-up runs (measured: 11 to
+  19 s in a store of 900 MB) commands go on without a snapshot, and the list
+  says so.
 - A project with tens of thousands of folders: finding the folders to leave
   out takes longer than a command may wait, so commands there are covered by
   the snapshots taken in the background only, and the list says so.
@@ -173,6 +177,7 @@ def _virtual_environment(entries) -> bool:
 MAX_FILE_BYTES = 50 * 1024 * 1024
 KEEP_SECONDS = 7 * 24 * 3600
 MAX_STORE_BYTES = 2 * 1024 ** 3
+CLEAN_SECONDS = 24 * 3600  # between two clean-ups of a store: each can hold its lock for 10 to 20 seconds
 HOOK_BUDGET = 3.0        # seconds the snapshot itself may take; the hook around it adds up to a second
 BACKGROUND_BUDGET = 1800.0  # seconds a snapshot in the background, or one git of a restore or the clean-up, may take
 LOG_WAIT = 2.0           # seconds a row waits for another writer of the record
@@ -1394,6 +1399,21 @@ class Store:
         if os.path.isdir(self.shadow):
             self.git("prune", "--expire=now", timeout=BACKGROUND_BUDGET)
 
+    def clean(self, late: bool) -> str:
+        """`prune`, where it is due. `late`: a command has just gone on and others follow it, so the start
+        of a session, when mostly none does, is left the first chance."""
+        stamp = os.path.join(self.shadow, "cleaned")
+        try:
+            since = time.time() - os.path.getmtime(stamp)
+        except OSError:
+            since = math.inf
+        if 0 <= since < CLEAN_SECONDS * (2 if late else 1) and self.size() <= MAX_STORE_BYTES:
+            return "not cleaned up again yet"
+        dropped = self.prune()
+        with open(stamp, "w"):
+            pass
+        return f"{dropped} old dropped"
+
     def prune(self, now: float | None = None) -> int:
         """Drops snapshots older than `KEEP_SECONDS`, then the oldest until the store
         fits `MAX_STORE_BYTES`. The newest one always stays. The caller holds the lock.
@@ -1615,7 +1635,7 @@ def start(project: str, data_dir: str, note: str = "session start", late_for: st
                     store.prune()
                 raise
             try:
-                cleaned = f"{store.prune()} old dropped"
+                cleaned = store.clean(late_for is not None)
             except Exception as exc:  # noqa: BLE001 - the snapshot is taken; the clean-up is tried next time
                 cleaned = f"clean-up left for next time ({type(exc).__name__})"
             return f"snapshot {row['n']} in {row['seconds']}s, {cleaned}"
