@@ -1065,9 +1065,19 @@ class Store:
             needs = f", and this one may take {_size(size)}" if size else ""
             raise NoRoom(f"too little room on the disk for a snapshot: {_size(free)} free{needs}")
 
-    def _changed(self, exclude_file: str, timeout: float | None) -> list[str]:
-        listed = self.git("ls-files", "-z", "-m", "-o", "-d", "-X", exclude_file, "--", ".", timeout=timeout)
-        return sorted({os.fsdecode(p) for p in listed.split(b"\0") if p})
+    def _changed(self, exclude_file: str, left) -> list[str]:
+        """The files that are new, gone, or whose size or a time of theirs is not what the index holds.
+        One whose time alone changed is among them, and staging it puts its new time in the index: git's
+        `ls-files -m` reads such a file to leave it out, and did so again before every command (measured:
+        2,591 files, 1.2 s)."""
+        new = self.git("ls-files", "-z", "-o", "-X", exclude_file, "--", ".", timeout=left())
+        known = self._differing(left())
+        return sorted({os.fsdecode(p) for listed in (new, known) for p in listed.split(b"\0") if p})
+
+    def _differing(self, timeout: float | None) -> bytes:
+        # Not from what a folder's listing says of its files (`core.fscache`): Windows can be late there.
+        return self.git("-c", "core.preloadIndex=true", "-c", "core.fscache=false", "diff-files", "-z", "--name-only",
+                        timeout=timeout)
 
     def _add(self, paths: list[str], exclude_file: str, left) -> list[str]:
         """Stages `paths`; returns the ones git could not take. One path git cannot even
@@ -1099,7 +1109,7 @@ class Store:
             return self._add(paths[:half], exclude_file, left) + self._add(paths[half:], exclude_file, left)
         if len(paths) == 1:
             return paths
-        still = set(self._changed(exclude_file, left()))  # these were skipped one by one
+        still = set(self._changed(exclude_file, left))  # these were skipped one by one
         return [rel for rel in paths if rel in still or rel in gone]
 
     def snapshot(self, why: dict, budget: float | None = None, empty_ok: bool = False) -> dict:
@@ -1155,8 +1165,8 @@ class Store:
         if drop:
             self.git("update-index", "--force-remove", "-z", "--stdin",
                      stdin=b"\0".join(map(os.fsencode, drop)), timeout=left())
-        changed = self._changed(exclude_file, left())
-        size = 0  # what the files to be saved can take: each its own and a block
+        changed = self._changed(exclude_file, left)
+        sizes = {}  # what the files to be saved can take: each its own and a block
         for i, rel in enumerate(changed):
             if i % 256 == 255:
                 left()
@@ -1180,9 +1190,13 @@ class Store:
                 too_big.append(rel)
             else:
                 add.append(rel)
-                size += st.st_size + 4096
+                sizes[rel] = st.st_size + 4096
         if add:
-            self._room_for(size, empty_ok)
+            try:
+                self._room_for(sum(sizes.values()), empty_ok)
+            except NoRoom:  # without those whose time alone changed, which take none
+                really = {os.fsdecode(p) for p in self.git("ls-files", "-z", "-m", "-d", timeout=left()).split(b"\0")}
+                self._room_for(sum(size for rel, size in sizes.items() if rel in really or rel not in self._known), empty_ok)
             # Files git could not take are named; the rest of the project is still in the snapshot.
             # (Files another program holds open, as in `.vs/`, are refused on every snapshot.)
             unreadable += self._add(add, exclude_file, left)
