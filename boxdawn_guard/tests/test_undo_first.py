@@ -11,7 +11,9 @@ import time
 
 import pytest
 
-from boxdawn_guard import command_hook, opencode_hook, undo, undo_first
+from boxdawn_guard import command_guard, command_hook, opencode_hook, undo, undo_first
+from boxdawn_guard.command_rules_source import default_command_rules
+from boxdawn_guard.powershell_guard import evaluate_powershell
 from boxdawn_guard.tests.test_undo import _payload, _store, _write, project  # noqa: F401 - `project` is a fixture
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -759,3 +761,46 @@ def test_old_snapshots_go_before_what_is_held(project, monkeypatch):
     store.prune()
     store.release()
     assert undo_first._names(store, 1) is None and len(store.snapshots()) == 1
+
+
+def _noted(line, cwd, judge=command_guard.evaluate, noted=True):
+    """What the line names to lose, its verdict, and the seconds of this thread's own work it took."""
+    notes = [] if noted else None
+    token = command_guard.LOSES.set(notes)
+    try:
+        began = time.thread_time()
+        verdict = judge(line, cwd=cwd, home=cwd, rules=default_command_rules(), started=time.monotonic() + 600)
+        return notes, verdict, time.thread_time() - began
+    finally:
+        command_guard.LOSES.reset(token)
+
+
+def test_noting_what_a_long_line_names_takes_no_time_of_its_own(tmp_path, monkeypatch):
+    """Each name used to have the whole line searched: 1,500 names were asked about as a line that takes too long."""
+    def line(n):
+        return "rm " + " ".join(f"src/components/part{i}/index_file_{i}.tsx" for i in range(n))
+
+    searched, search = [], command_guard.re.search
+    monkeypatch.setattr(command_guard.re, "search", lambda pattern, text, flags=0: (
+        searched.append(len(text)) if "GLOBIGNORE" in str(pattern) else None, search(pattern, text, flags))[1])
+    notes, verdict, _ = _noted(line(1500), str(tmp_path))
+    assert len(notes) == 1500 and verdict.decision is None
+    assert 0 < sum(searched) <= 4 * len(line(1500))
+    monkeypatch.undo()
+    with_notes, without = (min(_noted(line(600), str(tmp_path), noted=noted)[2] for _ in range(3)) for noted in (True, False))
+    assert with_notes < 1.7 * without + 0.1  # 2.5 times it before
+
+
+def test_a_line_that_goes_into_the_same_bracketed_folder_again_and_again_names_a_file_once_for_each(tmp_path):
+    notes, _, _ = _noted("cd 'a[1]'; " * 300 + "rm x", str(tmp_path))
+    assert 0 < len(notes) <= 3
+
+
+@pytest.mark.parametrize("tool", ["Bash", pytest.param("PowerShell", marks=_needs_reader)])
+@pytest.mark.parametrize("line", ["ls 2>/dev/null", "ls > /dev/null 2>&1", "ls | tee /dev/null", "cp notes.txt /dev/null", "curl -o /dev/null https://example.com"]
+                         + (["ls 2>NUL", "ls > nul", "cp notes.txt NUL", "ls 2>$null", "ls *> $null", "ls | Out-File NUL"] if os.name == "nt" else []))
+def test_what_goes_to_the_null_device_is_no_file_to_lose(project, tool, line):
+    judge = command_guard.evaluate if tool == "Bash" else evaluate_powershell
+    assert _noted(line, project, judge)[0] == []
+    if "2>" in line:
+        assert [os.path.basename(one[0]) for one in _noted("rm notes.txt; " + line, project, judge)[0]] == ["notes.txt"]

@@ -776,3 +776,13 @@ def test_what_a_command_loses_is_held_where_no_snapshot_is_ready(project, monkey
 def test_so_is_what_the_person_allowed_and_what_a_patch_deletes(project, monkeypatch, capsys, ask, lost):
     held, _ = held_while_busy(project, _data(), lambda: _hook(ask(project), monkeypatch, capsys, deadline=None))
     assert held == lost
+
+
+@_needs_git
+def test_a_long_line_the_person_allowed_is_not_read_again_before_its_snapshot(project, monkeypatch, capsys):
+    """Reading it could take the time the snapshot needs, and the snapshot holds more."""
+    read = []
+    monkeypatch.setattr(opencode_hook, "_read_again", lambda command, *_: read.append(command))
+    for line in ("rm notes.txt", "rm notes.txt " + "src/a_file_with_a_name.py " * 400):
+        assert _hook(_allowed(project, line), monkeypatch, capsys) is None
+    assert read == ["rm notes.txt"] and len(_snapshots(project)) == 2

@@ -513,7 +513,7 @@ def _snapshot(payload: dict, out: dict | None, room: float) -> None:
         command = "patch deleting " + ", ".join(gone)
         more[undo.LOSES] = [(os.path.join(os.path.realpath(project), path), "gone", None, None) for path in gone]
     elif isinstance(command, str):
-        if kind == "snapshot":
+        if kind == "snapshot" and len(command) <= 10_000:  # reading a longer one could take the snapshot's own time
             with contextlib.suppress(Exception):  # it only adds: the snapshot is what counts
                 _read_again(command, payload.get("cwd"), project)
         command = _named(command, payload.get("cwd"), project)

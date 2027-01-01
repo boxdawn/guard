@@ -3812,6 +3812,7 @@ class _Judge:
     typed: str = ""  # the code first read at depth 0: the line typed here
     cd_named: list = field(default_factory=list)  # the folders of a `cd` into a pattern: `workdirs` has None for it (`_places`)
     cmd_names: bool = False  # what cmd deletes is being judged: its patterns read as cmd reads them (`_loses`)
+    dots_read: dict = field(default_factory=dict)  # a text: whether it may make `*` take the names that begin with a dot
     alias_words: dict = field(default_factory=dict)  # a text: the words an alias's name may stand as in it
     alias_texts: dict = field(default_factory=dict)  # (name, text) of the aliases judged where defined: bytes
     alias_texts_past: bool = False  # more than `_alias_text` reads: asked about
@@ -5302,14 +5303,22 @@ class _Judge:
         """Notes for `LOSES` a path the command deletes ("gone"), puts another file in the place of ("replaced")
         or writes into ("written"). `dots`: the shell is one whose `*` takes the names that begin with a dot."""
         noted = LOSES.get()
-        if noted is not None and len(noted) <= 5000:
+        if noted is not None and len(noted) <= 5000 and not self._null_device(target):
             if self.cmd_names and target is not None:
                 target = re.sub(r"(^|[/\\])\*\.\*$", r"\1*", target)  # every name, for cmd
             noted.extend((path, how, named, dots or self._takes_dots()) for path in self._places(target))
 
+    def _null_device(self, target: Value) -> bool:
+        """`/dev/null` and the like, and `NUL`, which Windows has in every folder: no file is written. For `_loses` only."""
+        named = (target or "").replace("\\", "/")
+        return named in self.rules.harmless_devices or self._windows and named.rsplit("/", 1)[-1].lower() in ("nul", "nul:")
+
     def _takes_dots(self) -> bool:
-        return self.cmd_names or any(
-            re.search(r"dot_?glob|glob_?dots|GLOBIGNORE", text or "", re.I) for text in (self.line_text, self.typed))
+        """Asked for each path the line names: a text is searched once, or a long line takes the square of its length."""
+        for text in () if self.cmd_names else (self.line_text, self.typed):
+            if text not in self.dots_read:
+                self.dots_read[text] = re.search(r"dot_?glob|glob_?dots|GLOBIGNORE", text or "", re.I) is not None
+        return self.cmd_names or self.dots_read[self.line_text] or self.dots_read[self.typed]
 
     def _places(self, target: Value) -> list[Optional[str]]:
         """Where `target` is on this disk, from each folder the line may be in: None if known only at run time."""
@@ -5319,7 +5328,7 @@ class _Judge:
             return [None]
         return [self._native(self._absolute(target, base or self.cwd))
                 if base is not None or target.startswith(("/", "~")) or _posix(target) != target else None
-                for base in (*self.workdirs, *self.cd_named)]
+                for base in dict.fromkeys((*self.workdirs, *self.cd_named))]
 
     def _loses_into(self, dests: list[Value], sources: list[Value], dots: bool = False) -> None:
         """A folder copied over one already there writes over the files both have."""
@@ -5333,7 +5342,7 @@ class _Judge:
         """The same for a copy or a move: the destination, or in it (a folder) a file of each source's name."""
         for dest in dests:
             self._loses(dest, how, dots=dots)
-            for source in sources if dest is not None else ():
+            for source in sources if dest is not None and not self._null_device(dest) else ():
                 if source is not None and (last := re.split(r"[/\\]" if self._windows else "/", source.rstrip("/\\"))[-1]):
                     self._loses(dest.rstrip("/\\") + "/" + last, how, dots=dots)
 

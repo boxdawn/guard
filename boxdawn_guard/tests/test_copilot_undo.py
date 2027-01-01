@@ -294,3 +294,11 @@ def test_what_a_command_loses_is_held_where_no_snapshot_is_ready(project, monkey
     held, row = held_while_busy(project, os.environ["CLAUDE_PLUGIN_DATA"], lambda: _main(
         _call(project, "rm notes.txt"), monkeypatch, capsys, deadline=None))
     assert held == ["notes.txt"] and row["unprotected"].startswith("another snapshot")
+
+
+@pytest.mark.shipped_hook_budget
+def test_output_sent_to_the_null_device_is_not_said_to_be_outside_the_project(project, monkeypatch, capsys):
+    """To PowerShell, its shell on Windows, `/dev/null` is a path like any other."""
+    _, row = held_while_busy(project, os.environ["CLAUDE_PLUGIN_DATA"], lambda: _main(
+        _call(project, "ls 2>/dev/null", "powershell" if os.name == "nt" else "bash"), monkeypatch, capsys, deadline=None))
+    assert "unprotected" in row and not {"outside", "unknown", "none"} & set(row)
