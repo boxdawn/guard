@@ -8530,7 +8530,7 @@ _BDXGUARD_WRITES = frozenset({"definitions", "record", "codex-record", "undo-cle
 # the person asks for) or are a hook, which reads what it is given. `policy` has its own
 # branch in `_bdxguard`.
 _BDXGUARD_OTHER = frozenset({
-    "calls", "log", "undo", "undo-start", "ci-notice", "policy", "policy-hook", "mcp-hook", "copilot-hook",
+    "calls", "log", "status", "undo", "undo-start", "ci-notice", "policy", "policy-hook", "mcp-hook", "copilot-hook",
     "copilot-prompt",
     "droid-prompt", "cursor-hook", "cursor-undo", "codex-hook", "codex-prompt", "codex-start", "agy-hook",
     "agy-start", "agy-prompt", "opencode-hook", "opencode-start", "opencode-undo", "gemini-hook", "gemini-start",

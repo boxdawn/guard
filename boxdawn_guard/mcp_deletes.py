@@ -17,7 +17,8 @@ posting and sharing are not asked about: that is what many of these servers are 
 (`remove_volume`), and not where something is taken from it (`remove_user_from_project`).
 
 The hook's matcher holds every name this module may ask about, and few others: a call whose name it does
-not fit starts no program. The line has no `onFailure`: with the program gone the calls go on.
+not fit starts no program. It looks for the word after the server's part, so that a server named `mysql` or
+`dropbox` does not start one for every call. The line has no `onFailure`: with the program gone the calls go on.
 
 Never raises: anything unexpected is no answer.
 """
@@ -29,10 +30,17 @@ import re
 import sys
 
 HOOK_ARG = "mcp-hook"
-MATCHER = ("mcp__.*(?:[Dd]elete|DELETE|[Dd]estroy|[Dd]rop|[Pp]urge|[Tt]runcate|[Ww]ipe|[Ee]rase|[Tt]erminate|"
-           "[Uu]ninstall|[Ff]lush|[Rr]eset|[Ss]ql|SQL|[Qq]uery|[Mm]igration|"
-           "(?:[Rr]emove|[Ee]mpty).*(?:[Vv]olume|[Cc]ontainer|[Dd]atabase|[Dd]b|[Bb]ucket|[Tt]able|[Ss]chema|"
-           "[Pp]roject|[Rr]epo|[Cc]luster|[Nn]amespace)).*")
+
+
+def _cased(*said: str) -> str:
+    """Each word as `drop`, `Drop` and `DROP`: a matcher tells capitals apart, and `words` does not."""
+    return "|".join(f"[{w[0].upper()}{w[0]}]{w[1:]}|{w.upper()}" for w in said)
+
+
+MATCHER = (f"mcp__.+__.*(?:{_cased('delete', 'destroy', 'drop', 'purge', 'truncate', 'wipe', 'erase', 'terminate')}|"
+           f"{_cased('uninstall', 'flush', 'reset', 'sql', 'query', 'migration')}|(?:{_cased('remove', 'empty')}).*"
+           f"(?:{_cased('volume', 'container', 'database', 'db', 'bucket', 'table', 'schema', 'project', 'repo', 'cluster')}|"
+           f"{_cased('namespace')})).*")
 DELETES, STATEMENT = "mcp.deletes", "mcp.statement"
 
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")

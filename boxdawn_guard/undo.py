@@ -63,7 +63,13 @@ Known limits:
   with small files: 160,000 files took 316 s, and the time grew about fourfold
   with each doubling.
 - A file rewritten with the same size and the same modified time may not be
-  seen as changed.
+  seen as changed, and the snapshot then holds its earlier bytes. (On Windows
+  git looks at no other time that a write moves; elsewhere at the inode's
+  change time, in whole seconds: a file made unreadable in the same second as
+  an earlier change of its mode stays in the snapshot, with its right bytes,
+  and is not named as one that could not be saved.)
+- On Windows the files known already are looked at while the folders are walked,
+  so a change made to one during that second or so is in the next snapshot only.
 - A file changed by an edit tool is in the snapshot taken before the next Bash
   or PowerShell command, not before. So a restore takes such a change for the
   command's own, and undoes it; and while no snapshot was taken after `n`, every
@@ -115,13 +121,17 @@ Known limits:
   holding the target).
 - A command can wait for the record up to `LOG_WAIT` seconds more than
   `HOOK_BUDGET`, when another process is writing or holding it at that moment.
-- Snapshots older than `KEEP_SECONDS` are dropped at session start only (a
-  long session keeps what it takes, past the limits too), per project, and the
-  oldest ones while the store takes more than `MAX_STORE_BYTES` (measured as
-  it lies on disk, before git packs it); the newest always stays.
-- A project with tens of thousands of folders: finding the folders to leave
-  out takes longer than a command may wait, so commands there are covered by
-  the snapshots taken in the background only, and the list says so.
+- Snapshots older than `KEEP_SECONDS` are dropped once a day, per project: when
+  a session starts, or, where none has for two days, after a snapshot finished in
+  the background. So one can stay for a day or two more. The oldest ones go
+  while the store takes more than `MAX_STORE_BYTES` (measured as it lies on
+  disk, before git packs it), looked at after each snapshot taken in the
+  background; the newest always stays. While the clean-up runs (measured: 11 to
+  19 s in a store of 900 MB) commands go on without a snapshot, and the list
+  says so.
+- A project too large for `HOOK_BUDGET` (measured on Windows: 20,000 files took
+  1.2 s in 2,000 folders, 2.6 s in 8,000): commands there are covered by the
+  snapshots taken in the background only, and the list says so.
 - A large project at the start of a session: until the first snapshot is
   done, commands go on without one, and the list says so.
 - This is for an agent's mistakes, not for an agent that works against it.
@@ -134,6 +144,7 @@ Known limits:
 """
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -173,6 +184,7 @@ def _virtual_environment(entries) -> bool:
 MAX_FILE_BYTES = 50 * 1024 * 1024
 KEEP_SECONDS = 7 * 24 * 3600
 MAX_STORE_BYTES = 2 * 1024 ** 3
+CLEAN_SECONDS = 24 * 3600  # between two clean-ups of a store: each can hold its lock for 10 to 20 seconds
 HOOK_BUDGET = 3.0        # seconds the snapshot itself may take; the hook around it adds up to a second
 BACKGROUND_BUDGET = 1800.0  # seconds a snapshot in the background, or one git of a restore or the clean-up, may take
 LOG_WAIT = 2.0           # seconds a row waits for another writer of the record
@@ -209,10 +221,9 @@ def project_of(payload: dict) -> str | None:
     return os.path.realpath(project) if project else None
 
 
-def _on_path(project: str | None) -> str | None:
-    """`git` from the folders on PATH that are written in full and are not in the
+def _on_path(project: str | None, names: tuple = ("git.exe",) if os.name == "nt" else ("git",)) -> str | None:
+    """`git` (or `names`) from the folders on PATH that are written in full and are not in the
     project. Never the current folder: a `git.bat` in a project must not run."""
-    names = ("git.exe",) if os.name == "nt" else ("git",)
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         folder = folder.strip('"')
         if not os.path.isabs(folder) or folder.replace("\\", "/").startswith("//") \
@@ -471,6 +482,16 @@ def _is_folder(path: str) -> bool:
     return st is not None and stat.S_ISDIR(st.st_mode)
 
 
+def _same_folder(one: str, other: str) -> bool:
+    """Whether two paths whose names differ in letter case are one folder. The disk is asked, not the system's name:
+    a Mac has disks of both kinds, and on Windows one folder can be set to tell case apart."""
+    try:
+        a, b = _lstat(one), _lstat(other)
+    except OSError:
+        return True  # cannot be looked at: taken for the one that is left out
+    return a is not None and b is not None and os.path.samestat(a, b)
+
+
 def _git_would_wait(path: str) -> bool:
     """A pipe, a socket or a device at `path`, or a link to one (an older git follows the link)."""
     try:
@@ -641,6 +662,7 @@ class Store:
                  f"core.fileMode={'false' if os.name == 'nt' else 'true'}", f"core.hooksPath={os.devnull}",
                  # Else the account's own attributes and ignore files are read (a pipe there: no end).
                  f"core.attributesFile={os.devnull}", f"core.excludesFile={os.devnull}",
+                 "index.skipHash=false",  # `_drop_broken_index` goes by the hash
                  "gc.auto=0", "advice.addIgnoredFile=false",
                  "advice.addEmbeddedRepo=false"]
         code, out, err = _run(
@@ -648,7 +670,7 @@ class Store:
              f"--git-dir={self.shadow}", f"--work-tree={self.project}", *args],
             cwd=self.project, env=env, stdin=stdin, timeout=timeout, lock=self._held, umask=umask)
         if check and code != 0:
-            name = next((a for a in args if not a.startswith("-")), args[0])
+            name = next((a for a in args if not a.startswith("-") and "=" not in a), args[0])  # not the value of a `-c`
             raise RuntimeError(f"git {name}: {err.decode('utf-8', 'replace')[-300:]}")
         return out if check else (code, out, err)
 
@@ -664,6 +686,21 @@ class Store:
         os.makedirs(info, exist_ok=True)
         with open(os.path.join(info, "attributes"), "w", encoding="utf-8") as f:
             f.write(_ATTRIBUTES)
+
+    def _drop_broken_index(self) -> None:
+        """An index that is not as git wrote it (the power went before the disk had it: zeros, or a part) made every
+        later snapshot fail, or be listed though it could not be read: git looks at the hash at its end only in
+        `fsck`. Without it the next one reads every file again; the snapshots there are do not need it. The caller
+        holds the lock. (Measured: 5 ms for 20,000 files.)"""
+        index = os.path.join(self.shadow, "index")
+        try:
+            with open(index, "rb") as f:
+                data = memoryview(f.read())
+        except FileNotFoundError:
+            return
+        if not any(len(data) > size and kind(data[:-size]).digest() == data[-size:]
+                   for kind, size in ((hashlib.sha1, 20), (hashlib.sha256, 32))):
+            os.remove(index)
 
     def _names(self, commit: str) -> set[str]:
         out = self.git("ls-tree", "-r", "-z", "--name-only", commit, timeout=BACKGROUND_BUDGET)
@@ -756,14 +793,14 @@ class Store:
             os.close(fd)
 
     # -- the record --------------------------------------------------------
-    def rows(self, wait: float = 0.25) -> list[dict]:
-        """The record. No record yet is no rows; a record that is there and cannot be read
+    def rows(self, wait: float = 0.25, read=None) -> list[dict]:
+        """The record, or what `read` gives of it. No record yet is no rows; a record that is there and cannot be read
         (another program holds it) is tried again for `wait` seconds and then raises: taking it
         for empty had the clean-up write an empty record and the numbers start again at 1."""
         deadline = time.monotonic() + wait
         while True:
             try:
-                return self._read_rows()
+                return (read or self._read_rows)()
             except FileNotFoundError:
                 return []
             except OSError:
@@ -772,18 +809,35 @@ class Store:
                 time.sleep(0.02)
 
     def _read_rows(self) -> list[dict]:
-        found = []
         with open(self.log, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    row = json.loads(line)
-                except (ValueError, RecursionError):
-                    continue  # a line cut short by a crash, or one nested too deep, must not end the record
-                at = row.get("at") if isinstance(row, dict) else None
-                # A time the clock can show; anything else was not written by this code.
-                if isinstance(at, (int, float)) and not isinstance(at, bool) \
-                        and (isinstance(at, int) or math.isfinite(at)) and 0 < at < 4_000_000_000:
-                    found.append(row)
+            return self._rows_in(f)
+
+    def _read_last_rows(self) -> list[dict]:
+        """The end of the record, as much of it as holds a snapshot. A record of a week can be 50 MB, and
+        reading all of it took each command 0.8 s."""
+        with open(self.log, "rb") as f:
+            end, block = f.seek(0, os.SEEK_END), 1 << 16
+            while True:
+                f.seek(max(0, end - block))
+                lines = f.read().decode("utf-8", "replace").split("\n")
+                rows = self._rows_in(lines if block >= end else lines[1:])  # the first one is cut
+                if block >= end or self._numbered(rows):
+                    return rows
+                block *= 4
+
+    @staticmethod
+    def _rows_in(lines) -> list[dict]:
+        found = []
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue  # a line cut short by a crash, or one nested too deep, must not end the record
+            at = row.get("at") if isinstance(row, dict) else None
+            # A time the clock can show; anything else was not written by this code.
+            if isinstance(at, (int, float)) and not isinstance(at, bool) \
+                    and (isinstance(at, int) or math.isfinite(at)) and 0 < at < 4_000_000_000:
+                found.append(row)
         return found
 
     def _write_new(self, path: str, lines: list[str], append: bool) -> None:
@@ -896,6 +950,10 @@ class Store:
                 if rel:
                     out[rel] = "cannot be listed"
                 continue
+            if rel and any(e.name.lower() == ".git" for e in entries) \
+                    and os.path.lexists(_long(os.path.join(self.project, rel, ".git"))):
+                out[rel] = "repository"
+                continue
             if rel and rel not in kept and _virtual_environment(entries):
                 # A Python virtual environment, whatever its name (`env`, `.tts-venv`): tens of
                 # thousands of files, read again by every snapshot (measured 12-03: 4.2 s, 0.27 s
@@ -937,9 +995,10 @@ class Store:
                     continue
                 if entry.name.casefold() in HEAVY:
                     out[child] = "heavy"
-                elif os.path.lexists(os.path.join(entry.path, ".git")):
-                    out[child] = "repository"
                 elif entry.name.casefold() in BUILD:
+                    if os.path.lexists(os.path.join(entry.path, ".git")):
+                        out[child] = "repository"
+                        continue
                     build.append(child)  # asked about all at once, then walked into if not ignored
                 else:
                     stack.append(child)
@@ -1029,6 +1088,20 @@ class Store:
                 return True
         return False
 
+    def _left_out_above(self, rel: str, folders: dict[str, str], alike: dict[str, list[str]], seen: dict[str, bool]) -> bool:
+        """One of `folders` stands above `rel`, by its name or by one that differs in letter case and is the same
+        folder on this disk. `alike`: `folders` by their names in folded case."""
+        parts = rel.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            key = "/".join(parts[:i])
+            if key not in seen:
+                seen[key] = key in folders or any(
+                    _same_folder(os.path.join(self.project, key), os.path.join(self.project, other))
+                    for other in alike.get(key.casefold(), ()))
+            if seen[key]:
+                return True
+        return False
+
     # -- taking one --------------------------------------------------------
     def _room_for(self, size: int, going_back: bool) -> None:
         """Raises `NoRoom` when `size` more bytes would leave the store's disk with less than is kept free
@@ -1043,9 +1116,22 @@ class Store:
             needs = f", and this one may take {_size(size)}" if size else ""
             raise NoRoom(f"too little room on the disk for a snapshot: {_size(free)} free{needs}")
 
-    def _changed(self, exclude_file: str, timeout: float | None) -> list[str]:
-        listed = self.git("ls-files", "-z", "-m", "-o", "-d", "-X", exclude_file, "--", ".", timeout=timeout)
-        return sorted({os.fsdecode(p) for p in listed.split(b"\0") if p})
+    def _changed(self, exclude_file: str, left, known: bytes | None = None, new: bytes | None = None) -> list[str]:
+        """The files that are new, gone, or whose size or a time of theirs is not what the index holds.
+        One whose time alone changed is among them, and staging it puts its new time in the index: git's
+        `ls-files -m` reads such a file to leave it out, and did so again before every command (measured:
+        2,591 files, 1.2 s)."""
+        new = self._untracked(exclude_file, left()) if new is None else new
+        known = self._differing(left()) if known is None else known
+        return sorted({os.fsdecode(p) for listed in (new, known) for p in listed.split(b"\0") if p})
+
+    def _untracked(self, exclude_file: str, timeout: float | None) -> bytes:
+        return self.git("ls-files", "-z", "-o", "-X", exclude_file, "--", ".", timeout=timeout)
+
+    def _differing(self, timeout: float | None) -> bytes:
+        # Not from what a folder's listing says of its files (`core.fscache`): Windows can be late there.
+        return self.git("-c", "core.preloadIndex=true", "-c", "core.fscache=false", "diff-files", "-z", "--name-only",
+                        timeout=timeout)
 
     def _add(self, paths: list[str], exclude_file: str, left) -> list[str]:
         """Stages `paths`; returns the ones git could not take. One path git cannot even
@@ -1077,7 +1163,7 @@ class Store:
             return self._add(paths[:half], exclude_file, left) + self._add(paths[half:], exclude_file, left)
         if len(paths) == 1:
             return paths
-        still = set(self._changed(exclude_file, left()))  # these were skipped one by one
+        still = set(self._changed(exclude_file, left))  # these were skipped one by one
         return [rel for rel in paths if rel in still or rel in gone]
 
     def snapshot(self, why: dict, budget: float | None = None, empty_ok: bool = False) -> dict:
@@ -1109,12 +1195,24 @@ class Store:
         os.makedirs(self.root, mode=0o700, exist_ok=True)
         self._room_for(0, empty_ok)
         self._init(left())
-        folders = self._folders_left_out(left)
+        self._drop_broken_index()
+        if os.name != "nt":
+            return self._take_with(self._folders_left_out(left), None, None, started, left, why, empty_ok)
+        # git's look at the files the index holds needs nothing of the walk, so both run at once. Not
+        # elsewhere: a pipe can stand in a folder the walk leaves out, and git must not come to it first.
+        with concurrent.futures.ThreadPoolExecutor(1) as beside:  # its end waits for that git's
+            differing = beside.submit(self._differing, left())
+            folders = self._folders_left_out(left)
+            return self._take_with(folders, differing.result(), beside, started, left, why, empty_ok)
+
+    def _take_with(self, folders: dict[str, str], differing: bytes | None, beside, started: float, left, why: dict,
+                   empty_ok: bool) -> dict:
         exclude_file = os.path.join(self.shadow, "info", "exclude")
         with open(exclude_file, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
             for rel in folders:
                 if "\n" not in rel:
                     f.write("/" + "".join("\\" + c if c in "\\*?[]" else c for c in rel) + "/\n")
+        new = beside.submit(self._untracked, exclude_file, left()) if beside else None  # while the known ones are gone through
         links: dict[str, bool] = {}
         add, drop, too_big, unreadable = [], [], [], []
         # Files saved before their folder was left out (it became a repository, cannot be listed
@@ -1122,19 +1220,26 @@ class Store:
         # as not in the snapshot, so its files go too. They leave the index BEFORE git looks at
         # the project: git opens `.gitattributes` in every folder that holds a file it knows,
         # and a pipe under that name in a folder the walk above did not enter made it wait for ever.
-        fold = str.casefold if os.name == "nt" else (lambda p: p)
-        under = tuple(fold(rel) + "/" for rel in folders)
+        alike: dict[str, list[str]] = {}
+        for rel in folders:
+            alike.setdefault(rel.casefold(), []).append(rel)
+        under = tuple(rel + "/" for rel in alike)  # few files pass this; only those are looked at one by one
+        left_out: dict[str, bool] = {}
         self._known = {os.fsdecode(x) for x in self.git("ls-files", "-z", timeout=left()).split(b"\0") if x}
         for i, rel in enumerate(sorted(self._known)):
             if i % 256 == 255:
                 left()
-            if (under and fold(rel).startswith(under)) or self._link_above(rel, links):
+            if (under and rel.casefold().startswith(under) and self._left_out_above(rel, folders, alike, left_out)) \
+                    or self._link_above(rel, links):
                 drop.append(rel)
         if drop:
             self.git("update-index", "--force-remove", "-z", "--stdin",
                      stdin=b"\0".join(map(os.fsencode, drop)), timeout=left())
-        changed = self._changed(exclude_file, left())
-        size = 0  # what the files to be saved can take: each its own and a block
+        changed = self._changed(exclude_file, left, differing, new and new.result())
+        if drop:  # both were looked for while they may still have been in the index
+            dropped = set(drop)
+            changed = [rel for rel in changed if rel not in dropped]
+        sizes = {}  # what the files to be saved can take: each its own and a block
         for i, rel in enumerate(changed):
             if i % 256 == 255:
                 left()
@@ -1158,14 +1263,18 @@ class Store:
                 too_big.append(rel)
             else:
                 add.append(rel)
-                size += st.st_size + 4096
+                sizes[rel] = st.st_size + 4096
         if add:
-            self._room_for(size, empty_ok)
+            try:
+                self._room_for(sum(sizes.values()), empty_ok)
+            except NoRoom:  # without those whose time alone changed, which take none
+                really = {os.fsdecode(p) for p in self.git("ls-files", "-z", "-m", "-d", timeout=left()).split(b"\0")}
+                self._room_for(sum(size for rel, size in sizes.items() if rel in really or rel not in self._known), empty_ok)
             # Files git could not take are named; the rest of the project is still in the snapshot.
             # (Files another program holds open, as in `.vs/`, are refused on every snapshot.)
             unreadable += self._add(add, exclude_file, left)
         gone = drop + too_big + unreadable
-        if gone:  # an older version in the index must not stand in for what is there now
+        if set(gone) - (set(too_big) - self._known):  # an older version in the index must not stand in for what is there now
             self.git("update-index", "--force-remove", "-z", "--stdin",
                      stdin=b"\0".join(map(os.fsencode, gone)), timeout=left())
         # The index, not the list of changes, says whether this is the same state as the last
@@ -1175,7 +1284,7 @@ class Store:
             # Not a snapshot: do not number it. What stood in the way is named here, as a row would.
             more = f" and {len(gone) - 3} more" if len(gone) > 3 else ""
             raise RuntimeError(f"no file could be saved: {', '.join(gone[:3])}{more} left out")
-        previous = self.snapshots()
+        previous = self._numbered(self.rows(read=self._read_last_rows))
         # Git keeps of a file's permissions only whether it can be run: those of the closed files are in the
         # commit's message, and the row says that they are there (`_modes_of`).
         message = json.dumps({"modes": self._closed}, sort_keys=True).encode() if self._closed else b"snapshot"
@@ -1186,9 +1295,14 @@ class Store:
             commit = self.git("-c", "user.name=boxdawn", "-c", "user.email=guard@localhost", "commit-tree", tree,
                               "-F", "-", stdin=message, timeout=left()).decode().strip()
         n = max((r["n"] for r in previous), default=0) + 1
-        if n >= 10 ** 9:
-            raise RuntimeError("the record of snapshots is damaged")  # a row past this would not be listed
-        self.git("update-ref", f"refs/snap/{n}", commit, timeout=left())
+        # Made only where there is none of that number: one there is a higher number further up in the
+        # record, or was left by a clean-up that was stopped.
+        if n >= 10 ** 9 or self.git("update-ref", f"refs/snap/{n}", commit, "0" * len(commit), check=False,
+                                    timeout=left())[0] != 0:
+            n = max((r["n"] for r in self.snapshots()), default=0) + 1
+            if n >= 10 ** 9:
+                raise RuntimeError("the record of snapshots is damaged")  # a row past this would not be listed
+            self.git("update-ref", f"refs/snap/{n}", commit, timeout=left())
         row = {"n": n, "commit": commit, "tree": tree, "seconds": round(time.perf_counter() - started, 3), **why}
         if modes:
             row["modes"] = modes
@@ -1380,19 +1494,42 @@ class Store:
 
     # -- keeping it small --------------------------------------------------
     def size(self) -> int:
-        total = 0
-        for folder, _, files in os.walk(self.shadow):
-            for name in files:
-                try:
-                    total += os.path.getsize(os.path.join(folder, name))
-                except OSError:
-                    pass
+        total, folders = 0, [self.shadow]
+        while folders:
+            try:
+                for entry in os.scandir(folders.pop()):  # on Windows a listing holds the sizes: 10,000 files need no look each
+                    if entry.is_dir(follow_symlinks=False):
+                        folders.append(entry.path)
+                    else:
+                        with contextlib.suppress(OSError):
+                            total += entry.stat(follow_symlinks=False).st_size
+            except OSError:
+                pass
         return total
 
     def drop_unlisted(self) -> None:
         """Removes what no snapshot holds (a snapshot that was stopped part way leaves files), which needs no room."""
         if os.path.isdir(self.shadow):
             self.git("prune", "--expire=now", timeout=BACKGROUND_BUDGET)
+
+    def clean(self, late: bool) -> str:
+        """`prune`, where it is due. `late`: a command has just gone on and others follow it, so the start
+        of a session, when mostly none does, is left the first chance."""
+        stamp = os.path.join(self.shadow, "cleaned")
+        try:
+            since = time.time() - os.path.getmtime(stamp)
+        except OSError:
+            since = math.inf
+        due = CLEAN_SECONDS * (2 if late else 1)
+        if 0 <= since < due and self.size() <= MAX_STORE_BYTES:
+            return "not cleaned up again yet"
+        with open(stamp, "w"):
+            pass
+        again = time.time() - due + 3600  # one that fails or is stopped: in an hour, not after the next snapshot
+        os.utime(stamp, (again, again))
+        dropped = self.prune()
+        os.utime(stamp)
+        return f"{dropped} old dropped"
 
     def prune(self, now: float | None = None) -> int:
         """Drops snapshots older than `KEEP_SECONDS`, then the oldest until the store
@@ -1615,7 +1752,7 @@ def start(project: str, data_dir: str, note: str = "session start", late_for: st
                     store.prune()
                 raise
             try:
-                cleaned = f"{store.prune()} old dropped"
+                cleaned = store.clean(late_for is not None)
             except Exception as exc:  # noqa: BLE001 - the snapshot is taken; the clean-up is tried next time
                 cleaned = f"clean-up left for next time ({type(exc).__name__})"
             return f"snapshot {row['n']} in {row['seconds']}s, {cleaned}"

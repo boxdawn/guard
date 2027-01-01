@@ -46,7 +46,7 @@
         ]
       },
       {
-        "matcher": "mcp__.*(?:[Dd]elete|DELETE|[Dd]estroy|[Dd]rop|[Pp]urge|[Tt]runcate|[Ww]ipe|[Ee]rase|[Tt]erminate|[Uu]ninstall|[Ff]lush|[Rr]eset|[Ss]ql|SQL|[Qq]uery|[Mm]igration|(?:[Rr]emove|[Ee]mpty).*(?:[Vv]olume|[Cc]ontainer|[Dd]atabase|[Dd]b|[Bb]ucket|[Tt]able|[Ss]chema|[Pp]roject|[Rr]epo|[Cc]luster|[Nn]amespace)).*",
+        "matcher": "mcp__.+__.*(?:[Dd]elete|DELETE|[Dd]estroy|DESTROY|[Dd]rop|DROP|[Pp]urge|PURGE|[Tt]runcate|TRUNCATE|[Ww]ipe|WIPE|[Ee]rase|ERASE|[Tt]erminate|TERMINATE|[Uu]ninstall|UNINSTALL|[Ff]lush|FLUSH|[Rr]eset|RESET|[Ss]ql|SQL|[Qq]uery|QUERY|[Mm]igration|MIGRATION|(?:[Rr]emove|REMOVE|[Ee]mpty|EMPTY).*(?:[Vv]olume|VOLUME|[Cc]ontainer|CONTAINER|[Dd]atabase|DATABASE|[Dd]b|DB|[Bb]ucket|BUCKET|[Tt]able|TABLE|[Ss]chema|SCHEMA|[Pp]roject|PROJECT|[Rr]epo|REPO|[Cc]luster|CLUSTER|[Nn]amespace|NAMESPACE)).*",
         "hooks": [
           {
             "type": "command",
