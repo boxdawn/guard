@@ -589,6 +589,36 @@ def test_two_stars_are_any_depth(project, busy, line, wanted):
     assert row.get("apart", []) == (["node_modules"] if " **/" in line else [])
 
 
+@pytest.mark.parametrize("line", ["rm -f **/*.md notes/z.txt", "rm -f notes/z.txt **/*.md", "rm -f notes/**/*.md notes/z.txt"])
+def test_what_needs_no_deep_look_is_held_when_there_is_no_time_for_one(project, busy, monkeypatch, line):
+    """In a project of 6,000 folders the look for `**` took all the time, and not even the file named in full was held."""
+    for name in ("z.txt", "1.md", "a/2.md", "a/b/3.md"):
+        _write(project, f"notes/{name}", b"k")
+    real = undo_first._Finder._deep
+
+    def slow(self, *args):
+        for one in real(self, *args):
+            time.sleep(0.7)
+            yield one
+    monkeypatch.setattr(undo_first._Finder, "_deep", slow)
+    held, row = _held(project, line)
+    assert set(held) >= {"notes/z.txt", "notes/a/2.md" if "notes/**" in line else "notes/1.md"} and row["cut"] is True
+
+
+@pytest.mark.skipif(os.name != "nt", reason="names of Windows")
+@pytest.mark.parametrize("said", ["NOTES./A.TXT", "notes/a.txt.", "Notes/LONGNA~1.TXT"])
+def test_other_ways_windows_has_to_say_a_name(project, busy, said):
+    _write(project, "notes/a.txt", b"k")
+    _write(project, "notes/longname of a file.txt", b"k")
+    full = "\\\\?\\" + os.path.join(project, "notes", "LONGNA~1.TXT")
+    if "~" in said and not os.path.exists(full):
+        pytest.skip("no short names on this disk")
+    for first in (None, "notes/a.txt"):  # asked for one name, and from the folder's list
+        found = undo_first._Finder(_store(project), time.perf_counter() + 5)
+        found._one(os.path.join(project, first), "gone", None) if first else None
+        assert found._as_listed(said) == ("notes/longname of a file.txt" if "~" in said else "notes/a.txt")
+
+
 @pytest.mark.skipif(os.name != "nt" or not os.environ.get("BDX_PSPARSE"), reason="PowerShell's reader")
 def test_two_stars_are_one_folder_in_powershell(project, busy):
     for name in ("a/1.md", "a/b/2.md"):
