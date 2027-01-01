@@ -783,21 +783,25 @@ class Store:
         become this store's: the one with the latest row. One in use stays; once this store has a record of its
         own it stays for good, and `undo list` says where it is (`_elsewhere`)."""
         from boxdawn_guard import undo_first
+
+        def there(folder: str) -> bool:
+            return os.path.isdir(folder) and not _is_link(folder)
         cut = os.path.lexists(self.shadow)  # by a move that stopped before its last rename: the record is still there
         found = []
         for data_dir in _other_versions(os.path.dirname(self.root)):
             old = Store(self.project, data_dir)
             with contextlib.suppress(OSError):
-                if not os.path.lexists(old.shadow) if cut else os.path.isdir(old.shadow) and not _is_link(old.shadow):
-                    found.append((os.path.getmtime(old.log), old))
-        for _, old in sorted(found, key=lambda one: one[0], reverse=True)[:1]:
+                # With no snapshot at all, what it held for single commands (`undo_first`) is still to come along.
+                if not os.path.lexists(old.shadow) if cut else there(old.shadow) or there(undo_first.folder(old)):
+                    found.append((there(old.shadow), os.path.getmtime(old.log), old))
+        for has, _, old in sorted(found, key=lambda one: one[:2], reverse=True)[:1]:
             try:
                 if not old.acquire():
                     return
             except OSError:
                 return
             try:
-                if not cut:
+                if has:
                     os.rename(old.shadow, self.shadow)
                 moved = undo_first.move(old, self)
                 try:
@@ -805,6 +809,7 @@ class Store:
                 except OSError:  # all or nothing: a record without its copies would list what is not there
                     if not cut:
                         undo_first.move(self, old, moved)
+                    if has:
                         os.rename(self.shadow, old.shadow)
             except OSError:
                 pass

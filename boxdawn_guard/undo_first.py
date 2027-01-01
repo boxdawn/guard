@@ -84,6 +84,8 @@ class _Finder:
         self.none: list[str] = []  # patterns of what it deletes, where nothing was found for them
         self.bytes = 0
         self.above: dict[str, bool] = {}
+        self.listed: dict[str, set[str]] = {}
+        self.real: dict[str, str] = {}
 
     def late(self) -> bool:
         self.cut = self.cut or time.perf_counter() > self.end
@@ -100,7 +102,7 @@ class _Finder:
             if not n:
                 self.outside = True
                 continue
-            some = self._named(parts, n, dots)
+            some = self._named(parts, n, dots, how == "gone")
             if not some and how == "gone" and not self.cut:
                 self.none.append("/".join(parts[n:]))
             for one in some:
@@ -118,11 +120,20 @@ class _Finder:
         parts = _same_text(_parts(path))
         return max((len(root) for root in self.roots if parts[:len(root)] == _same_text(root)), default=0)
 
-    def _named(self, parts: list[str], n: int, dots: bool | None) -> list[str]:
+    def _named(self, parts: list[str], n: int, dots: bool | None, gone: bool = False) -> list[str]:
         """The path, or what is there that it names as a pattern; its first `n` parts are none. A part that is there
-        as it is written counts besides: a folder may be called `[id]`, and the shell may have read it in quotes."""
+        as it is written counts besides: a folder may be called `[id]`, and the shell may have read it in quotes.
+        `**` is any depth, as in zsh and with bash's `globstar`, which may have been set anywhere before: without it
+        it is one folder, and what is held besides is only not needed."""
         found = [os.sep.join(parts[:n]) + os.sep]
-        for part in parts[n:]:
+        for i, part in enumerate(parts[n:], n + 1):
+            if part == "**" and dots is not None and not (gone and i == len(parts) == n + 1):
+                if gone and i == len(parts):
+                    return found  # `notes/**` names `notes/` too
+                found = list(dict.fromkeys(deep for one in found for deep in self._deep(one, dots)))
+                if i < len(parts):
+                    continue
+                part = "*"
             if dots is None or not glob.has_magic(part):
                 found = [os.path.join(one, part) for one in found]
                 continue
@@ -137,6 +148,40 @@ class _Finder:
                              if name != part and (dots or part[0] == "." or name[0] != ".")]
             found = more
         return found
+
+    def _deep(self, top: str, dots: bool) -> list[str]:
+        """`top` and the folders in it, the nearest first."""
+        found, real = [top], os.path.realpath(top)
+        for one in found:  # it grows
+            if self.late():
+                break
+            with contextlib.suppress(OSError):
+                for entry in os.scandir(undo._long(one)):
+                    if (dots or entry.name[0] != ".") and entry.is_dir(follow_symlinks=False) and not undo._is_link(entry.path):
+                        path = os.path.join(one, entry.name)
+                        rel = undo._below(os.path.join(real, os.path.relpath(path, top)), self.store.project)
+                        if rel and self._left_out(rel):
+                            self.apart.append(rel)
+                        else:
+                            found.append(path)
+        return found
+
+    def _as_listed(self, rel: str) -> str:
+        """`rel` with each name as its folder lists it: where letter case is not told apart, a line may say `NOTES`
+        of `notes`, and what comes back is to have the name it had."""
+        at, parts = self.store.project, []
+        for part in rel.split("/") if rel else ():
+            if at not in self.listed:
+                self.listed[at] = set(_listed(undo._long(at)))
+            names, path = self.listed[at], os.path.join(at, part)
+            if part not in names:
+                alike = [name for name in names if _same_text([name]) == _same_text([part])]
+                if os.name == "nt":  # `NOTES~1`, `notes.`: the system has the whole name
+                    alike.append(os.path.basename(os.path.realpath(path)))
+                part = next((name for name in alike if name in names and undo._same_folder(os.path.join(at, name), path)), part)
+            parts.append(part)
+            at = os.path.join(at, part)
+        return "/".join(parts)
 
     def _into(self, there: str, source: str, dots: bool | None) -> None:
         """The files under `there` that a copy of the folder `source` writes over."""
@@ -170,17 +215,22 @@ class _Finder:
             return
         project = self.store.project
         # Where it lies in truth: a link above it may lead out of the project.
-        real = path if os.path.normcase(path) == os.path.normcase(project) else \
-            os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+        real, (above, name) = path, os.path.split(path)
+        if os.path.normcase(path) != os.path.normcase(project):
+            if above not in self.real:  # asked once: a pattern may name thousands in one folder
+                self.real[above] = os.path.realpath(above)
+            real = os.path.join(self.real[above], name)
         if (rel := undo._below(real, project)) is None:
             self.outside = True
             return
+        rel = self._as_listed(rel)
         if how == "written" and undo._is_link(real):  # what changes is the file it leads to
             link, real = rel, os.path.realpath(real)
             if not (rel := undo._below(real, project)):
                 if os.path.isfile(real):
                     self.missed.append(link)
                 return
+            rel = self._as_listed(rel)
         if rel and self._left_out(rel):
             return self.apart.append(rel)
         st = undo._lstat(real)

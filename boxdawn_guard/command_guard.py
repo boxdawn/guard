@@ -5306,6 +5306,8 @@ class _Judge:
         if noted is not None and len(noted) <= 5000 and not self._null_device(target):
             if self.cmd_names and target is not None:
                 target = re.sub(r"(^|[/\\])\*\.\*$", r"\1*", target)  # every name, for cmd
+            if target is not None and (dots or self.cmd_names):
+                target = re.sub(r"\*\*+", "*", target)  # any depth in no shell but bash and zsh
             noted.extend((path, how, named, dots or self._takes_dots()) for path in self._places(target))
 
     def _null_device(self, target: Value) -> bool:

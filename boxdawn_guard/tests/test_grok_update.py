@@ -161,6 +161,30 @@ def test_the_list_says_where_the_copies_are_that_did_not_come(project, tmp_path,
     assert "before: before" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_what_was_held_for_single_commands_comes_without_any_snapshot_too(project, tmp_path, monkeypatch, capsys, fails):  # noqa: F811
+    from boxdawn_guard import undo_first
+    old, new = _data(tmp_path, "7489b240"), _data(tmp_path, "c78251f6")
+    store = undo.Store(os.path.realpath(project), old)
+    with monkeypatch.context() as slow:
+        slow.setattr(undo, "HOOK_BUDGET", 0.4)
+        assert store.acquire()
+        undo.before_command({**_payload(project, "rm notes.txt"), undo.LOSES: [(os.path.join(project, "notes.txt"), "gone", None, False)]}, old)
+        store.release()
+    assert undo_first._numbers(store) == [1] and not os.path.exists(store.shadow)
+    os.remove(os.path.join(project, "notes.txt"))
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", new)
+    if fails:  # the record cannot move: what was held stays with it
+        real = os.rename
+        monkeypatch.setattr(os, "rename", lambda a, b: real(a, b) if not str(a).endswith(".jsonl") else (_ for _ in ()).throw(PermissionError(a)))
+        undo._cli(["undo", "list", project])
+        assert undo_first._names(store, 1) and os.path.exists(store.log)
+        return
+    assert undo._cli(["undo", "list", project]) == 0
+    assert "  p1  " in capsys.readouterr().out
+    assert undo._cli(["undo", "restore", "p1", project]) == 0 and os.path.exists(os.path.join(project, "notes.txt"))
+
+
 def test_a_move_that_was_stopped_half_way_is_finished(project, tmp_path):  # noqa: F811
     old, new = (undo.Store(os.path.realpath(project), _data(tmp_path, v)) for v in ("7489b240", "c78251f6"))
     undo.before_command(_payload(project, "before"), _data(tmp_path, "7489b240"))

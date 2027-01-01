@@ -573,6 +573,57 @@ def _held(project, command, tool="Bash", cwd=None):
     return sorted(undo_first._names(_store(project), row["p"])["files"]) if "p" in row else [], row
 
 
+@pytest.mark.parametrize("line, wanted", [
+    ("shopt -s globstar; rm -f notes/**/*.md", "0.md a/1.md a/b/2.md"), ("bash -O globstar -c 'rm -f notes/**/*.md'", "0.md a/1.md a/b/2.md"),
+    ("rm -f notes/**/*.md", "0.md a/1.md a/b/2.md"),  # set in another place, or zsh
+    ("shopt -s globstar; rm -f **/2.md", "a/b/2.md"), ("shopt -s globstar dotglob; rm -f notes/**/*.md", ".h/3.md 0.md a/1.md a/b/2.md"),
+    ("shopt -s globstar; sed -i s/k/x/ notes/a/**", "a/1.md a/b/2.md a/b/c.txt"),
+    ("shopt -s globstar; rm -rf notes/**", ".h/3.md 0.md a/1.md a/b/2.md a/b/c.txt"),  # `notes/` is one of its names
+    ("rm -f notes/a/*.md", "a/1.md"), ("rm -f notes/a**/*.md", "a/1.md")])
+def test_two_stars_are_any_depth(project, busy, line, wanted):
+    for name in ("0.md", "a/1.md", "a/b/2.md", "a/b/c.txt", ".h/3.md"):
+        _write(project, f"notes/{name}", b"k")
+    _write(project, "node_modules/x/2.md", b"k")
+    held, row = _held(project, line)
+    assert held == [f"notes/{name}" for name in wanted.split()]
+    assert row.get("apart", []) == (["node_modules"] if " **/" in line else [])
+
+
+@pytest.mark.skipif(os.name != "nt" or not os.environ.get("BDX_PSPARSE"), reason="PowerShell's reader")
+def test_two_stars_are_one_folder_in_powershell(project, busy):
+    for name in ("a/1.md", "a/b/2.md"):
+        _write(project, f"notes/{name}", b"k")
+    assert _held(project, "Remove-Item notes/**/*.md", "PowerShell")[0] == ["notes/a/1.md"]
+
+
+@pytest.mark.parametrize("tool", ["Bash", pytest.param("PowerShell", marks=pytest.mark.skipif(
+    os.name != "nt" or not os.environ.get("BDX_PSPARSE"), reason="PowerShell's reader"))])
+@pytest.mark.parametrize("line, wanted", [
+    ("rm -r NOTES", ["notes/Sub/A.txt", "notes/Sub/b.txt"]), ("rm Notes/SUB/a.TXT", ["notes/Sub/A.txt"]), ("rm NOTES/sub/*.txt", ["notes/Sub/A.txt", "notes/Sub/b.txt"]),
+    ("rm -r 'R\u00c9SUM\u00c9'", ["r\u00e9sum\u00e9/c.txt"]), ("rm NOTES/sub/A.txt notes/Sub/a.txt", ["notes/Sub/A.txt"]),
+    ("echo x > NOTES/sub/B.TXT", ["notes/Sub/b.txt"])])
+def test_a_file_is_held_under_the_name_the_disk_has(project, busy, capsys, tool, line, wanted):
+    """The line says `NOTES` of a folder `notes`: it came back as `NOTES`."""
+    for name in ("notes/Sub/A.txt", "notes/Sub/b.txt", "r\u00e9sum\u00e9/c.txt"):
+        _write(project, name, b"k")
+    if not os.path.exists(os.path.join(project, "NOTES")):
+        pytest.skip("a disk that tells letter case apart")
+    assert _held(project, line, tool)[0] == wanted
+    for name in ("notes", "r\u00e9sum\u00e9"):
+        shutil.rmtree(os.path.join(project, name))
+    assert _undo(project, "restore", "p1", capsys=capsys)[0] == 0
+    there = [os.path.relpath(os.path.join(at, name), project).replace(os.sep, "/") for at, _, names in os.walk(project) for name in names]
+    assert sorted(name for name in there if name.casefold().startswith(("notes/", "r\u00e9"))) == wanted
+
+
+def test_where_letter_case_is_told_apart_the_other_one_is_left(project, busy):
+    _write(project, "notes/a", b"k")
+    if os.path.exists(os.path.join(project, "NOTES")):
+        pytest.skip("a disk that does not")
+    _write(project, "NOTES/a", b"k")
+    assert _held(project, "rm -r NOTES")[0] == ["NOTES/a"]
+
+
 _needs_reader = pytest.mark.skipif(os.name != "nt" or not os.environ.get("BDX_PSPARSE"), reason="PowerShell's reader")
 
 
