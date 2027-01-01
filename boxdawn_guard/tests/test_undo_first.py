@@ -606,6 +606,29 @@ def test_what_needs_no_deep_look_is_held_when_there_is_no_time_for_one(project, 
 
 
 @pytest.mark.skipif(os.name != "nt", reason="names of Windows")
+@pytest.mark.parametrize("way", ["short", "dot", "link"])
+def test_the_session_may_be_in_the_project_under_another_name(project, busy, tmp_path, way):
+    """The folder came as `C:\\...\\LONGNA~1\\proj`: all of it was taken to be outside."""
+    _write(project, "sub/a.txt", b"k")
+    _write(project, "b.txt", b"k")
+    if way == "short":
+        import ctypes
+        told = ctypes.create_unicode_buffer(1000)
+        ctypes.windll.kernel32.GetShortPathNameW(project, told, 1000)
+        other = told.value
+        if "~" not in other:
+            pytest.skip("no short names on this disk")
+    elif way == "dot":
+        other = project + "."
+    else:
+        other = str(tmp_path / "other")
+        subprocess.run(["cmd", "/c", "mklink", "/J", other, project], check=True, capture_output=True)
+    found = undo_first._Finder(_store(project), time.perf_counter() + 5, (other,))
+    found.look([(os.path.join(other, "sub"), "gone", None, None), (os.path.join(other, "b.txt"), "gone", None, None)])
+    assert sorted(found.files) == ["b.txt", "sub/a.txt"] and not found.outside
+
+
+@pytest.mark.skipif(os.name != "nt", reason="names of Windows")
 @pytest.mark.parametrize("said", ["NOTES./A.TXT", "notes/a.txt.", "Notes/LONGNA~1.TXT"])
 def test_other_ways_windows_has_to_say_a_name(project, busy, said):
     _write(project, "notes/a.txt", b"k")

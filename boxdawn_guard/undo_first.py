@@ -296,11 +296,12 @@ class _Finder:
             self._add(rel, st, how)
 
     def _place(self, folder: str) -> str:
-        """`os.path.realpath`, which takes its time, for links only, and once: a line may name thousands."""
+        """`os.path.realpath`, which takes its time, once, and in the project for links only: a line may name thousands.
+        Outside it by its letters, a folder may still be the project's under another name (`C:\\LONGNA~1`)."""
         if folder not in self.real:
             above, name = os.path.split(folder)
-            self.real[folder] = os.path.join(self._place(above), name) \
-                if name and os.path.normcase(folder) != os.path.normcase(self.store.project) and not undo._is_link(folder) \
+            inside = os.path.normcase(folder).startswith(os.path.normcase(os.path.join(self.store.project, "")))
+            self.real[folder] = os.path.join(self._place(above), name) if inside and not undo._is_link(folder) \
                 else os.path.realpath(folder)
         return self.real[folder]
 
