@@ -782,7 +782,8 @@ class Store:
         """The copies an earlier version kept of this project in a data folder of its own (`_other_versions`)
         become this store's: the one with the latest row. One in use stays; once this store has a record of its
         own it stays for good, and `undo list` says where it is (`_elsewhere`)."""
-        cut = os.path.lexists(self.shadow)  # by a move that stopped between its two renames: the record is still there
+        from boxdawn_guard import undo_first
+        cut = os.path.lexists(self.shadow)  # by a move that stopped before its last rename: the record is still there
         found = []
         for data_dir in _other_versions(os.path.dirname(self.root)):
             old = Store(self.project, data_dir)
@@ -798,10 +799,12 @@ class Store:
             try:
                 if not cut:
                     os.rename(old.shadow, self.shadow)
+                moved = undo_first.move(old, self)
                 try:
                     os.rename(old.log, self.log)
-                except OSError:  # both or neither: a record without its copies would list what is not there
+                except OSError:  # all or nothing: a record without its copies would list what is not there
                     if not cut:
+                        undo_first.move(self, old, moved)
                         os.rename(self.shadow, old.shadow)
             except OSError:
                 pass
@@ -1649,8 +1652,8 @@ class Store:
         return f"{dropped} old dropped"
 
     def prune(self, now: float | None = None) -> int:
-        """Drops snapshots older than `KEEP_SECONDS`, then the oldest until the store
-        fits `MAX_STORE_BYTES`. The newest one always stays. The caller holds the lock.
+        """Drops what is older than `KEEP_SECONDS`, then until the store fits `MAX_STORE_BYTES` the oldest of what is
+        held for commands (`undo_first`) and the oldest snapshots. The newest one always stays. The caller holds the lock.
         The record says what is a snapshot: whatever the store holds that the record does not
         list goes too (left by a clean-up that was stopped after it rewrote the record)."""
         now = time.time() if now is None else now
@@ -1693,13 +1696,14 @@ class Store:
             dropped += len(rows)
 
         from boxdawn_guard import undo_first
-        undo_first.drop_old(self, now, MAX_STORE_BYTES)
+        undo_first.drop_old(self, now)
         old = [r for r in kept[:-1] if now - r["at"] > KEEP_SECONDS]
         if old:
             drop(old)
             kept = [r for r in kept if r not in old]
         else:
             sweep()
+        undo_first.drop_old(self, now, MAX_STORE_BYTES)  # only now: what was too old may have been all there was too much of
         while len(kept) > 1 and self.size() > MAX_STORE_BYTES:
             oldest = kept[:max(1, len(kept) // 4)]
             drop(oldest)
@@ -1823,7 +1827,8 @@ def before_command(payload: dict, data_dir: str | None) -> dict | None:
         try:
             if payload.get(LOSES) and (seconds := undo_first.time_for(store, free)):
                 with contextlib.suppress(Exception):  # it only adds: the snapshot is what counts
-                    held = undo_first.take(store, payload[LOSES], seconds) or {}
+                    held = undo_first.take(store, payload[LOSES], seconds,
+                                           (payload.get("cwd"), os.environ.get("CLAUDE_PROJECT_DIR"))) or {}
         except BaseException:
             store.release()
             raise

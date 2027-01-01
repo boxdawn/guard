@@ -15,7 +15,7 @@ import pytest
 pytest.importorskip("tree_sitter_bash")
 
 from boxdawn_guard import codex_hook, command_hook, copilot_hook, cursor_hook, hook_time, undo  # noqa: E402
-from boxdawn_guard.tests.test_undo import RESTORE_ENDS, project  # noqa: E402,F401 - `project` is a fixture
+from boxdawn_guard.tests.test_undo import RESTORE_ENDS, held_while_busy, project  # noqa: E402,F401 - `project` is a fixture
 
 _PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "plugin")
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -597,3 +597,12 @@ def test_the_entry_knows_the_undo_word():
     entry = os.path.join(os.path.dirname(_PLUGIN), "packaging", "guard_entry.py")
     with open(entry, encoding="utf-8") as f:
         assert '["cursor-undo"]' in f.read()
+
+
+@_needs_git
+@pytest.mark.shipped_hook_budget
+def test_what_a_command_loses_is_held_where_no_snapshot_is_ready(project, monkeypatch, capsys):
+    """Within the hook's own deadline: what it gives when that passes is the decision, and no row."""
+    held, row = held_while_busy(project, _data(), lambda: (
+        _as_the_app(monkeypatch, project), _hook(_shell(project, "rm notes.txt"), monkeypatch, capsys, deadline=None)))
+    assert held == ["notes.txt"] and row["unprotected"].startswith("another snapshot")

@@ -15,7 +15,7 @@ import pytest
 pytest.importorskip("tree_sitter_bash")
 
 from boxdawn_guard import codex_hook, copilot_hook, hook_time, undo  # noqa: E402
-from boxdawn_guard.tests.test_undo import RESTORE_ENDS, project  # noqa: E402,F401 - `project` is a fixture
+from boxdawn_guard.tests.test_undo import RESTORE_ENDS, held_while_busy, project  # noqa: E402,F401 - `project` is a fixture
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _CODEX = os.path.join(_ROOT, "plugin-codex")
@@ -379,3 +379,12 @@ def test_the_program_has_the_hooks_parts():
     with open(os.path.join(_ROOT, "packaging", "guard_entry.py"), encoding="utf-8") as f:
         entry = f.read()
     assert 'sys.argv[1:2] == ["codex-prompt"]' in entry and 'sys.argv[1:2] == ["codex-start"]' in entry
+
+
+@_needs_git
+@pytest.mark.shipped_hook_budget
+def test_what_a_command_loses_is_held_where_no_snapshot_is_ready(project, monkeypatch, capsys):
+    """Within the hook's own deadline: what it gives when that passes is the decision, and no row."""
+    held, row = held_while_busy(project, _data(), lambda: _hook(
+        _shell(project, "rm notes.txt"), monkeypatch, capsys, deadline=None))
+    assert held == ["notes.txt"] and row["unprotected"].startswith("another snapshot")

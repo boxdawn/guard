@@ -933,6 +933,8 @@ class _PowerShell:
             return ["~"]
         t = _native_path(targets[0])
         if t is None or t in ("-", "+") or _provider(t) or re.search(r"[*?\[]", t):
+            if t is not None and not _provider(t) and re.search(r"[*?\[]", t):
+                self.j.cd_named.append(self.j._absolute(_UNQUOTED.sub(r"\1", t), self.j.cwd))
             return [None]
         if re.match(r"[A-Za-z]:(?![\\/])", t) or any(
                 s != s.rstrip(" .") and s not in (".", "..") for s in re.split(r"[\\/]", t)):
@@ -1215,7 +1217,7 @@ class _PowerShell:
         """As `command_guard._Judge._loses`, for a path PowerShell reads."""
         t = _native_path(target)
         if t is None or not _provider(t) and not re.match(r"^[A-Za-z]:(?![\\/])", t):
-            self.j._loses(t, how)
+            self.j._loses(None if t is None else _UNQUOTED.sub(r"\1", t), how, dots=True)
 
     def _made_in_data(self, target: Value) -> None:
         """As `command_guard._Judge._made_in_data`, for a path PowerShell reads: one of another provider, or relative
@@ -1914,9 +1916,9 @@ class _PowerShell:
         for t in map(_native_path, b.get("destination") or ["."]):
             if t is None or not _provider(t):
                 j._loses_at([t], (b.get("path") or []) + (b.get("literalpath") or []),
-                            "written" if rule == "cp.outside" else "replaced")
+                            "written" if rule == "cp.outside" else "replaced", dots=True)
                 if rule == "cp.outside" and "recurse" in b:
-                    j._loses_into([t], (b.get("path") or []) + (b.get("literalpath") or []))
+                    j._loses_into([t], (b.get("path") or []) + (b.get("literalpath") or []), dots=True)
         for t in b.get("destination") or ["."]:
             if (where := self._where(t)) not in ("outside", "unknown"):
                 continue
@@ -2411,6 +2413,9 @@ def _provider(path: str) -> bool:
         return not re.match(r"^(Microsoft\.PowerShell\.Core\\)?FileSystem::", path, re.I)
     m = re.match(r"^([A-Za-z][\w.]*):", path)
     return bool(m) and len(m.group(1)) > 1
+
+
+_UNQUOTED = re.compile(r"`([*?\[\]`])")  # a pattern's letter that stands for itself: `undo_first` reads it both ways
 
 
 def _native_path(v: Value) -> Value:

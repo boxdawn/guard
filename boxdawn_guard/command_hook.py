@@ -474,6 +474,11 @@ def last_rules() -> frozenset:
     return found | {hook_time.CUT_SHORT} if hook_time.cuts > _cuts_before else found
 
 
+# What the lines judged so far name to lose (`undo.LOSES`), for a tool whose hook judges one call as several
+# (`copilot_hook.snapshot_in_time` takes it).
+lost: list = []
+
+
 def decide(payload: dict) -> dict | None:
     global _last_verdict, _cuts_before
     _last_verdict = None
@@ -592,6 +597,8 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
     _unattended = where["unattended"]
     if tool in _PATCH_TOOLS or tool == _GROK_DELETE:
         verdict = _last_verdict = _patch_verdict(written, deleted, known_env, where)
+        if tool == _GROK_DELETE:
+            payload[undo.LOSES] = [(os.path.join(where["cwd"], path), "gone", None, None) for path in deleted]
         if verdict is None:
             return None
     elif tool in _FILE_TOOLS:
@@ -612,6 +619,8 @@ def _decide(payload: dict, alone: bool = True) -> dict | None:
         finally:
             LOSES.reset(noted)
         payload[undo.LOSES] = list(dict.fromkeys(loses))
+        if len(lost) <= 5000:
+            lost.extend(loses)
         verdict = _last_verdict = _secret_kept_out(verdict, tool_input["command"])
         # Asked with undo off too while copies taken when it was on are still there to go back to.
         if _UNDO_RESTORE.search(tool_input["command"]) and _copies_to_go_back_to(payload, data_dir) and \

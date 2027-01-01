@@ -171,7 +171,7 @@ def test_the_disk_says_whether_a_name_in_another_letter_case_is_the_same(project
     _write(project, "notes/a", b"a")
     _write(other, "notes/a", b"a")  # the same file, or one of another project
     found = undo_first._Finder(_store(project), time.perf_counter() + 5)
-    found.look([(os.path.join(other, "notes"), "gone", None)])
+    found.look([(os.path.join(other, "notes"), "gone", None, False)])
     assert list(found.files) == (["notes/a"] if one else [])
     assert opencode_hook._project_files([os.path.join(other, "notes", "a")], project, project) == (["notes/a"] if one else [])
     _hook(project, "rm -rf notes")
@@ -208,10 +208,10 @@ def test_nothing_outside_the_project_is_held(project, busy, tmp_path):
     outside.mkdir()
     (outside / "x").write_bytes(b"x")
     found = undo_first._Finder(_store(project), time.perf_counter() + 5)
-    found.look([(str(outside / "x"), "gone", None), (os.path.join(project, "..", "outside"), "gone", None)])
+    found.look([(str(outside / "x"), "gone", None, False), (os.path.join(project, "..", "outside"), "gone", None, False)])
     if os.name != "nt":
         os.symlink(outside, os.path.join(project, "way"))
-        found.look([(os.path.join(project, "way", "x"), "gone", None)])
+        found.look([(os.path.join(project, "way", "x"), "gone", None, False)])
     assert not found.files
 
 
@@ -249,7 +249,7 @@ def test_it_does_not_stand_in_for_a_snapshot(project, busy, monkeypatch):
     subprocess.run(["git", "-C", project, "add", "f"], check=True)
     row, out = _hook(project, "git reset --hard; rm f")
     assert out["hookSpecificOutput"]["permissionDecision"] == "ask" and "unprotected" in row
-    assert undo.before_command({**_payload(project, "rm f"), undo.LOSES: [(os.path.join(project, "f"), "gone", None)]},
+    assert undo.before_command({**_payload(project, "rm f"), undo.LOSES: [(os.path.join(project, "f"), "gone", None, False)]},
                                _data()) is None
 
 
@@ -299,7 +299,8 @@ def _hold(project, *rels):
     return n
 
 
-def test_a_command_that_did_not_run_leaves_nothing_after_the_next_snapshot(project):
+def test_a_command_that_did_not_run_leaves_nothing_after_the_next_snapshot(project, monkeypatch):
+    monkeypatch.setattr(undo_first, "MOST_READ", 0)
     _write(project, "f", b"old")
     n = _hold(project, "f")
     assert os.stat(os.path.join(project, "f")).st_nlink == 2
@@ -308,7 +309,8 @@ def test_a_command_that_did_not_run_leaves_nothing_after_the_next_snapshot(proje
     assert os.stat(os.path.join(project, "f")).st_nlink == 1 and undo_first._names(_store(project), n) is None
 
 
-def test_what_was_deleted_stays_and_what_was_not_loses_its_second_name(project, capsys):
+def test_what_was_deleted_stays_and_what_was_not_loses_its_second_name(project, monkeypatch, capsys):
+    monkeypatch.setattr(undo_first, "MOST_READ", 0)
     _write(project, "f", b"old")
     _write(project, "g", b"old g")
     n = _hold(project, "f", "g")
@@ -382,7 +384,7 @@ def test_it_stops_when_its_time_is_up_and_says_so(project, monkeypatch):
         real(*a, **k)
     monkeypatch.setattr(os, "link", slow)
     started = time.perf_counter()
-    said = undo_first.take(_store(project), [(os.path.join(project, "n"), "gone", None)], 0.5)
+    said = undo_first.take(_store(project), [(os.path.join(project, "n"), "gone", None, False)], 0.5)
     assert time.perf_counter() - started < 2 and 0 < said["held"] < 400
     assert len(said["missed"]) + said.get("missed_more", 0) + said["held"] == 400
 
@@ -531,8 +533,8 @@ def test_the_list_and_a_restore_say_why_it_is_no_longer_held(project, busy, monk
             _free(low, 2 ** 20)
             undo_first.free_room(store)
     elif why == "later":
-        monkeypatch.setattr(undo_first, "MOST_HELD", 5000)
-        _held_and_deleted(project, "b.txt")  # each counts twice: its second name, and its bytes
+        monkeypatch.setattr(undo_first, "MOST_HELD", undo_first._bytes(store, n) + 1)
+        _held_and_deleted(project, "b.txt")
     elif why == "old":
         undo_first.drop_old(store, time.time() + undo.KEEP_SECONDS + 60)
     elif why == "size":
@@ -559,3 +561,201 @@ def test_why_one_went_is_forgotten_after_the_record_has_forgotten_it(project, bu
     assert undo_first._why_gone(store, n) == undo_first.GONE["room"]
     undo_first.drop_old(store, time.time() + 2 * undo.KEEP_SECONDS + 60)
     assert undo_first._why_gone(store, n) == "why is not known"
+
+
+def _held(project, command, tool="Bash", cwd=None):
+    """The files held for the line, and the record's row."""
+    payload = {**_payload(project, command), "tool_name": tool, **({"cwd": cwd} if cwd else {})}
+    command_hook._snapshot_before(payload, command_hook.decide(payload))
+    row = _store(project).rows()[-1]
+    return sorted(undo_first._names(_store(project), row["p"])["files"]) if "p" in row else [], row
+
+
+_needs_reader = pytest.mark.skipif(os.name != "nt" or not os.environ.get("BDX_PSPARSE"), reason="PowerShell's reader")
+
+
+@pytest.mark.parametrize("tool, line, dots", [
+    pytest.param("PowerShell", "Remove-Item -Force sub/*", True, marks=_needs_reader),
+    pytest.param("PowerShell", "Move-Item -Force new/* sub", True, marks=_needs_reader),
+    pytest.param("PowerShell", "Copy-Item -Force -Recurse new/* sub", True, marks=_needs_reader),
+    ("Bash", "shopt -s dotglob; rm sub/*", True), ("Bash", "bash -O dotglob -c 'rm sub/*'", True),
+    ("Bash", "setopt globdots; rm sub/*", True), ("Bash", "GLOBIGNORE=x; rm sub/*", True),
+    ("Bash", "cmd /c 'del /q sub\\*.*'", True),
+    ("Bash", "rm sub/*", False), ("Bash", "rm sub/.*", None)])
+def test_a_pattern_names_what_its_shell_takes_it_for(project, busy, tool, line, dots):
+    """Bash leaves out the names that begin with a dot unless it is told not to; PowerShell and cmd do not."""
+    for name in ("sub/.env", "sub/plain", "new/.env", "new/plain"):
+        _write(project, name, b"k")
+    if "cmd" in line and os.name != "nt":
+        pytest.skip("cmd")
+    held, _ = _held(project, line, tool)
+    wanted = {True: ["sub/.env", "sub/plain"], False: ["sub/plain"], None: ["sub/.env"]}[dots]
+    assert [n for n in held if n.startswith("sub/")] == wanted
+
+
+@pytest.mark.parametrize("line, cwd", [("rm *.tsx", "app/[id]"), ("cd 'app/[id]' && rm *.tsx", ""), ("rm 'app/[id]/'*.tsx", ""),
+                                       ("rm 'app/[id]/a.tsx' 'app/[id]/b.tsx'", ""), ("rm app/*/*.tsx", "")])
+def test_a_folder_with_brackets_in_its_name(project, busy, line, cwd):
+    for name in ("a.tsx", "b.tsx", "c.css"):
+        _write(project, f"app/[id]/{name}", b"k")
+    assert _held(project, line, cwd=os.path.join(project, cwd))[0] == ["app/[id]/a.tsx", "app/[id]/b.tsx"]
+
+
+@_needs_reader
+@pytest.mark.parametrize("line", ["Set-Location -LiteralPath 'app/[id]'; Remove-Item *.tsx", "cd 'app/[id]'; Remove-Item *.tsx",
+                                  "Remove-Item 'app/`[id`]/*.tsx'", "Remove-Item -LiteralPath 'app/[id]/a.tsx', 'app\\[id]\\b.tsx'"])
+def test_a_folder_with_brackets_in_powershell(project, busy, line):
+    for name in ("a.tsx", "b.tsx", "c.css"):
+        _write(project, f"app/[id]/{name}", b"k")
+    assert _held(project, line, "PowerShell")[0] == ["app/[id]/a.tsx", "app/[id]/b.tsx"]
+
+
+def test_a_project_with_brackets_in_its_name(project, busy, monkeypatch, tmp_path):
+    there = str(tmp_path / "proj[1]")
+    _write(there, "a.txt", b"k")
+    _write(str(tmp_path / "proj1"), "a.txt", b"another project's")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", there)
+    other = _store(there)
+    assert other.acquire()
+    try:
+        assert _held(there, "rm *.txt")[0] == ["a.txt"]
+    finally:
+        other.release()
+
+
+def test_a_pattern_that_names_nothing_is_said_to(project, busy, capsys):
+    assert _held(project, "rm -f src/*.pyc")[1]["none"] == ["src/*.pyc"]
+    assert "nothing found for: src/*.pyc" in _undo(project, "list", capsys=capsys)[1]
+    assert "none" not in _held(project, "rm -f src/*.pyc notes.txt")[1]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links")
+@pytest.mark.parametrize("line", ["echo x > link", "cp mixed.txt link", "echo x | tee link", "truncate -s 0 link", "sort -o link mixed.txt",
+                                  "sed -i --follow-symlinks s/a/b/ link"])
+def test_what_is_written_through_a_link_is_the_file_it_leads_to(project, busy, capsys, line):
+    os.symlink("src/app.py", os.path.join(project, "link"))
+    was = _text(project, "src/app.py")
+    held, _ = _held(project, line)
+    assert held == ["src/app.py"]
+    _write(project, "src/app.py", b"x")
+    assert _undo(project, "restore", "p1", "--all", capsys=capsys)[0] == 0
+    assert _text(project, "src/app.py") == was and os.readlink(os.path.join(project, "link")) == "src/app.py"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links")
+def test_one_that_leads_out_of_the_project_is_said_not_to_be_held(project, busy, tmp_path):
+    (tmp_path / "outside").write_bytes(b"x")
+    for name, to in (("link", tmp_path / "outside"), ("nowhere", tmp_path / "none"), ("null", "/dev/null"), ("way", tmp_path)):
+        os.symlink(to, os.path.join(project, name))
+    held, row = _held(project, "echo x | tee link nowhere null way")
+    assert held == [] and row["missed"] == ["link"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links")
+@pytest.mark.parametrize("line", ["rm link", "mv mixed.txt link", "sed -i s/a/b/ link", "install mixed.txt link",
+                                  "cp --remove-destination mixed.txt link"])
+def test_what_takes_the_link_away_is_held_as_the_link(project, busy, line):
+    os.symlink("src/app.py", os.path.join(project, "link"))
+    held, _ = _held(project, line)
+    assert "link" in held and "src/app.py" not in held
+
+
+def test_what_is_outside_by_its_name_is_not_asked_of_the_disk(project, busy, monkeypatch, capsys):
+    """It may be on a server that does not answer."""
+    asked = []
+    for name in ("lstat", "stat", "scandir"):
+        real = getattr(os, name)
+        monkeypatch.setattr(os, name, lambda path, *a, real=real, **k: (asked.append(str(path)), real(path, *a, **k))[1])
+    away = "//server.invalid/share" if os.name == "nt" else "/server.invalid/share"
+    there = away.replace("/", os.sep)
+    found = undo_first._Finder(_store(project), time.perf_counter() + 5)
+    found.look([(os.path.join(there, "x"), "written", None, False), (os.path.join(there, "*"), "gone", None, True),
+                (there, "into", os.path.join(project, "src"), False)])
+    assert not [path for path in asked if "server.invalid" in path] and not found.files and found.outside
+    asked.clear()
+    if os.name == "nt":
+        found.look([(project, "into", there, False)])
+        assert not [path for path in asked if "server.invalid" in path] and found.unknown
+    assert undo_first.said_in_list(_store(project), {"outside": True}).endswith("nothing is held: some are outside the project")
+
+
+def test_the_folder_may_be_named_in_another_way_than_the_project_is(project, busy, tmp_path):
+    """macOS: the session is in `/tmp/x`, and the project is known as `/private/tmp/x`."""
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(project, str(tmp_path / "way"))
+    else:
+        os.symlink(project, tmp_path / "way")
+    assert _held(project, "rm notes.txt", cwd=str(tmp_path / "way"))[0] == ["notes.txt"]
+
+
+def test_a_file_the_command_did_not_touch_is_not_said_to_be_changed(project, busy, monkeypatch, capsys):
+    """Only its second name was made in time, and that went with the next snapshot."""
+    monkeypatch.setattr(undo_first, "MOST_READ", 0)
+    _held(project, "rm notes.txt mixed.txt")
+    was = _text(project, "mixed.txt")
+    os.remove(os.path.join(project, "notes.txt"))
+    time.sleep(0.05)
+    undo_first.tidy(_store(project), time.time(), 5)
+    code, said = _undo(project, "restore", "p1", capsys=capsys)
+    assert code == 0 and "2 of the 2 files" in said and "written into" not in said
+    _write(project, "mixed.txt", was + b"more")
+    said = _undo(project, "restore", "p1", "--all", capsys=capsys)[1]
+    assert "mixed.txt (it was still there when the next snapshot was taken: that one has it)" in said and "written into" not in said
+
+
+def test_what_is_read_takes_its_room_once(project, busy):
+    _write(project, "f", b"x" * 100_000)
+    _held(project, "rm f")
+    store = _store(project)
+    assert os.stat(os.path.join(project, "f")).st_nlink == 1 and undo_first._bytes(store, 1) == 100_000
+    before = store.size()
+    _held(project, "rm f"), _held(project, "rm f")
+    undo_first.drop_old(store, time.time(), store.size() - 1)
+    assert [bool(undo_first._names(store, n)) for n in (1, 2, 3)] == [False, True, True] and store.size() > before
+
+
+def test_no_more_is_read_than_is_allowed(project, busy, monkeypatch):
+    for i in range(32):
+        _write(project, f"f{i:02}", b"x" * 100)
+    monkeypatch.setattr(undo_first, "MOST_READ", 250)
+    _held(project, "rm f*")
+    assert os.path.getsize(os.path.join(undo_first.folder(_store(project)), "1", "data")) == 200
+
+
+def test_the_time_is_looked_at_between_the_files_that_were_read(project, monkeypatch):
+    for i in range(20):
+        _write(project, f"f{i:02}", b"x" * 100)
+    real = undo_first._read
+
+    def slow(full, st):
+        time.sleep(0.05)
+        return real(full, st)
+    monkeypatch.setattr(undo_first, "_read", slow)
+    monkeypatch.setattr(undo_first.hashlib, "sha256", lambda data, real=undo_first.hashlib.sha256: (time.sleep(0.05), real(data))[1])
+    files = {f"f{i:02}": (os.lstat(os.path.join(project, f"f{i:02}")), "gone") for i in range(20)}
+    started = time.perf_counter()
+    undo_first.hold(_store(project), files, 0.3)
+    assert time.perf_counter() - started < 0.8
+
+
+def test_old_snapshots_go_before_what_is_held(project, monkeypatch):
+    _write(project, "big", os.urandom(300_000))
+    _hook(project, "echo one")
+    os.remove(os.path.join(project, "big"))
+    _hook(project, "echo two")
+    store = _store(project)
+    assert store.acquire() and len(store.snapshots()) == 2
+    monkeypatch.setattr(undo, "HOOK_BUDGET", 0.4)  # only now: the two above had all the time they needed
+    _held(project, "rm notes.txt")
+    rows = store.rows()
+    rows[0]["at"] -= undo.KEEP_SECONDS + 60
+    store._write_new(store.log, [json.dumps(r) + "\n" for r in rows], append=False)
+    monkeypatch.setattr(undo, "MAX_STORE_BYTES", 200_000)
+    assert store.size() > 200_000
+    store.prune()
+    assert undo_first._names(store, 1) and store.size() <= 200_000
+    monkeypatch.setattr(undo, "MAX_STORE_BYTES", 10)
+    store.prune()
+    store.release()
+    assert undo_first._names(store, 1) is None and len(store.snapshots()) == 1

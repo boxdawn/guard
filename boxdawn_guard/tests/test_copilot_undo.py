@@ -17,7 +17,7 @@ import pytest
 pytest.importorskip("tree_sitter_bash")
 
 from boxdawn_guard import command_hook, copilot_hook, undo  # noqa: E402
-from boxdawn_guard.tests.test_undo import RESTORE_ENDS, project  # noqa: E402,F401 - `project` is a fixture
+from boxdawn_guard.tests.test_undo import RESTORE_ENDS, held_while_busy, project  # noqa: E402,F401 - `project` is a fixture
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -286,3 +286,11 @@ def test_place_starts_the_first_snapshot_unless_off(tmp_path, off):
             break
         threading.Event().wait(0.05)
     assert sorted(lines) == (["undo-clean"] if off else sorted(["undo-clean", f"undo-start {proj}"]))
+
+
+@pytest.mark.shipped_hook_budget
+def test_what_a_command_loses_is_held_where_no_snapshot_is_ready(project, monkeypatch, capsys):
+    """Within the hook's own deadline: what it gives when that passes is the decision, and no row."""
+    held, row = held_while_busy(project, os.environ["CLAUDE_PLUGIN_DATA"], lambda: _main(
+        _call(project, "rm notes.txt"), monkeypatch, capsys, deadline=None))
+    assert held == ["notes.txt"] and row["unprotected"].startswith("another snapshot")

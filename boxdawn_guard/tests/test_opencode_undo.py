@@ -15,7 +15,7 @@ import pytest
 pytest.importorskip("tree_sitter_bash")
 
 from boxdawn_guard import codex_hook, copilot_hook, hook_time, opencode_hook, undo  # noqa: E402
-from boxdawn_guard.tests.test_undo import RESTORE_ENDS, project  # noqa: E402,F401 - `project` is a fixture
+from boxdawn_guard.tests.test_undo import RESTORE_ENDS, held_while_busy, project  # noqa: E402,F401 - `project` is a fixture
 
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 _REFUSED = "git push --force origin main"
@@ -754,3 +754,25 @@ def test_the_answer_is_the_one_given_without_a_data_folder(project, monkeypatch,
     with_data = _hook(_shell(project, line), monkeypatch, capsys)
     monkeypatch.setattr(opencode_hook, "_keeps", lambda: None)
     assert _hook(_shell(project, line), monkeypatch, capsys) == with_data
+
+
+@_needs_git
+@pytest.mark.shipped_hook_budget
+def test_what_a_command_loses_is_held_where_no_snapshot_is_ready(project, monkeypatch, capsys):
+    """Within the hook's own deadline: what it gives when that passes is the decision, and no row."""
+    held, row = held_while_busy(project, _data(), lambda: _hook(
+        _shell(project, "rm notes.txt"), monkeypatch, capsys, deadline=None))
+    assert held == ["notes.txt"] and row["unprotected"].startswith("another snapshot")
+
+
+@_needs_git
+@pytest.mark.shipped_hook_budget
+@pytest.mark.parametrize("ask, lost", [
+    (lambda p: _allowed(p, "truncate -s 0 notes.txt"), ["notes.txt"]),
+    (lambda p: _allowed(p, "truncate -s 0 app.py", cwd=os.path.join(p, "src")), ["src/app.py"]),
+    (lambda p: _patch(p, "src/app.py"), ["src/app.py"]),
+    (lambda p: _patch(p, "src/app.py", _NEXT_DOOR, kind="snapshot"), ["src/app.py"]),
+])
+def test_so_is_what_the_person_allowed_and_what_a_patch_deletes(project, monkeypatch, capsys, ask, lost):
+    held, _ = held_while_busy(project, _data(), lambda: _hook(ask(project), monkeypatch, capsys, deadline=None))
+    assert held == lost

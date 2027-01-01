@@ -11,6 +11,7 @@ How: each file gets a second name (a hard link) in a folder of the store, which 
 outlives a delete. It does not outlive a write into the file itself (`>`, `cp`, an editor), which changes what
 both names hold. So in the time left the bytes are read too, the files written into first; and where only the
 second name is there, a restore takes it only if its size and time are still those of the moment it was made.
+Once its bytes are read a file needs no second name, and has none.
 Wrong bytes are never put back as if they were right: the file is named instead.
 
 Known limits:
@@ -37,6 +38,7 @@ import shutil
 import stat
 import sys
 import time
+import unicodedata
 
 from boxdawn_guard import undo
 
@@ -46,6 +48,7 @@ SLOW = 2.0     # the last snapshot took longer than this: the next may not be in
 MOST_BYTES = 1024 ** 3        # of one command's files: a deleted file with a second name gives no room back
 MOST_HELD = 1024 ** 3         # of all commands' together: the oldest go for the next one's
 MOST_READ = 256 * 1024 ** 2   # and what is read of them
+AT_ONCE = 64 * 1024 ** 2      # and of that at one time, between two looks at the time
 TIDY_SECONDS = 0.2
 HALF_MADE = 600  # seconds after which a folder without its list is one whose hook was stopped
 GONE = {"room": "the disk had too little room", "later": "its room went to the files of later commands",
@@ -59,13 +62,26 @@ def folder(store) -> str:
 
 
 # -- which files -------------------------------------------------------------------------------
+def _parts(path: str) -> list[str]:
+    parts = os.path.normpath(path).split(os.sep)
+    return parts if parts[-1] else parts[:-1]
+
+
+def _same_text(parts: list[str]) -> list[str]:
+    return [unicodedata.normalize("NFC", part).casefold() for part in parts]
+
+
 class _Finder:
-    def __init__(self, store, end: float):
+    def __init__(self, store, end: float, folders=()):
+        """`folders`: other names of the project, or of folders in it, that the line's paths may begin with."""
         self.store, self.end = store, end
+        self.roots = [_parts(one) for one in (store.project, *folders) if isinstance(one, str) and os.path.isabs(one)]
         self.files: dict[str, tuple[os.stat_result, str]] = {}
         self.missed: list[str] = []
         self.apart: list[str] = []  # what no snapshot holds either
         self.cut = False  # out of time before all were found
+        self.outside = self.unknown = False
+        self.none: list[str] = []  # patterns of what it deletes, where nothing was found for them
         self.bytes = 0
         self.above: dict[str, bool] = {}
 
@@ -77,22 +93,58 @@ class _Finder:
         return max(0.05, self.end - time.perf_counter())
 
     def look(self, lost) -> None:
-        for path, how, named in sorted(set(lost), key=lambda one: (_ORDER[one[1]], str(one[0]))):
+        for path, how, named, dots in sorted(set(lost), key=lambda one: (_ORDER[one[1]], str(one[0]))):
             if path is None or self.late():
                 continue
-            some = [path] if os.path.lexists(undo._long(path)) or not glob.has_magic(path) else glob.iglob(path)
+            parts, n = _parts(path), self._inside(path)
+            if not n:
+                self.outside = True
+                continue
+            some = self._named(parts, n, dots)
+            if not some and how == "gone" and not self.cut:
+                self.none.append("/".join(parts[n:]))
             for one in some:
                 if self.late():
                     break
                 with contextlib.suppress(OSError, ValueError):
                     if how == "into":
-                        self._into(one, named)
+                        self._into(one, named, dots)
                     else:
                         self._one(one, how, named)
 
-    def _into(self, there: str, source: str) -> None:
+    def _inside(self, path: str) -> int:
+        """How many of the path's parts are the project's, or those of another of `roots`; 0: it is outside by its
+        letters. The disk is not asked: a path outside may be on a server that does not answer."""
+        parts = _same_text(_parts(path))
+        return max((len(root) for root in self.roots if parts[:len(root)] == _same_text(root)), default=0)
+
+    def _named(self, parts: list[str], n: int, dots: bool | None) -> list[str]:
+        """The path, or what is there that it names as a pattern; its first `n` parts are none. A part that is there
+        as it is written counts besides: a folder may be called `[id]`, and the shell may have read it in quotes."""
+        found = [os.sep.join(parts[:n]) + os.sep]
+        for part in parts[n:]:
+            if dots is None or not glob.has_magic(part):
+                found = [os.path.join(one, part) for one in found]
+                continue
+            more = []
+            for one in found:
+                if self.late():
+                    return []
+                if os.path.lexists(undo._long(os.path.join(one, part))):
+                    more.append(os.path.join(one, part))
+                with contextlib.suppress(OSError):
+                    more += [os.path.join(one, name) for name in fnmatch.filter(os.listdir(undo._long(one)), part)
+                             if name != part and (dots or part[0] == "." or name[0] != ".")]
+            found = more
+        return found
+
+    def _into(self, there: str, source: str, dots: bool | None) -> None:
         """The files under `there` that a copy of the folder `source` writes over."""
-        for top in [source] if os.path.lexists(undo._long(source)) or not glob.has_magic(source) else glob.iglob(source):
+        n = self._inside(source)
+        if not n and source.replace("\\", "/").startswith("//"):
+            self.unknown = True  # on a server, which may not answer
+            return
+        for top in self._named(_parts(source), n or 1, dots):
             top = os.path.normpath(top)
             stack = [""]
             while stack and not self.late():
@@ -121,7 +173,14 @@ class _Finder:
         real = path if os.path.normcase(path) == os.path.normcase(project) else \
             os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
         if (rel := undo._below(real, project)) is None:
+            self.outside = True
             return
+        if how == "written" and undo._is_link(real):  # what changes is the file it leads to
+            link, real = rel, os.path.realpath(real)
+            if not (rel := undo._below(real, project)):
+                if os.path.isfile(real):
+                    self.missed.append(link)
+                return
         if rel and self._left_out(rel):
             return self.apart.append(rel)
         st = undo._lstat(real)
@@ -192,10 +251,12 @@ class _Finder:
 
 # -- holding them ------------------------------------------------------------------------------
 def _new_folder(store) -> tuple[int, str]:
-    """A folder of its own for each command, made in one step: two hooks at once need no lock."""
+    """A folder of its own for each command, made in one step: two hooks at once need no lock. Its number is none
+    that an earlier version gave either: what that one holds comes here under its own (`move`), maybe just now."""
     root = folder(store)
     os.makedirs(root, mode=0o700, exist_ok=True)
-    n = max(_numbers(store), default=0)
+    earlier = [undo.Store(store.project, one) for one in undo._other_versions(os.path.dirname(store.root))]
+    n = max((n for one in (*earlier, store) for n in _numbers(one)), default=0)
     while True:
         n += 1
         with contextlib.suppress(FileExistsError):
@@ -210,6 +271,18 @@ def _numbers(store) -> list[int]:
         return []
 
 
+def move(old, new, names: list[str] | None = None) -> list[str]:
+    """What the store `old` holds (or `names` of it) goes to `new`, under the same numbers; those that went."""
+    moved = []
+    for name in _listed(folder(old)) if names is None else names:
+        with contextlib.suppress(OSError):
+            os.makedirs(folder(new), mode=0o700, exist_ok=True)
+            if not os.path.lexists(os.path.join(folder(new), name)):
+                os.rename(os.path.join(folder(old), name), os.path.join(folder(new), name))
+                moved.append(name)
+    return moved
+
+
 def _read(full: str, st: os.stat_result) -> bytes | None:
     try:
         with open(undo._long(full), "rb") as f:
@@ -218,6 +291,18 @@ def _read(full: str, st: os.stat_result) -> bytes | None:
         return data if (now.st_size, now.st_mtime_ns, len(data)) == (st.st_size, st.st_mtime_ns, st.st_size) else None
     except OSError:
         return None
+
+
+def _batches(files: dict, rels: list[str]):
+    some, size = [], 0
+    for rel in rels:
+        if some and (len(some) == 32 or size + files[rel][0].st_size > AT_ONCE):
+            yield some
+            some, size = [], 0
+        some.append(rel)
+        size += files[rel][0].st_size
+    if some:
+        yield some
 
 
 def hold(store, files: dict, seconds: float | None, link: bool = True,
@@ -245,7 +330,11 @@ def hold(store, files: dict, seconds: float | None, link: bool = True,
                 held[rel] = {**about, "name": str(i)}
             except OSError:
                 pass  # no second name there, or of someone else's file: read below
-    to_read = [rel for rel in order if not stat.S_ISLNK(files[rel][0].st_mode)]
+    to_read, size = [], 0
+    for rel in order:
+        if not stat.S_ISLNK(files[rel][0].st_mode) and (end is None or size + files[rel][0].st_size <= MOST_READ):
+            to_read.append(rel)
+            size += files[rel][0].st_size
     try:
         store._room_for(min(MOST_READ, sum(files[rel][0].st_size for rel in to_read)), seconds is None)
     except undo.NoRoom:
@@ -253,15 +342,13 @@ def hold(store, files: dict, seconds: float | None, link: bool = True,
     if to_read and not late():
         put = 0
         with open(os.path.join(at, "data"), "xb") as data, concurrent.futures.ThreadPoolExecutor(8) as pool:
-            for i in range(0, len(to_read), 32):
-                some = [rel for rel in to_read[i:i + 32]
-                        if end is None or put + files[rel][0].st_size <= MOST_READ]
+            for some in _batches(files, to_read):
                 if late():
                     break
                 reads = [pool.submit(lambda rel=rel: None if late() else
                                      _read(os.path.join(store.project, rel), files[rel][0])) for rel in some]
                 for rel, read in zip(some, reads):
-                    if (got := read.result()) is not None:
+                    if (got := read.result()) is not None and not late():
                         data.write(got)
                         st = files[rel][0]
                         held.setdefault(rel, {"size": st.st_size, "time": st.st_mtime_ns,
@@ -269,6 +356,11 @@ def hold(store, files: dict, seconds: float | None, link: bool = True,
                             at=put, hash=hashlib.sha256(got).hexdigest())
                         put += len(got)
         put = os.path.getsize(os.path.join(at, "data"))
+        for about in held.values():  # its bytes are there: a second name would only take the same room again
+            if "hash" in about and "name" in about and not late():
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(at, about["name"]))
+                    del about["name"]
     else:
         put = 0
     not_held = [rel for rel in order if rel not in held]
@@ -283,10 +375,10 @@ def hold(store, files: dict, seconds: float | None, link: bool = True,
     return n, held, not_held
 
 
-def take(store, lost, seconds: float = SECONDS) -> dict | None:
-    """Holds what `lost` (`command_guard.LOSES`) names; what the record's row says of it, or None."""
+def take(store, lost, seconds: float = SECONDS, folders=()) -> dict | None:
+    """Holds what `lost` (`command_guard.LOSES`) names; what the record's row says of it, or None. `folders`: `_Finder`'s."""
     end = time.perf_counter() + seconds
-    found = _Finder(store, end)
+    found = _Finder(store, end, folders)
     found.look(lost)
     if found.files:
         try:
@@ -297,15 +389,19 @@ def take(store, lost, seconds: float = SECONDS) -> dict | None:
 
     def rest(not_held: list[str]) -> dict:
         said: dict = {}
-        for key, names in (("missed", found.missed + not_held), ("apart", list(dict.fromkeys(found.apart)))):
+        # Only where nothing at all was found: a line is read in more than one way, and one of them may name nothing.
+        none = [] if found.files or found.missed or found.apart else list(dict.fromkeys(found.none))
+        for key, names in (("missed", found.missed + not_held), ("apart", list(dict.fromkeys(found.apart))), ("none", none)):
             if names:
                 said[key] = names[:undo.NAMED]
                 if len(names) > undo.NAMED:
                     said[key + "_more"] = len(names) - undo.NAMED
         if found.cut:
             said["cut"] = True
-        if any(path is None for path, _, _ in lost):
+        if found.unknown or any(one[0] is None for one in lost):
             said["unknown"] = True
+        if found.outside:
+            said["outside"] = True
         return said
     n, held, not_held = hold(store, found.files, max(0.0, end - time.perf_counter()), say=rest) if found.files else (None, {}, [])
     return {**({} if n is None else {"p": n, "held": len(held)}), **rest(not_held)} or None
@@ -523,13 +619,17 @@ def restore(store, n: int, everything: bool, only: list[str] | None) -> tuple[li
     for rel, about in files.items():
         full = os.path.join(store.project, rel)
         data = None if "to" in about else _content(store, n, about)
+        # `tidy` took its second name: it was as it had been when the next snapshot was taken.
+        tidied = data is None and "name" in about and "hash" not in about and not os.path.lexists(
+            os.path.join(folder(store), str(n), about["name"]))
         parts = rel.split("/")
         above = [os.path.join(store.project, *parts[:i]) for i in range(1, len(parts))]
         try:
             now = undo._lstat(full)
             if now is not None and data is not None and stat.S_ISREG(now.st_mode) and now.st_size == len(data) \
                     and _read(full, now) == data or now is not None and "to" in about \
-                    and stat.S_ISLNK(now.st_mode) and os.readlink(full) == about["to"]:
+                    and stat.S_ISLNK(now.st_mode) and os.readlink(full) == about["to"] \
+                    or now is not None and tidied and (now.st_size, now.st_mtime_ns) == (about["size"], about["time"]):
                 same.append(rel)
                 continue
         except OSError:
@@ -541,6 +641,8 @@ def restore(store, n: int, everything: bool, only: list[str] | None) -> tuple[li
             left[rel] = "a file now stands where its folder was"
         elif now is not None and stat.S_ISDIR(now.st_mode):
             left[rel] = "it is a folder now"
+        elif tidied:
+            left[rel] = "it was still there when the next snapshot was taken: that one has it"
         elif data is None and "to" not in about:
             left[rel] = "what was held of it was written into since, so its old content is not certain"
         elif now is not None and not everything and only is None:
@@ -569,13 +671,14 @@ def restore(store, n: int, everything: bool, only: list[str] | None) -> tuple[li
 def _not_held(row: dict) -> list[str]:
     """What the line named and is not held, from the record's row or the list of the held."""
     more = []
-    for key, what in (("missed", "could not be held"), ("apart", "in no snapshot either")):
+    for key, what in (("missed", "could not be held"), ("apart", "in no snapshot either"), ("none", "nothing found for")):
         if names := row.get(key):
             rest = len(names) - undo.SHOWN + (row.get(key + "_more") or 0)
             more.append(f"{what}: {', '.join(map(undo._shown, names[:undo.SHOWN]))}" + (f" and {rest} more" if rest > 0 else ""))
     more += ["there was no time to look for all of them"] if row.get("cut") else []
     more += ["the disk has too little room"] if row.get("full") else []
     more += ["some are known only when it runs"] if row.get("unknown") else []
+    more += ["some are outside the project"] if row.get("outside") else []
     return more
 
 

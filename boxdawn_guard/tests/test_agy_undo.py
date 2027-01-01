@@ -17,7 +17,7 @@ import pytest
 pytest.importorskip("tree_sitter_bash")
 
 from boxdawn_guard import agy_hook, copilot_hook, hook_time, settings_paths, undo  # noqa: E402
-from boxdawn_guard.tests.test_undo import RESTORE_ENDS, project  # noqa: E402,F401 - `project` is a fixture
+from boxdawn_guard.tests.test_undo import RESTORE_ENDS, held_while_busy, project  # noqa: E402,F401 - `project` is a fixture
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _PLUGIN = os.path.join(_ROOT, "plugin")
@@ -601,3 +601,12 @@ def test_the_sh_launcher_denies_only_for_the_command_hook(tmp_path, code):
         else:
             assert (out.stdout == "") == (sub != "agy-hook")
             assert ('"deny"' in out.stdout) == (sub == "agy-hook")
+
+
+@_needs_git
+@pytest.mark.shipped_hook_budget
+def test_what_a_command_loses_is_held_where_no_snapshot_is_ready(project, monkeypatch, capsys):
+    """Within the hook's own deadline: what it gives when that passes is the decision, and no row."""
+    held, row = held_while_busy(project, _data(), lambda: _hook(
+        _command(project, "rm notes.txt"), monkeypatch, capsys, deadline=None))
+    assert held == ["notes.txt"] and row["unprotected"].startswith("another snapshot")

@@ -211,10 +211,13 @@ def _snapshot(payload: dict, out: dict | None, room: float) -> None:
 
 def snapshot_in_time(claude: dict, out: dict | None, room: float) -> None:
     """`_snapshot` for a shell call as Claude Code's hook gets it (`gemini_hook` too), `out` the
-    decision as `permissionDecision`."""
+    decision as `permissionDecision`. What the lines judged for it name to lose goes with it (`undo_first`),
+    unless the caller says what that is."""
     command = (claude.get("tool_input") or {}).get("command")
     data_dir = os.environ.get("CLAUDE_PLUGIN_DATA")
     from boxdawn_guard import command_hook, undo
+    claude.setdefault(undo.LOSES, list(dict.fromkeys(command_hook.lost)))
+    command_hook.lost.clear()
     if room >= undo.HOOK_BUDGET + undo.LOG_WAIT + _SNAPSHOT_MARGIN:
         command_hook._snapshot_before(claude, {"hookSpecificOutput": out} if out else None)
         return

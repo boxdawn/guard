@@ -17,7 +17,7 @@ import pytest
 pytest.importorskip("tree_sitter_bash")
 
 from boxdawn_guard import codex_hook, copilot_hook, gemini_hook, hook_time, settings_paths, undo  # noqa: E402
-from boxdawn_guard.tests.test_undo import RESTORE_ENDS, project  # noqa: E402,F401 - `project` is a fixture
+from boxdawn_guard.tests.test_undo import RESTORE_ENDS, held_while_busy, project  # noqa: E402,F401 - `project` is a fixture
 
 _PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "plugin-gemini")
 sys.path.insert(0, _PLUGIN)
@@ -429,3 +429,12 @@ def test_a_session_start_that_fails_says_nothing(tmp_path):
     p = subprocess.run(argv, input=json.dumps(_session(str(tmp_path))).encode(), capture_output=True, timeout=60,
                        env={**os.environ, "BDX_GEMINI_EXT": str(ext)}, cwd=str(ext))
     assert p.returncode == 0 and p.stdout.decode().strip() == "", p
+
+
+@_needs_git
+@pytest.mark.shipped_hook_budget
+def test_what_a_command_loses_is_held_where_no_snapshot_is_ready(project, monkeypatch, capsys):
+    """Within the hook's own deadline: what it gives when that passes is the decision, and no row."""
+    held, row = held_while_busy(project, _data(), lambda: _hook(
+        _shell(project, "rm notes.txt"), monkeypatch, capsys, deadline=None))
+    assert held == ["notes.txt"] and row["unprotected"].startswith("another snapshot")
