@@ -1420,17 +1420,12 @@ class Store:
         return {os.fsdecode(p) for p in said.split(b"\0") if p}
 
     def named(self, target: dict, asked: list[str]) -> set[str]:
-        """The files of snapshot `target` that `asked` names (`among`). Raises `LookupError` with every name the
-        snapshot does not hold."""
-        found, missing = self.among(self._names(target["commit"]), asked)
-        if missing:
-            raise LookupError(f"not in snapshot {target['n']}: {', '.join(_shown(w) if w.strip() else repr(w) for w in missing)}. "
-                              "Nothing was written.")
-        return found
+        """The files of snapshot `target` that `asked` names (`among`)."""
+        return self.among(self._names(target["commit"]), asked, f"in snapshot {target['n']}")
 
-    def among(self, held, asked: list[str]) -> tuple[set[str], list[str]]:
+    def among(self, held, asked: list[str], where: str) -> set[str]:
         """Those of `held` that `asked` names, files and folders, by their path from the project folder or their
-        whole path; and the words that name none."""
+        whole path. Raises `LookupError` with every name that is not `where`."""
         import unicodedata  # here: every command loads this file
         fold = (lambda rel: rel) if _tells_case(self.project) else str.lower
 
@@ -1451,7 +1446,10 @@ class Store:
             found |= hit
             if not hit:
                 missing.append(word)
-        return found, missing
+        if missing:
+            raise LookupError(f"not {where}: {', '.join(_shown(w) if w.strip() else repr(w) for w in missing)}. "
+                              "Nothing was written.")
+        return found
 
     def _read_anew(self, target: dict, names: set[str], asked: bool) -> tuple[set[str], list[str]]:
         """Before the snapshot of the present: a file whose content is not what the index says, though its size and

@@ -154,12 +154,15 @@ def test_a_file_that_is_there_again_is_left_without_all(project, busy, capsys):
     assert _undo(project, "restore", "p1", "--", "f", capsys=capsys)[0] == 0 and _text(project, "f") == b"old"
 
 
-def test_a_restore_given_an_empty_name_puts_nothing_back(project, busy, capsys):
-    """A variable that was not set: not the whole project."""
+@pytest.mark.parametrize("names, missing", [(["f", "g"], "g"), (["g", "f", "h"], "g, h"), ([""], "''")])
+def test_a_name_that_is_not_held_stops_before_anything_is_written(project, busy, capsys, names, missing):
+    """An empty one is a variable that was not set: not the whole project."""
     _write(project, "f", b"old")
     _hook(project, "rm f")
     _write(project, "f", b"made anew")
-    assert _undo(project, "restore", "p1", "--", "", capsys=capsys)[0] == 1 and _text(project, "f") == b"made anew"
+    code, said = _undo(project, "restore", "p1", "--", *names, capsys=capsys)
+    assert code == 1 and f"not held as p1: {missing}. Nothing was written." in said
+    assert _text(project, "f") == b"made anew" and undo_first._numbers(_store(project)) == [1]
 
 
 def test_the_disk_says_whether_a_name_in_another_letter_case_is_the_same(project, busy, capsys):

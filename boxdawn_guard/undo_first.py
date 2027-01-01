@@ -516,7 +516,7 @@ def restore(store, n: int, everything: bool, only: list[str] | None) -> tuple[li
         raise LookupError(n)
     files = names["files"]
     if only is not None:
-        asked, _ = store.among(files, only)
+        asked = store.among(files, only, f"held as p{n}")
         files = {rel: about for rel, about in files.items() if rel in asked}
     links: dict[str, bool] = {}
     write, same, left, over = {}, [], {}, {}
@@ -596,7 +596,10 @@ def cli(store, n: int, everything: bool, only: list[str] | None) -> int:
     """`undo restore p<n>`."""
     try:
         back, same, left, present = restore(store, n, everything, only)
-    except LookupError:
+    except LookupError as exc:
+        if type(exc) is LookupError and _names(store, n) is not None:  # a name given is not among them
+            print(f"boxdawn guard undo: {exc}", file=sys.stderr)
+            return 1
         if os.path.lexists(os.path.join(folder(store), str(n), "names.json")):
             print(f"boxdawn guard undo: the list of what is held as p{n} is damaged, so it is not known which file is which. "
                   "Nothing was written.", file=sys.stderr)
