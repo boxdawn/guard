@@ -218,6 +218,22 @@ def test_a_folder_left_out_since_under_another_case_stays_out(project):
     assert b"nner" not in _store(project).git("ls-tree", "-r", "--name-only", row["tree"])
 
 
+@pytest.mark.parametrize("name, other", [("Inner", "inner"), ("in/Inner", "in/inner"), ("Stra\u00dfe", "strasse")])
+def test_a_folder_whose_name_is_like_that_of_one_left_out_stays_in(project, name, other):
+    """Two folders on this disk, though their names are the same once letter case is folded."""
+    _write(project, f"{name}/x.txt", b"x")
+    if os.path.exists(os.path.join(project, other)):
+        pytest.skip("one folder under both names here")
+    _take(project)
+    _write(project, f"{other}/y.txt", b"y")
+    os.mkdir(os.path.join(project, other, ".git"))
+    _write(project, f"{name}/x.txt", b"changed")
+    row = _take(project)
+    assert f"{other} (repository)" in row["folders"] and f"{name} (repository)" not in row["folders"]
+    assert _held(project, row, f"{name}/x.txt") == b"changed"
+    assert other.encode() not in _store(project).git("ls-tree", "-r", "-z", "--name-only", row["tree"])
+
+
 def test_a_walk_that_runs_out_of_time_leaves_no_git_running(project, monkeypatch):
     _take(project)
     ended = []

@@ -482,6 +482,16 @@ def _is_folder(path: str) -> bool:
     return st is not None and stat.S_ISDIR(st.st_mode)
 
 
+def _same_folder(one: str, other: str) -> bool:
+    """Whether two paths whose names differ in letter case are one folder. The disk is asked, not the system's name:
+    a Mac has disks of both kinds, and on Windows one folder can be set to tell case apart."""
+    try:
+        a, b = _lstat(one), _lstat(other)
+    except OSError:
+        return True  # cannot be looked at: taken for the one that is left out
+    return a is not None and b is not None and os.path.samestat(a, b)
+
+
 def _git_would_wait(path: str) -> bool:
     """A pipe, a socket or a device at `path`, or a link to one (an older git follows the link)."""
     try:
@@ -1078,6 +1088,20 @@ class Store:
                 return True
         return False
 
+    def _left_out_above(self, rel: str, folders: dict[str, str], alike: dict[str, list[str]], seen: dict[str, bool]) -> bool:
+        """One of `folders` stands above `rel`, by its name or by one that differs in letter case and is the same
+        folder on this disk. `alike`: `folders` by their names in folded case."""
+        parts = rel.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            key = "/".join(parts[:i])
+            if key not in seen:
+                seen[key] = key in folders or any(
+                    _same_folder(os.path.join(self.project, key), os.path.join(self.project, other))
+                    for other in alike.get(key.casefold(), ()))
+            if seen[key]:
+                return True
+        return False
+
     # -- taking one --------------------------------------------------------
     def _room_for(self, size: int, going_back: bool) -> None:
         """Raises `NoRoom` when `size` more bytes would leave the store's disk with less than is kept free
@@ -1196,13 +1220,17 @@ class Store:
         # as not in the snapshot, so its files go too. They leave the index BEFORE git looks at
         # the project: git opens `.gitattributes` in every folder that holds a file it knows,
         # and a pipe under that name in a folder the walk above did not enter made it wait for ever.
-        fold = str.casefold if os.name == "nt" else (lambda p: p)
-        under = tuple(fold(rel) + "/" for rel in folders)
+        alike: dict[str, list[str]] = {}
+        for rel in folders:
+            alike.setdefault(rel.casefold(), []).append(rel)
+        under = tuple(rel + "/" for rel in alike)  # few files pass this; only those are looked at one by one
+        left_out: dict[str, bool] = {}
         self._known = {os.fsdecode(x) for x in self.git("ls-files", "-z", timeout=left()).split(b"\0") if x}
         for i, rel in enumerate(sorted(self._known)):
             if i % 256 == 255:
                 left()
-            if (under and fold(rel).startswith(under)) or self._link_above(rel, links):
+            if (under and rel.casefold().startswith(under) and self._left_out_above(rel, folders, alike, left_out)) \
+                    or self._link_above(rel, links):
                 drop.append(rel)
         if drop:
             self.git("update-index", "--force-remove", "-z", "--stdin",
