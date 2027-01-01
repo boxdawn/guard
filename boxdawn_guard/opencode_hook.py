@@ -127,11 +127,10 @@ def _program() -> str:
 def _named(command: str, cwd, project: str) -> str:
     """The line as the snapshot list shows it. Run outside the project, it says so in front: that folder's files
     are in no snapshot of the project, and the list is what the person picks from."""
-    from boxdawn_guard import command_hook
+    from boxdawn_guard import command_hook, undo
     if not isinstance(cwd, str) or not cwd.strip() or command_hook._UNDO_ONLY.fullmatch(command):
         return command  # the guard's own `undo` line is known by its text (`_snapshot_before`)
-    there, root = (os.path.normcase(os.path.realpath(p)) for p in (cwd, project))
-    if there == root or there.startswith(root.rstrip("\\/") + os.sep):
+    if undo._inside(os.path.realpath(cwd), os.path.realpath(project)):
         return command
     shown = cwd if len(cwd) <= 80 else "..." + cwd[-77:]  # a row keeps 200 characters
     return f"(run in {shown}, outside this project: no file there is in this snapshot) {command}"
@@ -140,12 +139,13 @@ def _named(command: str, cwd, project: str) -> str:
 def _project_files(paths: list[str], cwd, project: str) -> list[str]:
     """Those of `paths` that are in the project, as named from it. A link is the file itself, not where it leads:
     deleting it takes the link away."""
+    from boxdawn_guard.undo import _below
     root, found = os.path.realpath(project), []
     for path in paths:
         full = os.path.normpath(os.path.join(cwd if isinstance(cwd, str) else project, path))
         full = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
-        if os.path.normcase(full).startswith(os.path.normcase(root).rstrip("\\/") + os.sep):
-            found.append(os.path.relpath(full, root).replace(os.sep, "/"))
+        if rel := _below(full, root):
+            found.append(rel)
     return found
 
 

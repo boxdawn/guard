@@ -184,6 +184,7 @@ def _virtual_environment(entries) -> bool:
 MAX_FILE_BYTES = 50 * 1024 * 1024
 KEEP_SECONDS = 7 * 24 * 3600
 MAX_STORE_BYTES = 2 * 1024 ** 3
+CLOCKS_APART = 300       # a disk's clock may be this far ahead of this system's (WSL's `/mnt/c`: 3 s)
 CLEAN_SECONDS = 24 * 3600  # between two clean-ups of a store: each can hold its lock for 10 to 20 seconds
 HOOK_BUDGET = 3.0        # seconds the snapshot itself may take; the hook around it adds up to a second
 BACKGROUND_BUDGET = 1800.0  # seconds a snapshot in the background, or one git of a restore or the clean-up, may take
@@ -529,9 +530,31 @@ def _shown(text) -> str:
     return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in str(text))
 
 
+def _alike(one: str, other: str) -> bool:
+    """One folder under both paths, which are the same or differ in letter case only."""
+    return one == other or one.casefold() == other.casefold() and _same_folder(one, other)
+
+
+def _below(path: str, folder: str) -> str | None:
+    """`path` as named from `folder` ("" for that itself), or None where it is not in it."""
+    path, top = os.path.normpath(path), os.path.normpath(folder).rstrip("\\/")
+    parts, deep = path.split(os.sep), top.count(os.sep) + 1
+    return "/".join(parts[deep:]) if _alike(os.sep.join(parts[:deep]), top) else None
+
+
 def _inside(path: str, folder: str) -> bool:
-    path, folder = os.path.normcase(path), os.path.normcase(folder)
-    return path == folder or path.startswith(folder.rstrip("\\/") + os.sep)
+    return _below(path, folder) is not None
+
+
+def _tells_case(folder: str) -> bool:
+    """Whether two names in `folder` that differ in letter case only are two files: asked with a name it has."""
+    try:
+        for name in os.listdir(folder):
+            if name.isascii() and name.swapcase() != name:
+                return not _same_folder(os.path.join(folder, name), os.path.join(folder, name.swapcase()))
+    except OSError:
+        pass
+    return os.name != "nt"
 
 
 _SHARED = ("Desktop", "Documents", "Downloads")
@@ -572,14 +595,14 @@ def _shared_folder(project: str, homes: list[str]) -> bool:
     folders = [os.path.join(h, name) for h in homes if h for name in _SHARED]
     folders += [os.environ.get(k) or "" for k in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")]
     folders += _windows_known_folders()
-    here = os.path.normcase(project).rstrip("\\/")
+    here = os.path.normpath(project).rstrip("\\/")
     for folder in folders:
         # A share is never the project (network projects are refused before this), and
         # resolving one that cannot be reached takes many seconds on every command.
         if not folder or folder.replace("\\", "/").startswith("//"):
             continue
         try:
-            if os.path.normcase(os.path.realpath(folder)).rstrip("\\/") == here:
+            if _alike(os.path.realpath(folder).rstrip("\\/"), here):
                 return True
         except (OSError, ValueError):
             continue
@@ -1397,13 +1420,22 @@ class Store:
         return {os.fsdecode(p) for p in said.split(b"\0") if p}
 
     def named(self, target: dict, asked: list[str]) -> set[str]:
-        """The files of snapshot `target` that `asked` names: files and folders, by their path from the project
-        folder or their whole path. Raises `LookupError` with every name the snapshot does not hold."""
-        import unicodedata  # here: every command loads this file
+        """The files of snapshot `target` that `asked` names (`among`). Raises `LookupError` with every name the
+        snapshot does not hold."""
+        found, missing = self.among(self._names(target["commit"]), asked)
+        if missing:
+            raise LookupError(f"not in snapshot {target['n']}: {', '.join(_shown(w) if w.strip() else repr(w) for w in missing)}. "
+                              "Nothing was written.")
+        return found
 
-        def alike(rel: str) -> str:  # as this system's file names compare; macOS may hand over a name decomposed
-            return os.path.normcase(unicodedata.normalize("NFC", rel)).replace(os.sep, "/")
-        held = self._names(target["commit"])
+    def among(self, held, asked: list[str]) -> tuple[set[str], list[str]]:
+        """Those of `held` that `asked` names, files and folders, by their path from the project folder or their
+        whole path; and the words that name none."""
+        import unicodedata  # here: every command loads this file
+        fold = (lambda rel: rel) if _tells_case(self.project) else str.lower
+
+        def alike(rel: str) -> str:  # as file names compare on this disk; macOS may hand over a name decomposed
+            return fold(unicodedata.normalize("NFC", rel))
         found, missing = set(), []
         for word in asked:
             paths = [word] if word.strip() else []  # an empty word is a variable that was not set, not the project
@@ -1411,20 +1443,15 @@ class Store:
                 paths.append(os.path.join(os.path.realpath(os.path.dirname(word)), os.path.basename(word)))
             hit: set[str] = set()
             for path in paths:
-                try:
-                    rel = os.path.relpath(os.path.join(self.project, path), self.project).replace(os.sep, "/")
-                except ValueError:  # another drive
+                if (rel := _below(os.path.join(self.project, path), self.project)) is None:
                     continue
                 for form in (str, alike):
                     want = form(rel)
-                    hit = hit or {h for h in held if rel == "." or form(h) == want or form(h).startswith(want + "/")}
+                    hit = hit or {h for h in held if not rel or form(h) == want or form(h).startswith(want + "/")}
             found |= hit
             if not hit:
                 missing.append(word)
-        if missing:
-            raise LookupError(f"not in snapshot {target['n']}: {', '.join(_shown(w) if w.strip() else repr(w) for w in missing)}. "
-                              "Nothing was written.")
-        return found
+        return found, missing
 
     def _read_anew(self, target: dict, names: set[str], asked: bool) -> tuple[set[str], list[str]]:
         """Before the snapshot of the present: a file whose content is not what the index says, though its size and
@@ -1613,7 +1640,7 @@ class Store:
         except OSError:
             since = math.inf
         due = CLEAN_SECONDS * (2 if late else 1)
-        if 0 <= since < due and self.size() <= MAX_STORE_BYTES:
+        if -CLOCKS_APART <= since < due and self.size() <= MAX_STORE_BYTES:
             return "not cleaned up again yet"
         with open(stamp, "w"):
             pass

@@ -51,14 +51,10 @@ def _on() -> bool:
     return (os.environ.get("CLAUDE_PLUGIN_OPTION_CI_NOTICE") or "").lower() in ("true", "1", "yes")
 
 
-def _inside(path: str, folder: str) -> bool:
-    path, folder = os.path.normcase(path), os.path.normcase(folder)
-    return path == folder or path.startswith(folder.rstrip("\\/") + os.sep)
-
-
 def _exe(name: str, project: str | None) -> str | None:
     """`name` from the PATH folders written in full and not in the project: a `gh.bat` or
     `git.exe` in the repository must not run (the same rule as the snapshot's git)."""
+    from boxdawn_guard.undo import _inside
     names = (name + ".exe",) if os.name == "nt" else (name,)
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         folder = folder.strip('"')

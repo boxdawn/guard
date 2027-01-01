@@ -225,6 +225,26 @@ def test_a_windows_path_as_windows_reads_it(project, capsys, form):
     assert _restore(capsys, 1, project, "--", form)[0] == 0 and _read(project, "src/app.py") == was
 
 
+@pytest.mark.parametrize("form", ["SRC", "Src/App.py", "{other}/src/app.py"])
+def test_a_name_in_another_letter_case_is_the_file_only_where_the_disk_says_so(project, capsys, form):
+    was, other = _read(project, "src/app.py"), os.path.join(os.path.dirname(project), "PROJ")
+    one = os.path.exists(other)
+    _take(project, "one")
+    os.remove(os.path.join(project, "src", "app.py"))
+    code, said = _restore(capsys, 1, project, "--", form.format(other=other))
+    assert (code == 0) == one == os.path.exists(os.path.join(project, "src", "app.py")), said
+    assert not one or _read(project, "src/app.py") == was
+
+
+def test_the_home_folder_is_refused_in_another_letter_case_too(project, tmp_path, monkeypatch):
+    other = os.path.join(os.path.dirname(project), "PROJ")
+    one = os.path.exists(other)
+    os.makedirs(os.path.join(other, "home"))
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, os.path.join(other, "home"))
+    assert (undo._refused(project, str(tmp_path / "data")) == "the home folder or above it") == one
+
+
 @pytest.mark.parametrize("name", ["missing.txt", "new.txt", "../outside.txt", "", "  ", "*.txt", "node_modules",
                                   ".git", "gone.txt/x", "gone"])
 def test_a_name_the_snapshot_does_not_hold_stops_before_anything_is_written(project, later, capsys, name):

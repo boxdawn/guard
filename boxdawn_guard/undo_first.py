@@ -120,10 +120,8 @@ class _Finder:
         # Where it lies in truth: a link above it may lead out of the project.
         real = path if os.path.normcase(path) == os.path.normcase(project) else \
             os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
-        if not undo._inside(real, project):
+        if (rel := undo._below(real, project)) is None:
             return
-        rel = os.path.relpath(real, project).replace(os.sep, "/")
-        rel = "" if rel == "." else rel
         if rel and self._left_out(rel):
             return self.apart.append(rel)
         st = undo._lstat(real)
@@ -518,10 +516,8 @@ def restore(store, n: int, everything: bool, only: list[str] | None) -> tuple[li
         raise LookupError(n)
     files = names["files"]
     if only is not None:
-        fold = str.casefold if os.name == "nt" else (lambda p: p)
-        asked = [fold(os.path.relpath(os.path.join(store.project, one), store.project).replace(os.sep, "/")) for one in only]
-        files = {rel: about for rel, about in files.items()
-                 if any(one == "." or fold(rel) == one or fold(rel).startswith(one + "/") for one in asked)}
+        asked, _ = store.among(files, only)
+        files = {rel: about for rel, about in files.items() if rel in asked}
     links: dict[str, bool] = {}
     write, same, left, over = {}, [], {}, {}
     for rel, about in files.items():

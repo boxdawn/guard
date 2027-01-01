@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from boxdawn_guard import command_hook, undo, undo_first
+from boxdawn_guard import command_hook, opencode_hook, undo, undo_first
 from boxdawn_guard.tests.test_undo import _payload, _store, _write, project  # noqa: F401 - `project` is a fixture
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -152,6 +152,29 @@ def test_a_file_that_is_there_again_is_left_without_all(project, busy, capsys):
     code, said = _undo(project, "restore", "p1", capsys=capsys)
     assert code == 1 and "something else is there now: f" in said and _text(project, "f") == b"made anew"
     assert _undo(project, "restore", "p1", "--", "f", capsys=capsys)[0] == 0 and _text(project, "f") == b"old"
+
+
+def test_a_restore_given_an_empty_name_puts_nothing_back(project, busy, capsys):
+    """A variable that was not set: not the whole project."""
+    _write(project, "f", b"old")
+    _hook(project, "rm f")
+    _write(project, "f", b"made anew")
+    assert _undo(project, "restore", "p1", "--", "", capsys=capsys)[0] == 1 and _text(project, "f") == b"made anew"
+
+
+def test_the_disk_says_whether_a_name_in_another_letter_case_is_the_same(project, busy, capsys):
+    other = os.path.join(os.path.dirname(project), "PROJ")
+    one = os.path.exists(other)
+    _write(project, "notes/a", b"a")
+    _write(other, "notes/a", b"a")  # the same file, or one of another project
+    found = undo_first._Finder(_store(project), time.perf_counter() + 5)
+    found.look([(os.path.join(other, "notes"), "gone", None)])
+    assert list(found.files) == (["notes/a"] if one else [])
+    assert opencode_hook._project_files([os.path.join(other, "notes", "a")], project, project) == (["notes/a"] if one else [])
+    _hook(project, "rm -rf notes")
+    shutil.rmtree(os.path.join(project, "notes"))
+    code, _ = _undo(project, "restore", "p1", "--", "NOTES", capsys=capsys)
+    assert (code == 0) == one == os.path.exists(os.path.join(project, "notes", "a"))
 
 
 def test_what_is_put_back_is_a_file_of_its_own(project, busy, monkeypatch, capsys):
