@@ -69,10 +69,12 @@ turns snapshots off or on. Nothing shows the judgment record, so none is kept. 1
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
 import sys
+import time
 
 from boxdawn_guard import ancestors, hook_time
 
@@ -127,11 +129,10 @@ def _program() -> str:
 def _named(command: str, cwd, project: str) -> str:
     """The line as the snapshot list shows it. Run outside the project, it says so in front: that folder's files
     are in no snapshot of the project, and the list is what the person picks from."""
-    from boxdawn_guard import command_hook
+    from boxdawn_guard import command_hook, undo
     if not isinstance(cwd, str) or not cwd.strip() or command_hook._UNDO_ONLY.fullmatch(command):
         return command  # the guard's own `undo` line is known by its text (`_snapshot_before`)
-    there, root = (os.path.normcase(os.path.realpath(p)) for p in (cwd, project))
-    if there == root or there.startswith(root.rstrip("\\/") + os.sep):
+    if undo._inside(os.path.realpath(cwd), os.path.realpath(project)):
         return command
     shown = cwd if len(cwd) <= 80 else "..." + cwd[-77:]  # a row keeps 200 characters
     return f"(run in {shown}, outside this project: no file there is in this snapshot) {command}"
@@ -140,12 +141,13 @@ def _named(command: str, cwd, project: str) -> str:
 def _project_files(paths: list[str], cwd, project: str) -> list[str]:
     """Those of `paths` that are in the project, as named from it. A link is the file itself, not where it leads:
     deleting it takes the link away."""
+    from boxdawn_guard.undo import _below
     root, found = os.path.realpath(project), []
     for path in paths:
         full = os.path.normpath(os.path.join(cwd if isinstance(cwd, str) else project, path))
         full = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
-        if os.path.normcase(full).startswith(os.path.normcase(root).rstrip("\\/") + os.sep):
-            found.append(os.path.relpath(full, root).replace(os.sep, "/"))
+        if rel := _below(full, root):
+            found.append(rel)
     return found
 
 
@@ -501,13 +503,19 @@ def _snapshot(payload: dict, out: dict | None, room: float) -> None:
     if payload.get("api") != 2 or kind not in ("shell", "snapshot", "edit") \
             or not isinstance(project, str) or not project.strip() or (out or {}).get("decision") in ("deny", "ask"):
         return
+    from boxdawn_guard import undo
+    started, more = time.monotonic(), {}
     if kind == "edit" or (kind == "snapshot" and "deleted" in payload):
         gone = _project_files(_deleted(payload) or [], payload.get("cwd"), project)
         if not gone:
             return
         _keeps()
         command = "patch deleting " + ", ".join(gone)
+        more[undo.LOSES] = [(os.path.join(os.path.realpath(project), path), "gone", None, None) for path in gone]
     elif isinstance(command, str):
+        if kind == "snapshot" and len(command) <= 10_000:  # reading a longer one could take the snapshot's own time
+            with contextlib.suppress(Exception):  # it only adds: the snapshot is what counts
+                _read_again(command, payload.get("cwd"), project)
         command = _named(command, payload.get("cwd"), project)
     else:
         return
@@ -516,8 +524,21 @@ def _snapshot(payload: dict, out: dict | None, room: float) -> None:
     session = payload.get("session")
     from boxdawn_guard.copilot_hook import snapshot_in_time
     snapshot_in_time({"tool_name": "PowerShell" if os.name == "nt" else "Bash",
-                      "tool_input": {"command": command}, "cwd": project, "session_id": session if isinstance(session, str) else None},
-                     {"permissionDecision": out["decision"]} if out else None, room)
+                      "tool_input": {"command": command}, "cwd": project, "session_id": session if isinstance(session, str) else None,
+                      **more}, {"permissionDecision": out["decision"]} if out else None, room - (time.monotonic() - started))
+
+
+def _read_again(command: str, cwd, project: str) -> None:
+    """A line the person has just allowed comes in a call of its own, which decides nothing: read once more for what
+    it names to lose (`command_hook.lost`), as `decide` read it. Nothing is recorded."""
+    from boxdawn_guard import command_hook
+    from boxdawn_guard.codex_hook import _SHELLS, _cmd_plain
+    there, project = os.path.normpath(cwd if isinstance(cwd, str) and cwd.strip() else project), os.path.normpath(project)
+    moved = os.path.normcase(there) != os.path.normcase(project)
+    for text in dict.fromkeys((command, _cmd_plain(command)) if "PowerShell" in _SHELLS else (command,)):
+        for shell in _SHELLS:
+            command_hook._decide({"tool_name": shell, "tool_input": {"command": (_gone_to(shell, there) if moved else "") + text},
+                                  "cwd": project, "permission_mode": "default"}, alone=False)
 
 
 def start_main() -> int:

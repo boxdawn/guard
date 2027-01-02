@@ -10,8 +10,8 @@ import time
 
 import pytest
 
-from boxdawn_guard import undo
-from boxdawn_guard.tests.test_undo import _payload, _state, project  # noqa: F401 - `project` is a fixture
+from boxdawn_guard import command_hook, undo, undo_first
+from boxdawn_guard.tests.test_undo import _payload, _state, held_while_busy, project  # noqa: F401 - `project` is a fixture
 
 _REPO = os.path.join(os.path.dirname(undo.__file__), os.pardir)
 _PLUGIN = os.path.join(_REPO, "plugin")
@@ -161,6 +161,30 @@ def test_the_list_says_where_the_copies_are_that_did_not_come(project, tmp_path,
     assert "before: before" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_what_was_held_for_single_commands_comes_without_any_snapshot_too(project, tmp_path, monkeypatch, capsys, fails):  # noqa: F811
+    from boxdawn_guard import undo_first
+    old, new = _data(tmp_path, "7489b240"), _data(tmp_path, "c78251f6")
+    store = undo.Store(os.path.realpath(project), old)
+    with monkeypatch.context() as slow:
+        slow.setattr(undo, "HOOK_BUDGET", 0.4)
+        assert store.acquire()
+        undo.before_command({**_payload(project, "rm notes.txt"), undo.LOSES: [(os.path.join(project, "notes.txt"), "gone", None, False)]}, old)
+        store.release()
+    assert undo_first._numbers(store) == [1] and not os.path.exists(store.shadow)
+    os.remove(os.path.join(project, "notes.txt"))
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", new)
+    if fails:  # the record cannot move: what was held stays with it
+        real = os.rename
+        monkeypatch.setattr(os, "rename", lambda a, b: real(a, b) if not str(a).endswith(".jsonl") else (_ for _ in ()).throw(PermissionError(a)))
+        undo._cli(["undo", "list", project])
+        assert undo_first._names(store, 1) and os.path.exists(store.log)
+        return
+    assert undo._cli(["undo", "list", project]) == 0
+    assert "  p1  " in capsys.readouterr().out
+    assert undo._cli(["undo", "restore", "p1", project]) == 0 and os.path.exists(os.path.join(project, "notes.txt"))
+
+
 def test_a_move_that_was_stopped_half_way_is_finished(project, tmp_path):  # noqa: F811
     old, new = (undo.Store(os.path.realpath(project), _data(tmp_path, v)) for v in ("7489b240", "c78251f6"))
     undo.before_command(_payload(project, "before"), _data(tmp_path, "7489b240"))
@@ -209,3 +233,37 @@ def test_copies_an_earlier_version_kept_are_cleaned_up_too(project, tmp_path, mo
     monkeypatch.setenv("CLAUDE_PLUGIN_DATA", new)
     assert undo._cli(["undo-clean"]) == 0
     assert "1 projects" in capsys.readouterr().err and not os.path.exists(store.shadow)
+
+
+def _rm_while_busy(project, name, data, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", data)
+    return held_while_busy(project, data, lambda: undo.before_command(
+        {**_payload(project, f"rm {name}"), undo.LOSES: [(os.path.join(project, name), "gone", None, False)]}, data))
+
+
+@pytest.mark.parametrize("moved_first", [True, False])
+def test_what_was_held_for_a_command_comes_too_under_its_own_number(project, tmp_path, monkeypatch, capsys, moved_first):  # noqa: F811
+    monkeypatch.setattr(undo, "HOOK_BUDGET", 0.4)
+    old, new = _data(tmp_path, "7489b240"), _data(tmp_path, "c78251f6")
+    undo.before_command(_payload(project, "ls"), old)
+    monkeypatch.setattr(undo, "HOOK_BUDGET", 0.4)
+    assert _rm_while_busy(project, "notes.txt", old, monkeypatch)[1]["p"] == 1
+    os.remove(os.path.join(project, "notes.txt"))
+    store = undo.Store(os.path.realpath(project), new)
+    if not moved_first:  # a hook that holds its files before whoever has the lock has moved the old ones
+        loses = [(os.path.join(project, "mixed.txt"), "gone", None, False)]
+        assert undo_first.take(store, loses)["p"] == 2
+    row = _rm_while_busy(project, "mixed.txt", new, monkeypatch)[1]
+    assert row["p"] == (2 if moved_first else 3)
+    os.remove(os.path.join(project, "mixed.txt"))
+    assert undo._cli(["undo", "restore", "p1", project]) == 0
+    assert "came back: notes.txt" in capsys.readouterr().out and not os.path.exists(os.path.join(project, "mixed.txt"))
+    assert undo_first._numbers(undo.Store(os.path.realpath(project), old)) == []
+
+
+@pytest.mark.shipped_hook_budget
+def test_the_file_groks_own_tool_deletes_is_held(project, tmp_path, monkeypatch):  # noqa: F811
+    data = os.environ["CLAUDE_PLUGIN_DATA"]
+    payload = command_hook._as_claude({**_payload(project, ""), "tool_name": command_hook._GROK_DELETE, "tool_input": {"file_path": "notes.txt"}})
+    held, _ = held_while_busy(project, data, lambda: command_hook._snapshot_before(payload, command_hook.decide(payload)))
+    assert held == ["notes.txt"]

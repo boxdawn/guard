@@ -12,7 +12,7 @@ The guard's program is `${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe` (the same na
 1. List the snapshots:
    `"${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe" undo list "<project folder>"`
    In PowerShell the same line starts with `&`, here and in step 3: `& "${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe" undo list "<project folder>"`
-   Each numbered row is the project as it was just before the command shown on it. `NO SNAPSHOT` rows are commands that ran without one. Show the person the rows that matter, in their language, and say which one you would pick and why. If they named what they lost ($ARGUMENTS), pick the row just before the command that lost it.
+   Each numbered row is the project as it was just before the command shown on it. `NO SNAPSHOT` rows are commands that ran without one. One of them with a number such as `p3` still has the files its command named to delete or write over: `p3` in place of the number puts back those that are gone and nothing else, and with `--all` at the end of the line those that were written over too, so when that is the command that lost them, pick it. Show the person the rows that matter, in their language, and say which one you would pick and why. If they named what they lost ($ARGUMENTS), pick the row just before the command that lost it.
 2. Ask the person which number to go back to. Do not restore before they answer.
 3. Restore it:
    `"${CLAUDE_PLUGIN_DATA}/current/bdxguard.exe" undo restore <n> "<project folder>"`

@@ -64,6 +64,19 @@ def _committed(tmp_path_factory) -> str:
     return _COMMITTED[0]
 
 
+def held_while_busy(project, data, call):
+    """What `undo_first` holds for a tool's `call` while another snapshot is being taken, and the record's row of it."""
+    from boxdawn_guard import undo_first
+    store = undo.Store(os.path.realpath(project), data)
+    assert store.acquire()
+    try:
+        call()
+    finally:
+        store.release()
+    row = store.rows()[-1]
+    return sorted((undo_first._names(store, row["p"]) or {"files": {}})["files"]) if "p" in row else [], row
+
+
 @pytest.fixture
 def project(tmp_path, tmp_path_factory, monkeypatch):
     """A repository with a committed file, an uncommitted change, an untracked file,

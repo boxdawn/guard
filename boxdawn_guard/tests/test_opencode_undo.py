@@ -15,7 +15,7 @@ import pytest
 pytest.importorskip("tree_sitter_bash")
 
 from boxdawn_guard import codex_hook, copilot_hook, hook_time, opencode_hook, undo  # noqa: E402
-from boxdawn_guard.tests.test_undo import RESTORE_ENDS, project  # noqa: E402,F401 - `project` is a fixture
+from boxdawn_guard.tests.test_undo import RESTORE_ENDS, held_while_busy, project  # noqa: E402,F401 - `project` is a fixture
 
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 _REFUSED = "git push --force origin main"
@@ -754,3 +754,35 @@ def test_the_answer_is_the_one_given_without_a_data_folder(project, monkeypatch,
     with_data = _hook(_shell(project, line), monkeypatch, capsys)
     monkeypatch.setattr(opencode_hook, "_keeps", lambda: None)
     assert _hook(_shell(project, line), monkeypatch, capsys) == with_data
+
+
+@_needs_git
+@pytest.mark.shipped_hook_budget
+def test_what_a_command_loses_is_held_where_no_snapshot_is_ready(project, monkeypatch, capsys):
+    """Within the hook's own deadline: what it gives when that passes is the decision, and no row."""
+    held, row = held_while_busy(project, _data(), lambda: _hook(
+        _shell(project, "rm notes.txt"), monkeypatch, capsys, deadline=None))
+    assert held == ["notes.txt"] and row["unprotected"].startswith("another snapshot")
+
+
+@_needs_git
+@pytest.mark.shipped_hook_budget
+@pytest.mark.parametrize("ask, lost", [
+    (lambda p: _allowed(p, "truncate -s 0 notes.txt"), ["notes.txt"]),
+    (lambda p: _allowed(p, "truncate -s 0 app.py", cwd=os.path.join(p, "src")), ["src/app.py"]),
+    (lambda p: _patch(p, "src/app.py"), ["src/app.py"]),
+    (lambda p: _patch(p, "src/app.py", _NEXT_DOOR, kind="snapshot"), ["src/app.py"]),
+])
+def test_so_is_what_the_person_allowed_and_what_a_patch_deletes(project, monkeypatch, capsys, ask, lost):
+    held, _ = held_while_busy(project, _data(), lambda: _hook(ask(project), monkeypatch, capsys, deadline=None))
+    assert held == lost
+
+
+@_needs_git
+def test_a_long_line_the_person_allowed_is_not_read_again_before_its_snapshot(project, monkeypatch, capsys):
+    """Reading it could take the time the snapshot needs, and the snapshot holds more."""
+    read = []
+    monkeypatch.setattr(opencode_hook, "_read_again", lambda command, *_: read.append(command))
+    for line in ("rm notes.txt", "rm notes.txt " + "src/a_file_with_a_name.py " * 400):
+        assert _hook(_allowed(project, line), monkeypatch, capsys) is None
+    assert read == ["rm notes.txt"] and len(_snapshots(project)) == 2

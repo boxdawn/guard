@@ -50,6 +50,8 @@ def test_the_clean_up_runs_once_a_day(project, monkeypatch):
     assert _start(project, late=False).endswith("0 old dropped") and len(calls) == 1  # none yet
     for late in (False, True, True):
         assert _start(project, late).endswith("not cleaned up again yet")
+    _last_cleaned(project, -3)
+    assert _start(project, late=False).endswith("not cleaned up again yet")  # a disk whose clock is a little ahead
     assert len(calls) == 1
     _last_cleaned(project, 25 * 3600)
     _start(project, late=True)

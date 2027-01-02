@@ -933,6 +933,8 @@ class _PowerShell:
             return ["~"]
         t = _native_path(targets[0])
         if t is None or t in ("-", "+") or _provider(t) or re.search(r"[*?\[]", t):
+            if t is not None and not _provider(t) and re.search(r"[*?\[]", t):
+                self.j.cd_named.append(self.j._absolute(_UNQUOTED.sub(r"\1", t), self.j.cwd))
             return [None]
         if re.match(r"[A-Za-z]:(?![\\/])", t) or any(
                 s != s.rstrip(" .") and s not in (".", "..") for s in re.split(r"[\\/]", t)):
@@ -1211,6 +1213,12 @@ class _PowerShell:
             return "unknown"  # C:file is relative to that drive's own current directory
         return self.j._where(t, removes_link)
 
+    def _loses(self, target: Value, how: str) -> None:
+        """As `command_guard._Judge._loses`, for a path PowerShell reads."""
+        t = _native_path(target)
+        if t is None or not _provider(t) and not re.match(r"^[A-Za-z]:(?![\\/])", t):
+            self.j._loses(None if t is None else _UNQUOTED.sub(r"\1", t), how, dots=True)
+
     def _made_in_data(self, target: Value) -> None:
         """As `command_guard._Judge._made_in_data`, for a path PowerShell reads: one of another provider, or relative
         to a drive's own folder (`C:x`), is not judged."""
@@ -1448,6 +1456,7 @@ class _PowerShell:
         where = self._where(t)
         if t is not None and self._facts()[4] and not _ROOTED.match(t):
             t, where = None, "unknown"
+        self._loses(t, "gone" if verb.lower() in ("delete", "move") else "written")
         if where in ("outside", "unknown"):
             said = "a path known only at run time" if t is None else f"`{t}` outside the project"
             self.j.flag("ask", "dotnet.outside", f"the .NET call `{verb}` changes {said}", where)
@@ -1649,6 +1658,7 @@ class _PowerShell:
         j = self.j
         if target is not None and target.lower() in _HARMLESS:
             return
+        self._loses(target, "written")
         where = self._where(target)
         if where == "unknown":
             j.flag("ask", "redirect.runtime", f"{what} is written to a path known only at run time", "unknown")
@@ -1674,6 +1684,7 @@ class _PowerShell:
         for t in self._targets(c, b, "path", "literalpath"):
             # `-Include` and `-Exclude` delete what matches inside the link, not the link.
             # `-Recurse` on a directory symlink is not measured (junctions only), so it is not trusted.
+            self._loses(t, "gone")
             where = self._where(t, removes_link=not filtered and b.get("recurse") is not True)
             if where == "unknown":
                 j.flag("deny" if hard else "ask", "rm.runtime",
@@ -1803,6 +1814,7 @@ class _PowerShell:
     def _clear_content(self, c, b, raw, depth) -> None:
         j = self.j
         for t in self._targets(c, b, "path", "literalpath"):
+            self._loses(t, "written")
             where = self._where(t)
             if where in ("outside", "unknown"):
                 j.flag("deny", "truncate.outside", f"`{raw}` empties a file outside the project: `{t}`", where)
@@ -1884,6 +1896,7 @@ class _PowerShell:
     def _move_item(self, c, b, raw, depth) -> None:
         j = self.j
         for t in self._targets(c, b, "path", "literalpath"):
+            self._loses(t, "gone")
             if (where := self._where(t)) in ("outside", "unknown"):
                 said = "a path known only at run time" if t is None else f"`{t}` outside the project"
                 j.flag("ask", "mv.outside", f"`{raw}` takes away {said}", where)
@@ -1893,12 +1906,19 @@ class _PowerShell:
     def _rename_item(self, c, b, raw, depth) -> None:
         # Piped items are renamed where they are, which is what `-NewName {...}` is used for.
         for t in (b.get("path") or []) + (b.get("literalpath") or []):
+            self._loses(t, "gone")
             if (where := self._where(t)) in ("outside", "unknown"):
                 said = "a path known only at run time" if t is None else f"`{t}` outside the project"
                 self.j.flag("ask", "mv.outside", f"`{raw}` takes away {said}", where)
 
     def _replaces(self, b, raw, rule: str) -> None:
         j = self.j
+        for t in map(_native_path, b.get("destination") or ["."]):
+            if t is None or not _provider(t):
+                j._loses_at([t], (b.get("path") or []) + (b.get("literalpath") or []),
+                            "written" if rule == "cp.outside" else "replaced", dots=True)
+                if rule == "cp.outside" and "recurse" in b:
+                    j._loses_into([t], (b.get("path") or []) + (b.get("literalpath") or []), dots=True)
         for t in b.get("destination") or ["."]:
             if (where := self._where(t)) not in ("outside", "unknown"):
                 continue
@@ -2393,6 +2413,9 @@ def _provider(path: str) -> bool:
         return not re.match(r"^(Microsoft\.PowerShell\.Core\\)?FileSystem::", path, re.I)
     m = re.match(r"^([A-Za-z][\w.]*):", path)
     return bool(m) and len(m.group(1)) > 1
+
+
+_UNQUOTED = re.compile(r"`([*?\[\]`])")  # a pattern's letter that stands for itself: `undo_first` reads it both ways
 
 
 def _native_path(v: Value) -> Value:

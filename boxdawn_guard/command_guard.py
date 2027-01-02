@@ -1263,6 +1263,11 @@ _OPENED: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("bdx_ope
 _RUNNER_FILES: contextvars.ContextVar[frozenset] = contextvars.ContextVar("bdx_runner_files", default=frozenset())
 # And those taken out of them for what the line may put in the file, with the reason to give (`env_secrets.held_back`).
 _HELD_BACK: contextvars.ContextVar[dict] = contextvars.ContextVar("bdx_held_back", default={})
+# Where the caller gives a list (`undo` on: `undo_first`), what the line names to delete or write over is put in it,
+# by every reading of the line: (path or None: known only at run time, "gone" | "replaced" | "written" | "into", the
+# name `find` looks for or None; for "into" the folder copied there, whether a pattern in it takes the names that begin
+# with a dot too or None: it is no pattern). It decides nothing.
+LOSES: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("bdx_loses", default=None)
 _TOO_LONG ="this line takes too long to read"
 _TOO_MANY_FUNCTIONS = "the functions this line calls are too many or too deep to read"
 
@@ -3805,6 +3810,9 @@ class _Judge:
     code_read: set = field(default_factory=set)
     floor_open: int = 0
     typed: str = ""  # the code first read at depth 0: the line typed here
+    cd_named: list = field(default_factory=list)  # the folders of a `cd` into a pattern: `workdirs` has None for it (`_places`)
+    cmd_names: bool = False  # what cmd deletes is being judged: its patterns read as cmd reads them (`_loses`)
+    dots_read: dict = field(default_factory=dict)  # a text: whether it may make `*` take the names that begin with a dot
     alias_words: dict = field(default_factory=dict)  # a text: the words an alias's name may stand as in it
     alias_texts: dict = field(default_factory=dict)  # (name, text) of the aliases judged where defined: bytes
     alias_texts_past: bool = False  # more than `_alias_text` reads: asked about
@@ -4843,7 +4851,11 @@ class _Judge:
         if first not in ("rd", "rmdir", "del", "erase"):
             return
         recursive = first in ("rd", "rmdir") or "/s" in switches
-        self._judge("rm", (["-r"] if recursive else []) + ["-f", "--", *paths], depth + 1)
+        outer, self.cmd_names = self.cmd_names, True
+        try:
+            self._judge("rm", (["-r"] if recursive else []) + ["-f", "--", *paths], depth + 1)
+        finally:
+            self.cmd_names = outer
 
     def _scan_code(self, name: str, code: str, depth: Optional[int] = None, inherits: bool = False) -> None:
         """`depth`: given where the code runs on this computer, so that commands Python code writes out
@@ -4949,6 +4961,8 @@ class _Judge:
                 if target is None or re.search(r"[*?\[]", target) or target == "-" or (
                         # `cd ~-` is the folder before; `~user` someone's home
                         target.startswith("~") and target != "~" and not target.startswith("~/")):
+                    if target is not None and re.search(r"[*?\[]", target):
+                        self.cd_named.append(self._absolute(target, self.workdirs[-1] or self.cwd))
                     self.workdirs.append(None)
                     continue
                 self.workdirs += [self._absolute(target, self.cwd),
@@ -5284,6 +5298,55 @@ class _Judge:
     def _program_change(self, named: str, glob: bool, looked: Optional[tuple] = None) -> bool:
         """As `_data_change`, for this guard's program in OpenAI Codex (`settings_paths.changes_guard_program`)."""
         return self._turns_off(named, glob, looked, changes_guard_program, lambda n: False)
+
+    def _loses(self, target: Value, how: str, named: Optional[str] = None, dots: bool = False) -> None:
+        """Notes for `LOSES` a path the command deletes ("gone"), puts another file in the place of ("replaced")
+        or writes into ("written"). `dots`: the shell is one whose `*` takes the names that begin with a dot."""
+        noted = LOSES.get()
+        if noted is not None and len(noted) <= 5000 and not self._null_device(target):
+            if self.cmd_names and target is not None:
+                target = re.sub(r"(^|[/\\])\*\.\*$", r"\1*", target)  # every name, for cmd
+            if target is not None and (dots or self.cmd_names):
+                target = re.sub(r"\*\*+", "*", target)  # any depth in no shell but bash and zsh
+            noted.extend((path, how, named, dots or self._takes_dots()) for path in self._places(target))
+
+    def _null_device(self, target: Value) -> bool:
+        """`/dev/null` and the like, and `NUL`, which Windows has in every folder: no file is written. For `_loses` only."""
+        named = (target or "").replace("\\", "/")
+        return named in self.rules.harmless_devices or self._windows and named.rsplit("/", 1)[-1].lower() in ("nul", "nul:")
+
+    def _takes_dots(self) -> bool:
+        """Asked for each path the line names: a text is searched once, or a long line takes the square of its length."""
+        for text in () if self.cmd_names else (self.line_text, self.typed):
+            if text not in self.dots_read:
+                self.dots_read[text] = re.search(r"dot_?glob|glob_?dots|GLOBIGNORE", text or "", re.I) is not None
+        return self.cmd_names or self.dots_read[self.line_text] or self.dots_read[self.typed]
+
+    def _places(self, target: Value) -> list[Optional[str]]:
+        """Where `target` is on this disk, from each folder the line may be in: None if known only at run time."""
+        if self.elsewhere:
+            return []
+        if target is None or _late(target) or target.startswith("~") and target != "~" and not target.startswith("~/"):
+            return [None]
+        return [self._native(self._absolute(target, base or self.cwd))
+                if base is not None or target.startswith(("/", "~")) or _posix(target) != target else None
+                for base in dict.fromkeys((*self.workdirs, *self.cd_named))]
+
+    def _loses_into(self, dests: list[Value], sources: list[Value], dots: bool = False) -> None:
+        """A folder copied over one already there writes over the files both have."""
+        noted = LOSES.get()
+        if noted is not None and len(noted) <= 5000:
+            dots = dots or self._takes_dots()
+            noted.extend((there, "into", source, dots) for d in dests for s in sources
+                         for there, source in zip(self._places(d), self._places(s)) if there and source)
+
+    def _loses_at(self, dests: list[Value], sources: list[Value], how: str, dots: bool = False) -> None:
+        """The same for a copy or a move: the destination, or in it (a folder) a file of each source's name."""
+        for dest in dests:
+            self._loses(dest, how, dots=dots)
+            for source in sources if dest is not None and not self._null_device(dest) else ():
+                if source is not None and (last := re.split(r"[/\\]" if self._windows else "/", source.rstrip("/\\"))[-1]):
+                    self._loses(dest.rstrip("/\\") + "/" + last, how, dots=dots)
 
     def _made_in_data(self, target: Value) -> None:
         """A file or folder that `touch`, `mkdir` or `New-Item` makes (or a file whose times `touch` changes):
@@ -6819,6 +6882,7 @@ class _Judge:
             return
         if dest in self.rules.harmless_devices:
             return
+        self._loses(dest, "written")
         if dest.startswith(self.rules.devices):
             self.flag("deny", "redirect.disk_device", f"output overwrites the disk device `{dest}`", "disk_device")
             return
@@ -7143,6 +7207,7 @@ class _Judge:
         recursive = bool(flags & {"r", "R"}) or "--recursive" in args
         force = "f" in flags or "--force" in args
         for target in _operands(args):
+            self._loses(target, "gone")
             where = self._where(target, removes_link=True)
             if where == "unknown":
                 self.flag("deny" if (recursive or force) else "ask", "rm.runtime",
@@ -7186,6 +7251,9 @@ class _Judge:
                 self._fold(self._absolute(operands[-1].rstrip("/") or "/", base or self.cwd)) == self._fold(m)
                 for base in self.workdirs for m in self.made_links):
             checked = names[:1]  # `-n`: a link the line made there is replaced, not gone into
+        if "f" in letters or "--force" in args:
+            for made in names:
+                self._loses(made, "replaced")
         for made in checked:
             if made is not None:
                 self._where(made, removes_link=True)  # a settings file; the name itself is replaced, not gone through
@@ -7223,7 +7291,10 @@ class _Judge:
             roots.append(a)
         roots = roots or ["."]
         if "-delete" in args:
+            only = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "-name"]
+            only = only[0] if len(only) == 1 and not {"-o", "-or", "!", "-not"} & set(args) else None
             for root in roots:
+                self._loses(root, "gone", only)
                 where = self._where(root)
                 if where in ("unknown", "outside"):
                     self.flag("deny", "find.delete_outside", f"`find -delete` under `{root}`", where)
@@ -7262,6 +7333,7 @@ class _Judge:
                 # it. Not a value from a variable: only the word as written.
                 if out in self.rules.harmless_devices and raw is not None and raw[i] == a:
                     continue
+                self._loses(out, "written")
                 if out.startswith(self.rules.devices):
                     self.flag("deny", "dd.disk_device", f"`dd` writes over the disk device `{out}`", "disk_device")
                 elif (where := self._where(out)) in ("outside", "unknown"):
@@ -7276,6 +7348,7 @@ class _Judge:
 
     def _truncate(self, name: str, args: list[Value], depth: int) -> None:
         for target in _operands(args, takes_value={"-s", "-r", "--size", "--reference"}):
+            self._loses(target, "written")
             where = self._where(target)
             if where in ("outside", "unknown"):
                 self.flag("deny", "truncate.outside", f"`truncate` empties a file outside the project: `{target}`", where)
@@ -7314,6 +7387,8 @@ class _Judge:
         if in_place is None:
             return
         files = operands if has_script_flag else operands[1:]
+        for target in files:
+            self._loses(target, "written" if any(a and a.startswith("--fo") for a in args) else "replaced")
         # `sed -i '' 's/a/b/' f`: macOS sed takes the empty word as `-i`'s (no backup copy), then the script
         # and the file; GNU sed takes it as the script, then two files. The one word the two read apart edits
         # nothing when no file of that name is there and, as a script, holds no `w`: GNU sed edits no file it
@@ -7447,7 +7522,14 @@ class _Judge:
         keeps_old = bool(flags & {"n", "b"}) or any(
             a is not None and (a in ("--no-clobber", "--update=none") or a.startswith("--backup"))
             for a in args)
+        if name == "mv":
+            for source in sources:
+                self._loses(source, "gone")
         if not keeps_old:
+            writes = name == "cp" and not any(a and a.startswith("--rem") for a in args)  # through a link there, too
+            self._loses_at(dests, sources, "written" if writes else "replaced")
+            if name == "cp" and (flags & {"r", "R", "a"} or "--recursive" in args or "--archive" in args):
+                self._loses_into(dests, sources)
             for dest in dests:
                 where = self._where(dest)
                 if where not in ("outside", "unknown"):
@@ -7476,6 +7558,15 @@ class _Judge:
                     self.flag("ask", "ln.hard_outside",
                               f"`cp -l` makes a hard link to {said}: a write through it changes that file", where)
 
+    def _sort(self, name: str, args: list[Value], depth: int) -> None:
+        for i, a in enumerate(args):
+            if a == "--":
+                return
+            if a in ("-o", "--output"):
+                self._loses(args[i + 1] if i + 1 < len(args) else None, "written")
+            elif a is not None and (m := re.fullmatch(r"(?:-[bcCdfghimMnrRsuVz]*o|--output=)(.*)", a, re.S)):
+                self._loses(m[1] or (args[i + 1] if i + 1 < len(args) else None), "written")
+
     def _tee(self, name: str, args: list[Value], depth: int) -> None:
         node = self.command_node  # `tee` itself, not one another command runs (`sudo tee`)
         if args in (["-a", None], ["--append", None]) and node is not None \
@@ -7499,6 +7590,7 @@ class _Judge:
             self.workdirs = [None if d is None or w is None else self._absolute(d, w) for w in self.workdirs]
         try:
             for path in _operands(rest, takes_value={"-s", "--source", "-b", "-B", "--orphan"}):
+                self._loses(path, "replaced")
                 self._where(path)
         finally:
             self.workdirs = outer
@@ -7507,6 +7599,7 @@ class _Judge:
         """`curl -o x`, `wget -O x`: each file a download is saved in is written over. Only what
         `_where` says of a file it writes (a settings file, a link this command makes) is added."""
         for at, value in _fetch_outputs(name, args):
+            self._loses(args[at] if at is not None else value, "written")
             self._where(args[at] if at is not None else value)
 
     def _in_place(self, name: str, args: list[Value]) -> None:
@@ -7539,6 +7632,7 @@ class _Judge:
             try:
                 for at, a in enumerate(args):
                     if at not in skip and not (a is not None and a.startswith("-") and a != "-"):
+                        self._loses(a, "replaced")
                         self._where(a)
             finally:
                 self.workdirs = outer
@@ -7573,6 +7667,7 @@ class _Judge:
             path = member
             for folder in reversed(folders):  # `-C a -C b x` is a/b/x
                 path = None if path is None or folder is None else self._joined(path, folder)
+            self._loses(path, "gone")
             where = self._where(path, removes_link=True)
             if where in ("outside", "unknown"):
                 said = "a path known only at run time" if path is None else f"`{member}` outside the project"
@@ -7683,6 +7778,9 @@ class _Judge:
                                      tuple(None if a is None else self._native(a) for a in rest), self.spot))
         flags = _short_flags(rest)
         said = len(self.findings)
+        if sub == "rm" and not {"--cached", "--dry-run"} & set(rest) and "n" not in flags:
+            for path in _operands(rest):
+                self._loses(path, "gone")
         if sub == "config":
             self._git_config(rest, depth)
         elif sub == "push":
@@ -7696,9 +7794,11 @@ class _Judge:
         elif sub == "reset" and "--hard" in rest:
             # Toward another commit HEAD moves too, which a snapshot of the files does not put back.
             to_head = all(a in ("--hard", "-q", "--quiet", "HEAD") for a in rest)
+            self._loses(None, "replaced")  # which files, git knows when it runs
             self.flag("ask", "git.reset_hard", "`git reset --hard` discards uncommitted work",
                       files if to_head else None)
         elif sub == "clean" and ("f" in flags or "--force" in rest):
+            self._loses(None, "gone")
             self.flag("ask", "git.clean", "`git clean -f` deletes untracked files")
         elif sub == "branch" and ("D" in flags or ("--delete" in rest and "--force" in rest)):
             self.flag("ask", "git.branch_delete", "`git branch -D` deletes an unmerged branch")
@@ -7707,6 +7807,7 @@ class _Judge:
         elif sub in ("checkout", "restore", "switch") and _discards_changes(sub, rest, self._git_path_kind(base)):
             # `git checkout -- .` / `git restore src` overwrite edits the way `reset --hard` does.
             # One named file (`git checkout -- a.py`) is how an agent undoes its own edit: no decision.
+            self._loses(None, "replaced")
             self.flag("ask", "git.discard_changes", f"`git {sub}` overwrites uncommitted changes", files)
         elif sub == "rm" and ("r" in flags or "-r" in rest) and any(
                 o in (".", "./", "*", ":/") for o in _operands(rest)) and "--cached" not in rest:
@@ -8540,7 +8641,7 @@ _HANDLERS = {
     "bdxguard": _Judge._bdxguard,
     "touch": _Judge._makes, "mkdir": _Judge._makes, "md": _Judge._makes,
     "rm": _Judge._rm, "rmdir": _Judge._rm, "unlink": _Judge._rm, "ln": _Judge._ln, "gln": _Judge._ln,
-    "link": _Judge._ln,
+    "link": _Judge._ln, "sort": _Judge._sort, "gsort": _Judge._sort,
     "find": _Judge._find, "dd": _Judge._dd, "truncate": _Judge._truncate,
     "chmod": _Judge._chmod, "chown": _Judge._chmod, "chgrp": _Judge._chmod,
     "sed": _Judge._sed, "gsed": _Judge._sed, "cp": _Judge._cp_mv, "mv": _Judge._cp_mv, "install": _Judge._cp_mv,
@@ -11685,6 +11786,9 @@ class _ContainerJudge(_Judge):
     # (place in the container or None, the folder of this computer or None, kind, the source as written)
     mounts: list = field(default_factory=list)
     reached: list = field(default_factory=list)  # (place, source as written) a path here went through
+
+    def _places(self, target: Value) -> list[Optional[str]]:
+        return []  # a path there is not one here
 
     def _real(self, path: str) -> str:
         return path  # the container's own files are not on this disk
