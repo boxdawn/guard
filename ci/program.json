@@ -1,7 +1,7 @@
 {
-  "tag": "v0.4.60",
+  "tag": "v0.4.61",
   "sha256": {
-    "x64": "ab9b90e3f932b342791fb512cbdcff61d51a866a9ab1f98f690dfe68e539a0ed",
-    "arm64": "237a84239237928465f825dc670909c0f0f6661973ba71f9549e763aadfe088e"
+    "x64": "67fbc0ed33898d1532ddef7bc6a0372c05628e892eddd3ebec206dceea1ed83e",
+    "arm64": "82304d72e5fc3889ff0ff3ddbfcca8a7ece871331ea9cc1ad2caf909f1968bd4"
   }
 }
